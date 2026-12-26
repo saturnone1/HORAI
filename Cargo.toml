@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = ["crates/sf-core", "crates/sf-tcp", "crates/sf-udp", "crates/sf-dds"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+sf-core = { path = "crates/sf-core" }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

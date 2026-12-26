@@ -46,3 +46,10 @@ rti/nupkg/*.nupkg
 rti/license/
 *.rtipkg
 *.run
+
+# Rust workspace build output (legacy/ keeps its own ignore rules above)
+/target/
+# Never commit commercial SDK pieces for the Rust build
+/sdk/
+*.rti_license
+rti_license.dat

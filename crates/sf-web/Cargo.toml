@@ -1,0 +1,19 @@
+[package]
+name = "sf-web"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+connext = ["sf-app/connext"]
+
+[dependencies]
+sf-app = { path = "../sf-app" }
+serde.workspace = true
+serde_json.workspace = true
+axum = { version = "0.8", features = ["ws"] }
+leptos = { version = "0.8", features = ["ssr"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
+
+[lints]
+workspace = true

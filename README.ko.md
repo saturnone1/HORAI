@@ -17,7 +17,7 @@
 | `crates/sf-udp` | 유니캐스트·멀티캐스트, 루프백 테스트 |
 | `crates/sf-dds` | DDSClient 없이 Connext C API를 직접 사용. 타입·토픽·QoS는 XML로 정의하며 코드 생성이 없음. Windows에서 발행/구독 왕복 1건 확인. `connext` feature 필요 |
 | MAK RTI(HLA) | 설치본을 확보할 때까지 보류, 설계만 있음 |
-| UI, 프로필, 트리거 | Rust판 미구현. UI는 Leptos 웹 화면으로 만들 예정이며 그전까지는 [`legacy/`](legacy/README.ko.md) 사용 |
+| UI, 프로필, 트리거 | 첫 수직 흐름만 구현: `cargo run -p sf-web`(Leptos 화면, TCP/UDP/DDS 송수신 로그). 프로필·트리거는 미이식이며 [`legacy/`](legacy/README.ko.md) 사용 |
 
 설계: [`docs/02-design.md`](docs/02-design.md) · 동등성 체크리스트: [`docs/01-legacy-analysis.md`](docs/01-legacy-analysis.md)
 

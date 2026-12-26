@@ -96,7 +96,7 @@ Message { endpoint, payload: Structured(json) | Bytes, peer?, received_at, sourc
 
 ## 6. UI 기술: Leptos 웹 화면
 
-**결정(2026-12-27, 소유자): Leptos 웹 화면으로 만든다.** 구현은 4단계이며 아직 코드는 없다. 서버는 axum을 제안한다(세부 구성은 착수 시 확정). 아래 비교는 결정 근거로 남긴다.
+**결정(2026-12-27, 소유자): Leptos 웹 화면으로 만든다.** **첫 수직 흐름 구현(2단계 착수)**: `crates/sf-app`(전송 비종속 `Profile`/`Session`, 최근 50건 이력), `crates/sf-web`(axum 서버 + Leptos SSR 화면 + WebSocket 세션). 화면은 서버에서 Leptos로 렌더링하고, 상호작용은 정적 JS(`session.js`)가 맡는다. **WASM(hydrate) 빌드는 아직 쓰지 않는다** — 이 PC에 `wasm32` 타깃·trunk가 없고 전역 설치를 하지 않기로 했기 때문이다(결정 필요: 4단계에서 CSR/hydrate 전환 여부). 문구는 `ko.json` 키로 분리했다. 서버는 `127.0.0.1:3210`에만 바인딩하고 WebSocket은 Host/Origin을 검사한다. DDS는 `--features connext`일 때만 켜지며 XML은 작업 폴더의 상대 파일명만 허용한다. 캡처: `docs/screens/`. 실행: `cargo run -p sf-web`. 아래 비교는 결정 근거로 남긴다.
 
 요구 맥락: 한국어 UI, 스키마로 자동 생성되는 중첩 폼, 수천 행 이력 표, 실시간 차트, 기존 배포가 Docker/k8s 웹 앱, Windows 엔지니어 데스크톱 사용, 포인터는 DDS/HLA SDK가 서버/PC 측에만 있음.
 

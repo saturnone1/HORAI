@@ -1,42 +1,72 @@
 # Signal Forge
 
-DDS · MAK RTI(HLA) · TCP · UDP 통신을 하나의 도구에서 다루기 위한 **Rust 재작성**(진행 중, 1단계).
-Connext는 C API만 사용하며, 토픽·타입·QoS는 XML만으로 정의합니다(코드 생성 없음).
+[한국어](README.ko.md) · **English**
 
-- 설계·결정 사항: [`docs/02-design.md`](docs/02-design.md)
-- 기존 구현 분석·동등성 체크리스트: [`docs/01-legacy-analysis.md`](docs/01-legacy-analysis.md)
-- 기존 .NET/Blazor 구현(동결): [`legacy/`](legacy/README.md)
+> A workbench for publishing, subscribing and inspecting messages. It is being rewritten in Rust to cover DDS, MAK RTI (HLA), TCP and UDP; the working web application is the .NET version in [`legacy/`](legacy/README.md).
 
-## 현재 상태
+![Rust](https://img.shields.io/badge/Rust-rewrite%20in%20progress-B7410E)
+![RTI Connext DDS](https://img.shields.io/badge/RTI%20Connext%20DDS-7.3.1-0F6CBD)
+![Legacy](https://img.shields.io/badge/legacy-.NET%209%20%2B%20Blazor-512BD4)
 
-| 항목 | 상태 |
+## Status
+
+| Part | State |
 |---|---|
-| `sf-core` (trait, 봉투, 프레이밍/코덱) | 동작, 단위 테스트 |
-| `sf-tcp` (client/server) | 동작, 통합 테스트(루프백) |
-| `sf-udp` (유니캐스트/멀티캐스트) | 동작, 루프백 테스트. 멀티캐스트는 `--ignored` 별도 |
-| `sf-dds` (Connext, XML만) | `--features connext`에서 pub/sub 1건 검증. SDK 없으면 "미지원" 오류 |
-| MAK RTI(HLA) | **미구현** (SDK 미설치, 설계만) |
-| UI | **미구현** (기술 선택 대기) |
+| `crates/sf-core` | Transport trait, capabilities, message envelope, framing and codecs |
+| `crates/sf-tcp` | Client and server, tested over loopback |
+| `crates/sf-udp` | Unicast and multicast, tested over loopback |
+| `crates/sf-dds` | Uses the Connext C API directly, without DDSClient. Types, topics and QoS come from XML with no code generation. One publish/subscribe round trip verified on Windows; needs the `connext` feature |
+| MAK RTI (HLA) | Not implemented, design only |
+| UI, profiles, triggers | Not implemented in Rust; use [`legacy/`](legacy/README.md) |
 
-## 빌드·테스트 (SDK 불필요)
+Design: [`docs/02-design.md`](docs/02-design.md) · Parity checklist: [`docs/01-legacy-analysis.md`](docs/01-legacy-analysis.md) (both Korean)
+
+## Quick start (Rust)
+
+No commercial SDK is needed for the default build.
 
 ```sh
 cargo test --workspace
-cargo test -p sf-udp -- --ignored   # 멀티캐스트: 네트워크 환경에 따라 실패 가능
+cargo test -p sf-udp -- --ignored   # multicast; depends on the network setup
 ```
 
-## Connext 연동 (선택, 로컬에 RTI Connext가 설치된 경우)
-
-상용 SDK는 이 저장소에 포함되지 않습니다. 설치 경로를 **해당 명령에만** 지정하세요(시스템 환경 변수 변경 불필요).
+With RTI Connext DDS and a C compiler (MSVC on Windows) installed, set the paths for the current shell only:
 
 ```powershell
-$env:NDDSHOME = 'C:\path\to\rti_connext_dds-7.x'
+$env:NDDSHOME = 'C:\path\to\rti_connext_dds-7.3.1'
 $env:PATH = "$env:NDDSHOME\lib\x64Win64VS2017;$env:PATH"
 cargo test -p sf-dds --features connext
 ```
 
-C 컴파일러(Windows: MSVC)가 필요하며, 라이선스는 RTI 설치본의 것을 사용합니다.
+## Legacy application (.NET)
 
-## 라이선스 주의
+The full guide, including Docker, Kubernetes and integration tests, is in [`legacy/README.md`](legacy/README.md).
 
-RTI Connext·MAK RTI의 헤더, 라이브러리, nupkg, 라이선스 파일은 커밋하지 않습니다(`.gitignore` 참고).
+- **Message modules** — choose among built C# modules; drop a module DLL plus its exact contract XML into `modules/` and restart, no Signal Forge rebuild. Mismatched DLL/XML or duplicate module names fail startup.
+- **Topics and QoS** — select name, message type, publish/subscribe direction and QoS profile in the UI; edit the external `qos_profiles.xml` without rebuilding. Existing sessions keep their original settings; saved changes apply to new sessions.
+- **Profiles** — import/export `connection.json`; versioned profile storage (`data/dds-profiles.json` plus per-version connection, QoS and contract snapshots) with revision-based conflict detection across browsers.
+- **Honest latency** — latency is shown only when RTI provides the source timestamp; the UI history keeps the last 50 events per session while counters track all received events.
+- **Air-gapped deployment** — Docker Compose (`legacy/deploy/compose.yaml`) and a Kubernetes bundle with an offline install script (`legacy/k8s/`).
+
+```mermaid
+flowchart LR
+  browser[Browser] --> ui[Blazor + MudBlazor UI]
+  ui --> svc[Session / profile services]
+  svc --> core[DDSClient Core]
+  mods[modules/<br/>DLL + contract XML] --> core
+  qos[qos_profiles.xml] --> core
+  core --> rti[(RTI Connext DDS 7.3.1)]
+  svc --> store[(data/ profiles)]
+```
+
+It needs the .NET 9 SDK, a [DDSClient](https://github.com/saturnone1/DDSClient) checkout next to this repository with its generated modules built, and an RTI Connext DDS 7.3.1 license.
+
+```powershell
+cd legacy
+dotnet build .\ASAP.csproj --configuration Release
+dotnet run --project .\ASAP.csproj
+```
+
+## License
+
+No license file is present in this repository, so all rights are reserved by the owner by default. RTI Connext DDS, MudBlazor and other packages keep their own licenses; license files, private keys and real user data are not part of the source bundle.

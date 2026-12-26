@@ -1,0 +1,72 @@
+# Signal Forge
+
+**한국어** · [English](README.md)
+
+> 메시지를 발행·구독하고 들여다보는 작업 도구입니다. DDS, MAK RTI(HLA), TCP, UDP를 지원하도록 Rust로 다시 작성하는 중이며, 현재 쓸 수 있는 웹 앱은 [`legacy/`](legacy/README.ko.md)의 .NET 버전입니다.
+
+![Rust](https://img.shields.io/badge/Rust-rewrite%20in%20progress-B7410E)
+![RTI Connext DDS](https://img.shields.io/badge/RTI%20Connext%20DDS-7.3.1-0F6CBD)
+![Legacy](https://img.shields.io/badge/legacy-.NET%209%20%2B%20Blazor-512BD4)
+
+## 현재 상태
+
+| 구성 | 상태 |
+|---|---|
+| `crates/sf-core` | 전송 trait, 기능 표시(capabilities), 메시지 봉투, 프레이밍·코덱 |
+| `crates/sf-tcp` | 클라이언트·서버, 루프백 테스트 |
+| `crates/sf-udp` | 유니캐스트·멀티캐스트, 루프백 테스트 |
+| `crates/sf-dds` | DDSClient 없이 Connext C API를 직접 사용. 타입·토픽·QoS는 XML로 정의하며 코드 생성이 없음. Windows에서 발행/구독 왕복 1건 확인. `connext` feature 필요 |
+| MAK RTI(HLA) | 미구현, 설계만 있음 |
+| UI, 프로필, 트리거 | Rust판 미구현. [`legacy/`](legacy/README.ko.md) 사용 |
+
+설계: [`docs/02-design.md`](docs/02-design.md) · 동등성 체크리스트: [`docs/01-legacy-analysis.md`](docs/01-legacy-analysis.md)
+
+## 빠른 시작 (Rust)
+
+기본 빌드에는 상용 SDK가 필요 없습니다.
+
+```sh
+cargo test --workspace
+cargo test -p sf-udp -- --ignored   # 멀티캐스트, 네트워크 환경에 따라 다름
+```
+
+RTI Connext DDS와 C 컴파일러(Windows는 MSVC)가 설치되어 있으면 현재 셸에만 경로를 지정해 실행합니다.
+
+```powershell
+$env:NDDSHOME = 'C:\path\to\rti_connext_dds-7.3.1'
+$env:PATH = "$env:NDDSHOME\lib\x64Win64VS2017;$env:PATH"
+cargo test -p sf-dds --features connext
+```
+
+## 레거시 앱 (.NET)
+
+Docker, Kubernetes, 통합 검사를 포함한 전체 안내는 [`legacy/README.ko.md`](legacy/README.ko.md)에 있습니다.
+
+- **메시지 모듈** — 빌드된 C# 모듈을 선택하며, 모듈 DLL과 정확히 대응하는 계약 XML을 `modules/`에 넣고 재시작하면 Signal Forge 재빌드 없이 추가·교체됩니다. DLL/XML 불일치나 모듈 이름 중복은 시작 실패로 처리됩니다.
+- **토픽·QoS** — UI에서 이름, 메시지 타입, 발행/구독 방향, QoS 프로파일을 선택하고 외부 `qos_profiles.xml`을 재빌드 없이 수정합니다. 기존 세션은 생성 당시 설정을 유지하고 저장한 변경은 새 세션에 적용됩니다.
+- **프로필** — `connection.json` 가져오기·내보내기, 버전별 프로필 저장(`data/dds-profiles.json`과 버전별 연결·QoS·계약 스냅샷), 여러 브라우저 동시 편집은 리비전으로 충돌을 감지합니다.
+- **정직한 지연 표시** — RTI가 원본 발행 시각을 제공할 때만 지연을 표시하며, UI 이력은 세션당 최근 50건이지만 누적 개수는 모든 수신 이벤트를 반영합니다.
+- **폐쇄망 배포** — Docker Compose(`legacy/deploy/compose.yaml`)와 오프라인 설치 스크립트가 있는 Kubernetes 번들(`legacy/k8s/`).
+
+```mermaid
+flowchart LR
+  browser[브라우저] --> ui[Blazor + MudBlazor UI]
+  ui --> svc[세션 / 프로필 서비스]
+  svc --> core[DDSClient Core]
+  mods[modules/<br/>DLL + 계약 XML] --> core
+  qos[qos_profiles.xml] --> core
+  core --> rti[(RTI Connext DDS 7.3.1)]
+  svc --> store[(data/ 프로필)]
+```
+
+.NET 9 SDK, 이 저장소와 나란히 놓인 [DDSClient](https://github.com/saturnone1/DDSClient) 저장소와 빌드된 모듈, RTI Connext DDS 7.3.1 라이선스가 필요합니다.
+
+```powershell
+cd legacy
+dotnet build .\ASAP.csproj --configuration Release
+dotnet run --project .\ASAP.csproj
+```
+
+## 라이선스
+
+저장소에 라이선스 파일이 없어 기본적으로 모든 권리가 소유자에게 있습니다. RTI Connext DDS, MudBlazor 등 패키지는 각자의 라이선스를 따르며, 라이선스 파일·개인 키·실제 사용자 데이터는 소스 번들에 포함하지 않습니다.

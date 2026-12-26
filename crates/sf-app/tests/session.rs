@@ -122,3 +122,41 @@ fn tcp_rejects_lf_inside_binary_payload() {
     assert!(session.send_bytes(&[1, 10, 2]).is_err());
     assert!(session.send_bytes(&[1, 2]).is_ok());
 }
+
+#[test]
+fn tcp_crlf_and_raw_framing_roundtrip() {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let profile = serde_json::json!({"transport":"tcp","target":server.local_addr().unwrap(),"framing":"crlf"});
+    let mut session = serde_json::from_value::<Profile>(profile)
+        .unwrap()
+        .open()
+        .unwrap();
+    let (mut peer, _) = server.accept().unwrap();
+    peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    session.send("ping").unwrap();
+    let mut bytes = [0; 6];
+    peer.read_exact(&mut bytes).unwrap();
+    assert_eq!(&bytes, b"ping\r\n");
+    peer.write_all(b"pong\r\n").unwrap();
+    receive(&mut session, "pong");
+}
+
+#[test]
+fn udp_per_message_target_override() {
+    let default_peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let alt_peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+    alt_peer
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut session = Profile::Udp {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        target: default_peer.local_addr().unwrap(),
+    }
+    .open()
+    .unwrap();
+    let alt_addr = alt_peer.local_addr().unwrap().to_string();
+    session.send_bytes_to(b"override", Some(&alt_addr)).unwrap();
+    let mut buf = [0; 16];
+    let (n, _) = alt_peer.recv_from(&mut buf).unwrap();
+    assert_eq!(&buf[..n], b"override");
+}

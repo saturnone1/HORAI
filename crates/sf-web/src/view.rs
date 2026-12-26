@@ -2,168 +2,310 @@ use leptos::prelude::*;
 
 const KO: &str = include_str!("ko.json");
 
-// One stroke weight (1.75) and one 24px grid for every icon.
-const CHEVRON: &str =
-    r#"<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>"#;
-const SEND: &str =
-    r#"<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l16-8-6 16-3-7z"/></svg>"#;
-const TRASH: &str = r#"<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg>"#;
-const SEARCH: &str = r#"<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M16 16l4 4"/></svg>"#;
-const DOWN: &str =
-    r#"<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg>"#;
-const INBOX: &str = r#"<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13l2-7h12l2 7M4 13v5h16v-5M4 13h5l1 2h4l1-2h5"/></svg>"#;
+const LOGO: &str =
+    r#"<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h4l3-7 5 14 3-7h5"/></svg>"#;
+const SUN: &str = r#"<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4"/></svg>"#;
 const CLOSE: &str =
     r#"<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>"#;
-const SUN: &str = r#"<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4"/></svg>"#;
 const PAUSE: &str =
     r#"<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14"/></svg>"#;
 const EXPORT: &str = r#"<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 19h14"/></svg>"#;
-const REPEAT: &str = r#"<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a6 6 0 016-6h8M15 3l3 3-3 3M20 12a6 6 0 01-6 6H6M9 21l-3-3 3-3"/></svg>"#;
-const LOGO: &str = r#"<svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="9"/><path d="M5 19H11L15 8L21 28L25 16H31"/></svg>"#;
+const TRASH: &str = r#"<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg>"#;
+const DOWN: &str =
+    r#"<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg>"#;
+const SEND: &str =
+    r#"<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l16-8-6 16-3-7z"/></svg>"#;
 
 #[component]
-fn Field(name: &'static str, label: String, value: &'static str) -> impl IntoView {
-    view! {<label class="field"><span>{label}</span><input name=name value=value required autocomplete="off" spellcheck="false"/></label>}
+fn DrawerField(name: &'static str, label: String, value: &'static str) -> impl IntoView {
+    view! {
+        <label class="tf">
+            <span>{label}</span>
+            <input name=name value=value required autocomplete="off" spellcheck="false"/>
+        </label>
+    }
 }
 
 #[component]
 fn Filter(value: &'static str, label: String, checked: bool) -> impl IntoView {
-    view! {<label><input type="radio" name="filter" value=value checked=checked/><span>{label}<b id=format!("count-{value}")>"0"</b></span></label>}
+    view! {
+        <label>
+            <input type="radio" name="filter" value=value checked=checked/>
+            <span>{label}<b id=format!("count-{value}")>"0"</b></span>
+        </label>
+    }
 }
 
 pub fn page() -> String {
-    let messages: std::collections::HashMap<&str, &str> = serde_json::from_str(KO).unwrap();
-    let t = |key: &str| messages[key].to_owned();
+    let messages: std::collections::HashMap<String, String> = serde_json::from_str(KO).unwrap();
+    let t = |key: &str| messages[key].clone();
     let dds = cfg!(feature = "connext");
     view! {
         <!DOCTYPE html>
-        <html lang="ko">
+        <html lang="ko" data-theme="dark">
         <head>
             <meta charset="utf-8"/>
             <meta name="viewport" content="width=device-width, initial-scale=1"/>
-            <title>{format!("Signal Forge · {}", t("workspace"))}</title>
-            <meta name="color-scheme" content="light dark"/>
-            <meta name="theme-color" content="#0f2238"/>
+            <title>{format!("Signal Forge — {}", t("workspace"))}</title>
+            <meta name="color-scheme" content="dark light"/>
+            <meta name="theme-color" content="#131416"/>
             <script src="/theme.js"></script>
             <link rel="stylesheet" href="/style.css"/>
             <script defer src="/session.js"></script>
         </head>
         <body data-dds=dds.to_string() data-labels=KO>
         <a class="skip" href="#bench">{t("skip")}</a>
-        <header><div class="bar">
-            <span class="logo" inner_html=LOGO></span>
-            <strong translate="no">"Signal Forge"</strong><span class="product">{t("workspace")}</span>
-            <output id="status" role="status" aria-live="polite"><i></i><span id="status-text">{t("idle")}</span></output>
-            <button type="button" id="theme" class="icon" title=t("theme") aria-label=t("theme") inner_html=SUN></button>
-        </div></header>
-        <div id="stats" role="group" aria-label=t("workspace")><div class="in">
-            <div><span>{t("statTx")}</span><b id="st-tx">"0"</b><small id="st-txb">"0 B"</small></div>
-            <div><span>{t("statRx")}</span><b id="st-rx">"0"</b><small id="st-rxb">"0 B"</small></div>
-            <div><span>{t("statRate")}</span><b id="st-rate">"0"</b><small>{t("unitRate")}</small></div>
-            <div><span>{t("statUptime")}</span><b id="st-up">"–"</b></div>
-            <p class="help">{t("shortcuts")}</p>
-        </div></div>
-        <div id="error" role="alert" hidden>
-            <span id="error-text"></span>
-            <button type="button" id="error-close" title=t("dismiss") aria-label=t("dismiss") inner_html=CLOSE></button>
-        </div>
-        <main id="bench" tabindex="-1">
-        <aside id="side">
-            <details class="panel" id="conn" open>
-                <summary title=t("toggleHint")>
-                    <span class="chev" inner_html=CHEVRON></span>
-                    <h2>{t("settings")}</h2>
-                    <span id="summary"></span>
-                    <span class="toggle"><span class="when-open">{t("collapse")}</span><span class="when-closed">{t("expand")}</span></span>
-                </summary>
-                <form id="setup">
-                <fieldset id="profile">
-                    <legend>{t("transport")}</legend>
-                    <div class="switch">
-                        <label><input type="radio" name="transport" value="tcp" checked/><span>"TCP"</span></label>
-                        <label><input type="radio" name="transport" value="udp"/><span>"UDP"</span></label>
-                        <label><input type="radio" name="transport" value="dds"/><span>"DDS"</span></label>
+        <div class="app">
+            <form id="setup" class="top-form">
+                <header class="bezel">
+                    <div class="brand">
+                        <span class="brand-mark" inner_html=LOGO></span>
+                        <strong translate="no">"Signal Forge"</strong>
+                        <span class="bench-id">"BENCH-01"</span>
                     </div>
-                    <fieldset id="network">
-                        <Field name="target" label=t("target") value="127.0.0.1:9000"/>
-                        <fieldset id="udp" hidden disabled>
-                            <Field name="bind" label=t("bind") value="127.0.0.1:0"/>
+
+                    <fieldset id="profile" class="bezel-controls">
+                        <div class="seg" role="radiogroup" aria-label=t("transport")>
+                            <label><input type="radio" name="transport" value="tcp" checked/><span>"TCP"</span></label>
+                            <label><input type="radio" name="transport" value="udp"/><span>"UDP"</span></label>
+                            <label><input type="radio" name="transport" value="dds"/><span>"DDS"</span></label>
+                        </div>
+
+                        <fieldset id="network" class="endpoint-bar">
+                            <label for="target-input">"TARGET"</label>
+                            <input id="target-input" name="target" value="127.0.0.1:9000" required autocomplete="off" spellcheck="false"/>
                         </fieldset>
-                        <p class="help" id="hint">{t("tcpHelp")}</p>
                     </fieldset>
-                    <fieldset id="dds" hidden disabled>
-                        <Field name="xml" label=t("xmlLabel") value="app.xml"/>
-                        <Field name="participant" label=t("participant") value="App::Node"/>
-                        <Field name="writer" label=t("writer") value="P::W"/>
-                        <Field name="reader" label=t("reader") value="S::R"/>
-                        <p class="help">{t("ddsHelp")}</p>
-                        {(!dds).then(||view!{<p class="note">{t("disabled")}</p>})}
+
+                    <button id="connect" class="btn-latch" type="submit">
+                        <i class="led" id="status-led"></i>
+                        <span id="connect-label">{t("connect")}</span>
+                    </button>
+
+                    <output id="status" class="status-readout" role="status" aria-live="polite" data-state="idle">
+                        <span id="status-text">{t("idle")}</span>
+                    </output>
+
+                    <div class="bezel-telemetry" role="group" aria-label=t("workspace")>
+                        <div class="tel-item tx"><span>{t("statTx")}</span><b id="st-tx">"0"</b><small id="st-txb">"0 B"</small></div>
+                        <div class="tel-item rx"><span>{t("statRx")}</span><b id="st-rx">"0"</b><small id="st-rxb">"0 B"</small></div>
+                        <div class="tel-item"><span>{t("statRate")}</span><b id="st-rate">"0"</b><small>{t("unitRate")}</small></div>
+                        <div class="tel-item"><span>{t("statUptime")}</span><b id="st-up">"–"</b></div>
+                        <svg class="spark" viewBox="0 0 64 18" aria-hidden="true">
+                            <polyline id="spark-line" fill="none" stroke="currentColor" stroke-width="1.5" points="0,16 64,16"/>
+                        </svg>
+                    </div>
+
+                    <button type="button" id="theme" class="btn-icon" title=t("theme") aria-label=t("theme") inner_html=SUN></button>
+                </header>
+
+                <div class="sub-strip">
+                    <div id="error" class="err-banner" role="alert" hidden>
+                        <span id="error-text" class="cause"></span>
+                        <button type="button" id="error-close" title=t("dismiss") aria-label=t("dismiss") inner_html=CLOSE></button>
+                    </div>
+
+                    <fieldset id="tcp-drawer" class="transport-drawer">
+                        <span class="strip-lbl">"프레이밍"</span>
+                        <div class="seg" role="radiogroup" aria-label="TCP 프레이밍">
+                            <label><input type="radio" name="framing" value="lf" checked/><span>"LF (\\n)"</span></label>
+                            <label><input type="radio" name="framing" value="crlf"/><span>"CRLF (\\r\\n)"</span></label>
+                            <label><input type="radio" name="framing" value="raw"/><span>"Raw"</span></label>
+                            <label><input type="radio" name="framing" value="len2be"/><span>"Len-2B"</span></label>
+                            <label><input type="radio" name="framing" value="len4be"/><span>"Len-4B"</span></label>
+                        </div>
+                        <span class="drawer-note" id="tcp-framing-note">"줄바꿈(0x0A)으로 프레임을 구분합니다."</span>
                     </fieldset>
-                </fieldset>
-                <div id="saved-box" hidden><p class="sub">{t("saved")}<small>{t("savedHint")}</small></p><div id="saved"></div></div>
-                <p class="help locked" id="locked" hidden>{t("lockedHint")}</p>
-                <button id="connect" class="primary">{t("connect")}</button>
-                </form>
-            </details>
-            <section class="panel" id="composer">
-                <div class="head"><h2>{t("compose")}</h2><span class="tag" id="codec">"UTF-8 / LF"</span>
-                    <div class="switch small" id="modes" role="radiogroup" aria-label=t("compose")>
-                        <label><input type="radio" name="mode" value="text" checked/><span>{t("modeText")}</span></label>
-                        <label><input type="radio" name="mode" value="hex"/><span>{t("modeHex")}</span></label>
+
+                    <fieldset id="udp" class="transport-drawer" hidden disabled>
+                        <DrawerField name="bind" label=t("bind") value="127.0.0.1:0"/>
+                        <span class="drawer-note">{t("udpHelp")}</span>
+                        <span class="mtu-pill" id="mtu-pill">"MTU 안전 (0 / 1,472 B)"</span>
+                    </fieldset>
+
+                    <fieldset id="dds" class="transport-drawer" hidden disabled>
+                        <DrawerField name="xml" label=t("xmlLabel") value="DDSSim.xml"/>
+                        <button type="button" id="dds-load-xml" class="btn-ghost compact">"XML 읽기"</button>
+                        <label class="btn-ghost compact file-btn">"파일 열기"<input type="file" id="dds-xml-file" accept=".xml" hidden/></label>
+                        <button type="button" id="dds-sample-xml" class="btn-ghost compact">"샘플 스키마"</button>
+                        <label class="tf"><span>"토픽/타입"</span><select id="dds-type-select" class="sel"></select></label>
+                        <label class="tf"><span>"QoS"</span><select id="dds-qos-select" class="sel"></select></label>
+                        <DrawerField name="participant" label=t("participant") value="App::Node"/>
+                        <DrawerField name="writer" label=t("writer") value="P::W"/>
+                        <DrawerField name="reader" label=t("reader") value="S::R"/>
+                        {(!dds).then(|| view!{<span class="sdk-warn">{t("disabled")}</span>})}
+                    </fieldset>
+
+                    <div id="saved-box" class="saved-strip" hidden>
+                        <span class="strip-lbl">{t("saved")}</span>
+                        <div id="saved" class="saved-chips"></div>
+                        <span class="lock-pill" id="locked" hidden>{t("lockedHint")}</span>
                     </div>
                 </div>
-                <form id="compose">
-                    <textarea id="message" name="message" aria-label=t("compose") placeholder=t("message") required spellcheck="false" autocomplete="off" rows="5"></textarea>
-                    <p class="field-error" id="compose-error" hidden></p>
-                    <footer>
-                        <span class="help"><span id="bytes">"0 B"</span>" · "<kbd>"Ctrl"</kbd>"+"<kbd>"Enter"</kbd></span>
-                        <button id="send" class="primary" disabled>{t("send")}<span inner_html=SEND></span></button>
-                    </footer>
-                </form>
-                <details class="sub-panel" id="repeat">
-                    <summary title=t("toggleHint")><span class="chev" inner_html=CHEVRON></span><span class="ico" inner_html=REPEAT></span>{t("repeat")}<span class="grow"></span><span id="repeat-state"></span><span class="toggle"><span class="when-open">{t("collapse")}</span><span class="when-closed">{t("expand")}</span></span></summary>
-                    <div class="repeat-body">
-                        <label class="field"><span>{t("interval")}</span><input id="interval" type="number" inputmode="numeric" min="20" step="10" value="1000" autocomplete="off"/></label>
-                        <label class="field"><span>{t("times")}</span><input id="times" type="number" inputmode="numeric" min="0" step="1" value="0" autocomplete="off"/></label>
-                        <button type="button" id="repeat-go" class="quiet strong" disabled>{t("repeatStart")}</button>
-                        <p class="help wide">{t("repeatHelp")}</p>
+            </form>
+
+            <main id="bench" class="deck" tabindex="-1">
+                <section id="logpane" class="pane-stream">
+                    <div class="toolbar">
+                        <h2>{t("log")}</h2>
+                        <span class="count-badge" id="total">"0"</span>
+                        <div class="seg filters" role="radiogroup" aria-label=t("filter")>
+                            <Filter value="all" label=t("filterAll") checked=true/>
+                            <Filter value="rx" label=t("filterRx") checked=false/>
+                            <Filter value="tx" label=t("filterTx") checked=false/>
+                        </div>
+                        <div class="seg" id="views" role="radiogroup" aria-label=t("view")>
+                            <label><input type="radio" name="view" value="text" checked/><span>{t("viewText")}</span></label>
+                            <label><input type="radio" name="view" value="hex"/><span>{t("viewHex")}</span></label>
+                        </div>
+                        <label class="search-box">
+                            <input id="query" type="search" placeholder=t("search") aria-label=t("search") autocomplete="off" spellcheck="false"/>
+                            <kbd>"/"</kbd>
+                        </label>
+                        <button type="button" id="rec-quick" class="btn-ghost rec-btn" title="수동 송수신 흐름을 시나리오 스텝으로 자동 기록" aria-pressed="false">"● 녹화"</button>
+                        <button type="button" id="pause" class="btn-ghost" title=t("pauseHint") aria-pressed="false">
+                            <span class="ico" inner_html=PAUSE></span><span id="pause-text">{t("pause")}</span>
+                        </button>
+                        <button type="button" id="export" class="btn-ghost" title=t("exportHint") disabled>
+                            <span class="ico" inner_html=EXPORT></span><span>{t("export")}</span>
+                        </button>
+                        <button type="button" id="clear" class="btn-ghost danger" title=t("clearHint") disabled>
+                            <span class="ico" inner_html=TRASH></span><span>{t("clear")}</span>
+                        </button>
                     </div>
-                </details>
-                <div class="recent">
-                    <p class="sub">{t("recent")}<button type="button" id="recent-clear" class="link" hidden>{t("forget")}</button></p>
-                    <ul id="recent-list"></ul>
-                    <p class="help" id="recent-empty">{t("recentEmpty")}</p>
-                </div>
-            </section>
-        </aside>
-        <div id="split" role="separator" aria-orientation="vertical" tabindex="0" title=t("splitHint") aria-label=t("splitHint")><i></i></div>
-        <section class="panel" id="logpane">
-            <div class="head"><h2>{t("log")}</h2><span class="tag" id="total">"0"</span><span class="tag faint">{t("limit")}</span>
-                <span class="tools">
-                <label class="search"><span inner_html=SEARCH></span><input id="query" type="search" placeholder=t("search") aria-label=t("search") autocomplete="off" spellcheck="false"/></label>
-                </span>
-            </div>
-            <div class="bar2">
-                <div class="filters" role="radiogroup" aria-label=t("filter")>
-                    <Filter value="all" label=t("filterAll") checked=true/>
-                    <Filter value="rx" label=t("filterRx") checked=false/>
-                    <Filter value="tx" label=t("filterTx") checked=false/>
-                </div>
-                <div class="switch small" id="views" role="radiogroup" aria-label=t("view")>
-                    <label><input type="radio" name="view" value="text" checked/><span>{t("viewText")}</span></label>
-                    <label><input type="radio" name="view" value="hex"/><span>{t("viewHex")}</span></label>
-                </div>
-                <button type="button" id="pause" class="quiet" title=t("pauseHint") aria-pressed="false"><span inner_html=PAUSE></span><span id="pause-text">{t("pause")}</span></button>
-                <button type="button" id="export" class="quiet" title=t("exportHint") disabled><span inner_html=EXPORT></span>{t("export")}</button>
-                <button type="button" id="clear" class="quiet danger" title=t("clearHint") disabled><span inner_html=TRASH></span>{t("clear")}</button>
-            </div>
-            <div class="cols" aria-hidden="true"><span>{t("colDir")}</span><span>{t("colTime")}</span><span>{t("colPeer")}</span><span>{t("colSize")}</span><span>{t("colBody")}</span></div>
-            <div class="scroll" id="scroll">
-                <ul id="rows"></ul>
-                <div id="empty"><span inner_html=INBOX></span><strong id="empty-title">{t("emptyIdleTitle")}</strong><p id="empty-body">{t("emptyIdleBody")}</p></div>
-                <button type="button" id="jump" hidden><span inner_html=DOWN></span><span id="jump-text"></span></button>
-            </div>
-        </section>
-        </main></body></html>
+
+                    <div class="stream-head" aria-hidden="true">
+                        <span></span><span>{t("colDir")}</span><span>{t("colTime")}</span><span>{t("colPeer")}</span><span>{t("colSize")}</span><span>{t("colBody")}</span>
+                    </div>
+
+                    <div class="stream-scroll" id="scroll">
+                        <ul id="rows"></ul>
+                        <div id="empty" class="empty-well">
+                            <strong id="empty-title">{t("emptyIdleTitle")}</strong>
+                            <p id="empty-body">{t("emptyIdleBody")}</p>
+                        </div>
+                        <button type="button" id="jump" hidden><span class="ico" inner_html=DOWN></span><span id="jump-text"></span></button>
+                    </div>
+                </section>
+
+                <div id="split" class="split-v" role="separator" aria-orientation="vertical" tabindex="0" title=t("splitHint") aria-label=t("splitHint")></div>
+
+                <aside id="side" class="pane-right">
+                    <section id="composer" class="gen-pane">
+                        <div class="pane-head">
+                            <div class="seg" id="deck-tabs" role="tablist" aria-label="작업 모드">
+                                <label><input type="radio" name="decktab" value="gen" checked/><span>{t("compose")}</span></label>
+                                <label><input type="radio" name="decktab" value="scenario"/><span>{t("scenario")}<b id="sc-count">"0"</b></span></label>
+                            </div>
+                            <div class="seg" id="modes" role="radiogroup" aria-label="페이로드 형식">
+                                <label id="mode-form-wrap" hidden><input type="radio" name="mode" value="form"/><span>{t("modeForm")}</span></label>
+                                <label id="mode-text-wrap"><input type="radio" name="mode" value="text" checked/><span>{t("modeText")}</span></label>
+                                <label id="mode-json-wrap"><input type="radio" name="mode" value="json"/><span>{t("modeJson")}</span></label>
+                                <label id="mode-hex-wrap"><input type="radio" name="mode" value="hex"/><span>{t("modeHex")}</span></label>
+                            </div>
+                            <span class="meta" id="gen-meta"><span id="bytes">"0 B"</span>" "<span id="codec">"TCP · LF"</span></span>
+                        </div>
+
+                        <!-- Tab 1: Protocol-Tailored Generator -->
+                        <form id="compose" class="gen-body">
+                            <div id="udp-override-bar" class="override-bar" hidden>
+                                <label for="udp-to">"건별 대상 오버라이드"</label>
+                                <input id="udp-to" placeholder="비워두면 기본 TARGET 사용 (예: 127.0.0.1:9002)" autocomplete="off" spellcheck="false"/>
+                            </div>
+
+                            <div id="json-tools" class="json-tools" hidden>
+                                <span id="json-valid" class="valid-pill">"JSON 유효"</span>
+                                <button type="button" id="json-format" class="btn-ghost compact">"정렬 (Format)"</button>
+                                <button type="button" id="json-minify" class="btn-ghost compact">"압축"</button>
+                            </div>
+
+                            <div id="dds-form-wrap" class="dds-form-wrap" hidden>
+                                <div class="dds-form-head">
+                                    <span id="dds-schema-badge" class="schema-badge">"샘플 스키마"</span>
+                                    <button type="button" id="dds-reset-fields" class="btn-ghost compact">"기본값 채우기"</button>
+                                </div>
+                                <div id="dds-fields" class="dds-fields"></div>
+                            </div>
+
+                            <textarea id="message" name="message" aria-label=t("compose") placeholder=t("message") required spellcheck="false" autocomplete="off"></textarea>
+                            <p class="field-error" id="compose-error" hidden></p>
+
+                            <div class="gen-actions">
+                                <div class="repeat-inline" title=t("repeatHelp")>
+                                    <span>{t("repeat")}</span>
+                                    <input id="interval" type="number" inputmode="numeric" min="20" step="10" value="1000" aria-label=t("interval") autocomplete="off"/>
+                                    <span>"ms ×"</span>
+                                    <input id="times" type="number" inputmode="numeric" min="0" step="1" value="0" aria-label=t("times") autocomplete="off"/>
+                                    <button type="button" id="repeat-go" class="btn-ghost compact" disabled>{t("repeatStart")}</button>
+                                    <span id="repeat-state" class="rep-state"></span>
+                                </div>
+                                <button id="send" class="btn-tx" type="submit" disabled>
+                                    <span>{t("send")}</span><span class="ico" inner_html=SEND></span>
+                                </button>
+                            </div>
+
+                            <div class="recent-strip">
+                                <span class="lbl">{t("recent")}</span>
+                                <ul id="recent-list" class="recent-chips"></ul>
+                                <span id="recent-empty" class="recent-empty">{t("recentEmpty")}</span>
+                                <button type="button" id="recent-clear" class="link-btn" hidden>{t("forget")}</button>
+                            </div>
+                        </form>
+
+                        <!-- Tab 2: Visual Scenario Builder / Runner / Recorder -->
+                        <div id="scenario-pane" class="sc-body" hidden>
+                            <div class="sc-top">
+                                <select id="sc-select" class="sel" aria-label="저장된 시나리오 선택"></select>
+                                <input id="sc-name" class="sc-name" value="루프백 기본 검증" aria-label="시나리오 이름" spellcheck="false"/>
+                                <button type="button" id="sc-save" class="btn-ghost compact">"저장"</button>
+                                <button type="button" id="sc-export" class="btn-ghost compact">"내보내기"</button>
+                                <label class="btn-ghost compact file-btn">"불러오기"<input type="file" id="sc-import" accept=".json" hidden/></label>
+                            </div>
+
+                            <div class="sc-runbar">
+                                <button type="button" id="sc-run" class="btn-tx compact">"▶ 실행"</button>
+                                <button type="button" id="sc-pause" class="btn-ghost compact" disabled>"일시정지"</button>
+                                <button type="button" id="sc-stop" class="btn-ghost compact danger" disabled>"■ 정지"</button>
+                                <button type="button" id="sc-rec" class="btn-ghost compact rec-btn" aria-pressed="false">"● 녹화"</button>
+                                <span id="sc-summary" class="sc-summary">"준비됨"</span>
+                            </div>
+
+                            <div class="sc-addbar">
+                                <span class="strip-lbl">"스텝 추가"</span>
+                                <button type="button" class="btn-ghost compact" data-add="send">"+ 송신"</button>
+                                <button type="button" class="btn-ghost compact" data-add="delay">"+ 대기"</button>
+                                <button type="button" class="btn-ghost compact" data-add="expect">"+ 수신 기대"</button>
+                                <button type="button" class="btn-ghost compact" data-add="loop">"+ 반복"</button>
+                            </div>
+
+                            <ol id="sc-steps" class="sc-steps"></ol>
+                        </div>
+                    </section>
+
+                    <div id="split-h" class="split-h" role="separator" aria-orientation="horizontal" tabindex="0" title=t("splitHHint") aria-label=t("splitHHint")></div>
+
+                    <section id="inspector" class="insp-pane">
+                        <div class="pane-head">
+                            <h3>{t("inspector")}</h3>
+                            <span class="meta" id="insp-meta"></span>
+                            <button type="button" id="insp-copy-text" class="btn-ghost compact" disabled>{t("copy")}</button>
+                            <button type="button" id="insp-copy-hex" class="btn-ghost compact" disabled>{t("copyHex")}</button>
+                            <button type="button" id="insp-load" class="btn-ghost compact" disabled>{t("loadToGen")}</button>
+                        </div>
+                        <div class="insp-body" id="insp-body">
+                            <p class="insp-empty">{t("inspectorEmpty")}</p>
+                        </div>
+                    </section>
+                </aside>
+            </main>
+
+            <footer class="statusbar">
+                <span>"프로토콜: "<b id="sb-proto">{t("tcpHelp")}</b></span>
+                <span class="sb-hint">"구분선 드래그로 스트림/송신기/인스펙터 크기 조절"</span>
+                <span class="right"><kbd>"Ctrl+Enter"</kbd>" 송신  "<kbd>"/"</kbd>" 검색  "<kbd>"Esc"</kbd>" 초기화"</span>
+            </footer>
+        </div>
+        </body>
+        </html>
     }.to_html()
 }

@@ -1,7 +1,7 @@
 //! A session owns one synchronous transport. The caller drives polling.
 use serde::{Deserialize, Serialize};
 use sf_core::{
-    wire::{Codec, Framing},
+    wire::{Codec, Endian, Framing},
     Error, Event, Payload, Result, Status, Transport,
 };
 use sf_dds::{DdsConfig, DdsTransport};
@@ -13,11 +13,47 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TcpFraming {
+    #[default]
+    Lf,
+    Crlf,
+    Raw,
+    Len2be,
+    Len4be,
+}
+
+impl TcpFraming {
+    pub fn to_wire(self) -> Framing {
+        match self {
+            Self::Lf => Framing::newline_delimited(),
+            Self::Crlf => Framing::Delimited {
+                delimiter: vec![b'\r', b'\n'],
+                max_len: 1 << 20,
+            },
+            Self::Raw => Framing::Raw,
+            Self::Len2be => Framing::LengthPrefixed {
+                width: 2,
+                endian: Endian::Big,
+                max_len: 65535,
+            },
+            Self::Len4be => Framing::LengthPrefixed {
+                width: 4,
+                endian: Endian::Big,
+                max_len: 1 << 20,
+            },
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "transport", rename_all = "lowercase")]
 pub enum Profile {
     Tcp {
         target: SocketAddr,
+        #[serde(default)]
+        framing: TcpFraming,
     },
     Udp {
         bind: SocketAddr,
@@ -39,12 +75,12 @@ impl Profile {
         };
         let mut local = None;
         let transport: Box<dyn Transport> = match self {
-            Self::Tcp { target } => Box::new(TcpTransport::open(TcpConfig {
+            Self::Tcp { target, framing } => Box::new(TcpTransport::open(TcpConfig {
                 endpoint: endpoint.clone(),
                 mode: TcpMode::Client {
                     addr: target.to_string(),
                 },
-                framing: Framing::newline_delimited(),
+                framing: framing.to_wire(),
                 codec: Codec::Raw,
                 connect_timeout_ms: 3000,
             })?),
@@ -152,16 +188,17 @@ impl Session {
     }
     /// Sends raw bytes (TCP/UDP). DDS only accepts a JSON document.
     pub fn send_bytes(&mut self, bytes: &[u8]) -> Result<u64> {
+        self.send_bytes_to(bytes, None)
+    }
+    /// Sends raw bytes with an optional destination peer override (e.g. UDP datagram target).
+    pub fn send_bytes_to(&mut self, bytes: &[u8], to: Option<&str>) -> Result<u64> {
         let payload = match self.transport.capabilities().kind {
             sf_core::TransportKind::Dds => Payload::Structured(
                 serde_json::from_slice(bytes).map_err(|e| Error::Codec(e.to_string()))?,
             ),
-            sf_core::TransportKind::Tcp if bytes.contains(&b'\n') => {
-                return Err(Error::Codec("TCP: LF".into()))
-            }
             _ => Payload::Bytes(bytes.to_vec()),
         };
-        self.transport.send(&self.endpoint, &payload, None)?;
+        self.transport.send(&self.endpoint, &payload, to)?;
         self.sent += 1;
         Ok(self.sent)
     }

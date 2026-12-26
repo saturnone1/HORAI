@@ -1,7 +1,10 @@
 mod view;
 
 use axum::{
-    extract::ws::{Message, WebSocket, WebSocketUpgrade},
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        Query,
+    },
     http::{header, HeaderMap, StatusCode},
     response::{Html, IntoResponse, Response},
     routing::get,
@@ -24,6 +27,7 @@ async fn main() -> std::io::Result<()> {
         .route("/style.css",get(||async {([(header::CONTENT_TYPE,"text/css")],include_str!("style.css"))}))
         .route("/theme.js",get(||async {([(header::CONTENT_TYPE,"text/javascript")],include_str!("theme.js"))}))
         .route("/session.js",get(||async {([(header::CONTENT_TYPE,"text/javascript")],include_str!("session.js"))}))
+        .route("/api/dds-xml",get(read_dds_xml))
         .route("/session",get(upgrade));
     let listener = tokio::net::TcpListener::bind(ADDRESS).await?;
     println!("Signal Forge http://{ADDRESS}");
@@ -99,14 +103,14 @@ fn run(
     emit(json!({"ready":true,"local":session.local_addr()}))?;
     while !commands.is_closed() {
         while let Ok(text) = commands.try_recv() {
-            let sent = command_bytes(&text).and_then(|bytes| {
+            let sent = command_parts(&text).and_then(|(bytes, to)| {
                 session
-                    .send_bytes(&bytes)
-                    .map(|count| (count, bytes.len()))
+                    .send_bytes_to(&bytes, to.as_deref())
+                    .map(|count| (count, bytes.len(), to))
                     .map_err(|e| e.to_string())
             });
             emit(match sent {
-                Ok((count, size)) => json!({"sent":count,"size":size}),
+                Ok((count, size, to)) => json!({"sent":count,"size":size,"to":to}),
                 Err(reason) => json!({"rejected":reason}),
             })?;
         }
@@ -120,28 +124,76 @@ fn run(
     Ok(())
 }
 
-/// A command is `{"text": "..."}` or `{"hex": "48 65"}`.
-fn command_bytes(command: &str) -> Result<Vec<u8>, String> {
+/// A command is `{"text": "..."}` or `{"hex": "48 65"}`, with optional `"to": "ip:port"`.
+fn command_parts(command: &str) -> Result<(Vec<u8>, Option<String>), String> {
     #[derive(serde::Deserialize)]
     struct Command {
         text: Option<String>,
         hex: Option<String>,
+        to: Option<String>,
     }
     let command: Command = serde_json::from_str(command).map_err(|e| e.to_string())?;
-    match (command.text, command.hex) {
+    let to = command.to.filter(|s| !s.trim().is_empty());
+    let bytes = match (command.text, command.hex) {
         (Some(text), None) => Ok(text.into_bytes()),
         (None, Some(hex)) => sf_app::parse_hex(&hex).map_err(|e| e.to_string()),
         _ => Err("command".into()),
+    }?;
+    Ok((bytes, to))
+}
+
+#[derive(serde::Deserialize)]
+struct XmlQuery {
+    file: String,
+}
+
+fn valid_xml_name(name: &str) -> bool {
+    name.ends_with(".xml")
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+async fn read_dds_xml(Query(q): Query<XmlQuery>) -> Response {
+    if !valid_xml_name(&q.file) {
+        return (StatusCode::BAD_REQUEST, "invalid xml filename").into_response();
     }
+    let candidates = [
+        std::path::PathBuf::from(&q.file),
+        std::path::PathBuf::from("legacy/samples/dds").join(&q.file),
+    ];
+    for path in candidates {
+        if let Ok(content) = std::fs::read_to_string(&path) {
+            return (
+                [(header::CONTENT_TYPE, "application/xml; charset=utf-8")],
+                content,
+            )
+                .into_response();
+        }
+    }
+    (StatusCode::NOT_FOUND, "xml not found").into_response()
 }
 
 #[test]
 fn commands_carry_text_or_hex_but_not_both() {
-    assert_eq!(command_bytes(r#"{"text":"안"}"#).unwrap(), "안".as_bytes());
-    assert_eq!(command_bytes(r#"{"hex":"00 ff"}"#).unwrap(), [0, 255]);
-    assert!(command_bytes(r#"{"hex":"0"}"#).is_err());
-    assert!(command_bytes(r#"{"text":"a","hex":"00"}"#).is_err());
-    assert!(command_bytes("raw").is_err());
+    assert_eq!(
+        command_parts(r#"{"text":"안"}"#).unwrap().0,
+        "안".as_bytes()
+    );
+    assert_eq!(
+        command_parts(r#"{"hex":"00 ff","to":"127.0.0.1:9002"}"#).unwrap(),
+        (vec![0, 255], Some("127.0.0.1:9002".into()))
+    );
+    assert!(command_parts(r#"{"hex":"0"}"#).is_err());
+    assert!(command_parts(r#"{"text":"a","hex":"00"}"#).is_err());
+    assert!(command_parts("raw").is_err());
+}
+
+#[test]
+fn page_renders_without_panicking() {
+    let html = view::page();
+    assert!(html.contains("Signal Forge"));
+    assert!(html.contains("scenario-pane"));
 }
 
 #[test]

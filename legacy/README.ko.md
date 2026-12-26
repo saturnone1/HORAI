@@ -36,6 +36,12 @@ flowchart LR
 
 소스 빌드에는 이 저장소와 나란히 놓인(`legacy/` 기준 `../../DDSClient`) [DDSClient](https://github.com/saturnone1/DDSClient) 저장소와 빌드된 C# 모듈이 필요합니다(모듈 목록은 `DDS_Nuget/generated/BuiltModules.props`).
 
+상용 RTI NuGet 패키지는 저장소에 없습니다. Docker 빌드를 포함해 처음 빌드하기 전에 본인의 RTI Connext DDS 7.3.1 설치본에서 복사하십시오(Linux는 `$NDDSHOME/lib/dotnet`). Git은 이 파일을 무시하며, 없으면 복원이 실패합니다.
+
+```powershell
+Copy-Item "C:\Program Files\rti_connext_dds-7.3.1\lib\dotnet\Rti.ConnextDds*.nupkg" rti\nupkg\
+```
+
 ```powershell
 dotnet build .\ASAP.csproj --configuration Release
 dotnet run --project .\ASAP.csproj

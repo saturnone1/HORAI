@@ -32,7 +32,7 @@
 | F12 | 구독 오류 이벤트, 치명 오류 시 세션 Faulted 표시 | `DdsParticipantHost.SubscriptionError` | `Event::Status(Warning)` / 오류 상태 |
 | F13 | 발행 시 구독자 발견 대기 안 함(과거 메시지는 QoS durability 정책) | `DdsParticipantHost` | 동일 정책 유지 (DDS 어댑터) |
 | F14 | 다국어: UI 문자열은 한국어 하드코딩 | Razor 전반 | i18n 키 도입 여부(결정 D7) |
-| F15 | 운영: 단일 인스턴스, 쿠키/인스턴스 구분, 헬스·스모크, 에어갭 k8s | `eng/`, `k8s/`, `deploy/` | UI 형태(웹/데스크톱) 결정에 종속 (결정 D1) |
+| F15 | 운영: 단일 인스턴스, 쿠키/인스턴스 구분, 헬스·스모크, 에어갭 k8s | `eng/`, `k8s/`, `deploy/` | UI는 Leptos 웹 화면으로 결정(4단계) |
 
 ## 3. DDSClient 의존 지점
 
@@ -74,5 +74,5 @@ DDSClient API를 직접 쓰는 곳(= Rust에서 대체/삭제할 경계):
 
 ## 7. 공개 저장소 위생 이슈(소유자 확인 필요)
 
-- `packages/rti.connextdds.7.3.1.nupkg`, `.extra`, `.native`(약 24MB)는 **RTI 상용 바이너리의 재배포**로 보인다. `.gitignore` 주석은 "nupkg는 추적하지 않음"이라 하지만 `packages/`는 오프라인 빌드용으로 vendoring 되어 있어 실제로 추적 중이다. → 결정 D4.
+- `packages/rti.connextdds.7.3.1.nupkg`, `.extra`, `.native`(약 24MB)는 RTI 상용 바이너리다. 소유자 결정(2026-12-27)에 따라 **추적에서 제거**했고 `.gitignore`로 막았다. 과거 커밋에는 남아 있다. 놓는 방법은 `legacy/rti/nupkg/PLACE_NUPKG_HERE.txt`.
 - README·배포 문서의 내부 경로/호스트 표기 여부는 별도 점검(`github-public-audit.md`)에 따른다. 이번 변경은 새 내용에 내부 주소를 넣지 않았다.

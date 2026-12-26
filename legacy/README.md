@@ -36,6 +36,12 @@ flowchart LR
 
 The source build expects the [DDSClient](https://github.com/saturnone1/DDSClient) checkout next to this repository (`../../DDSClient` from `legacy/`) with its generated C# modules built (module list from `DDS_Nuget/generated/BuiltModules.props`).
 
+The commercial RTI NuGet packages are not in the repository. Before the first build, including Docker builds, copy them from your own RTI Connext DDS 7.3.1 installation (`$NDDSHOME/lib/dotnet` on Linux). Git ignores them; restore fails without them.
+
+```powershell
+Copy-Item "C:\Program Files\rti_connext_dds-7.3.1\lib\dotnet\Rti.ConnextDds*.nupkg" rti\nupkg\
+```
+
 ```powershell
 dotnet build .\ASAP.csproj --configuration Release
 dotnet run --project .\ASAP.csproj

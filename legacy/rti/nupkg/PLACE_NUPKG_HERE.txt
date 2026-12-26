@@ -9,6 +9,13 @@ RTI 설치본에서 추출:
   Windows: C:\Program Files\rti_connext_dds-7.3.1\lib\dotnet\
   Linux:   $NDDSHOME/lib/dotnet/
 
+복사 예 (legacy/ 에서 실행, 설치 경로는 환경에 맞게 변경):
+  PowerShell: Copy-Item "C:\Program Files\rti_connext_dds-7.3.1\lib\dotnet\Rti.ConnextDds*.nupkg" rti\nupkg\
+  Linux:      cp "$NDDSHOME"/lib/dotnet/Rti.ConnextDds*.nupkg rti/nupkg/
+  (함께 복사되는 RequestReply 패키지는 사용하지 않으며 있어도 무방)
+
+nuget.config와 Docker 빌드가 이 폴더를 읽습니다. 파일이 없으면 복원(restore)이 실패합니다.
+
 라이선스 (필요 시):
   rti_license.dat를 rti/license/ 에 두거나
   NDDS_LICENSE_FILE 환경변수로 시스템 라이선스 파일을 지정.

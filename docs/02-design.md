@@ -76,7 +76,9 @@ Message { endpoint, payload: Structured(json) | Bytes, peer?, received_at, sourc
 - 기본: `cargo build/test` → SDK 불필요. `DdsTransport::open`은 `Error::Unsupported`로 무엇이 없는지 알려준다. **[검증]**
 - opt-in: `NDDSHOME` 설정 + `--features connext`. 런타임에 RTI `lib/<arch>`가 `PATH`/`LD_LIBRARY_PATH`에 있어야 한다. 전역 환경 변수를 바꾸지 않고 명령 단위로 지정한다(README 참고).
 
-## 4. MAK RTI (HLA) [조사]
+## 4. MAK RTI (HLA) [조사] — 보류
+
+**결정(2026-12-27, 소유자): MAK RTI 설치본이 없어 뒤로 미룬다.** 일정은 정하지 않았고, 설치본(4.6.1 헤더·라이브러리·라이선스)을 확보하면 다시 시작한다. `sf-core`의 `TransportKind::Hla` 등 구분만 남겨 두고 `sf-hla` 크레이트는 만들지 않는다. 아래는 그때 쓸 조사 내용이다.
 
 - 저장소 `MAKRTI_Client`(github.com/saturnone1, Apache-2.0): C++17 코어 + **C ABI**(`include/makrti/c_api.h`) + C# P/Invoke. FDD와 client bindings XML에서 typed 메시지/코덱을 **생성**한다. 현재 transport는 **Mock만** 구현되어 있고, **MAK RTI 4.6.1 어댑터는 SDK 확인 전이라 미구현**이라고 README에 명시.
 - 이 PC에는 MAK RTI **미설치**(Program Files·루트·환경 변수 확인). 따라서 HLA 쪽은 어떤 것도 실행 검증하지 못했다.
@@ -88,11 +90,13 @@ Message { endpoint, payload: Structured(json) | Bytes, peer?, received_at, sourc
 
 - 커밋 금지: Connext/MAK 헤더, `.lib/.dll/.so`, nupkg, `rti_license.dat`, 사내 주소·비밀값. `.gitignore`에 `/sdk/`, `rti_license.dat`, `/target/` 추가.
 - 우리 shim은 SDK 헤더를 **복사하지 않고** `#include`만 한다. 함수 시그니처를 손으로 옮긴 `extern "C"` 선언은 우리 shim 함수에 대한 것이며 RTI 헤더 내용이 아니다.
-- RTI 라이선스 조항상 shim/FFI 소스 공개와 런타임 재배포 가능 범위는 **법무 확인 필요** [가정]. 설치본의 `RTI_License_Agreement.pdf`를 소유자가 확인해야 한다(D4).
-- **기존 저장소의 `packages/rti.connextdds*.nupkg` 3개(약 24MB)가 추적 중**(상용 재배포 가능성). 이력은 건드리지 않았다. 처리 옵션은 D4.
+- RTI 라이선스 조항상 shim/FFI 소스 공개와 런타임 재배포 가능 범위는 **법무 확인 필요** [가정]. 설치본의 `RTI_License_Agreement.pdf`를 소유자가 확인해야 한다.
+- **결정(2026-12-27, 소유자): RTI nupkg는 추적에서만 뺀다.** `rti.connextdds*.nupkg` 3개(약 24MB)를 추적에서 제거하고 `.gitignore`로 막았다. **과거 커밋에는 그대로 남아 있다**(이력 재작성 안 함). 로컬 빌드는 각자 RTI 설치본에서 `legacy/rti/nupkg/`로 복사한다(`legacy/rti/nupkg/PLACE_NUPKG_HERE.txt`). GitHub CI는 이 패키지를 쓰지 않는다.
 - CI는 SDK 없는 기본 feature만 빌드·테스트한다(GitHub 호스티드 러너). SDK 연동 테스트는 SDK가 있는 자체 러너/로컬에서만(비공개).
 
-## 6. UI 기술 선택
+## 6. UI 기술: Leptos 웹 화면
+
+**결정(2026-12-27, 소유자): Leptos 웹 화면으로 만든다.** 구현은 4단계이며 아직 코드는 없다. 서버는 axum을 제안한다(세부 구성은 착수 시 확정). 아래 비교는 결정 근거로 남긴다.
 
 요구 맥락: 한국어 UI, 스키마로 자동 생성되는 중첩 폼, 수천 행 이력 표, 실시간 차트, 기존 배포가 Docker/k8s 웹 앱, Windows 엔지니어 데스크톱 사용, 포인터는 DDS/HLA SDK가 서버/PC 측에만 있음.
 
@@ -103,7 +107,7 @@ Message { endpoint, payload: Structured(json) | Bytes, peer?, received_at, sourc
 | Iced | Elm 구조라 상태 관리 명확, 네이티브 | 위젯·표·IME 성숙도 낮음, 스키마 생성 폼은 직접 구현량 많음 |
 | Slint | 선언형, 네이티브 품질, i18n 지원 | **라이선스(GPLv3 / 로열티프리 조건 / 상용)**를 공개 저장소 정책과 맞춰야 함, 큰 동적 폼은 `.slint` 정적 정의와 충돌 |
 
-**추천: Leptos + axum**(서버 프로세스가 어댑터를 소유, 브라우저 UI). 근거: (1) 한글 입력·표·차트·접근성은 브라우저가 가장 안정적이고, (2) 현행 사용 방식(웹 앱, Docker/k8s, 원격)과 연속적이며, (3) 상용 SDK가 서버 한 곳에만 필요하고, (4) UI 선택이 틀려도 `sf-core` + 어댑터는 영향받지 않는다. 데스크톱 단독 도구로 한정한다면 egui가 차선(속도)이다. **프로토타입으로 비교 검증하지 않았다 — 판단이며 실측 아님.** (UI 크레이트의 최신 버전·유지 상태는 웹으로 확인하지 않았다 → 4단계 착수 시 재확인.) → D1.
+**선택 근거: Leptos + axum**(서버 프로세스가 어댑터를 소유, 브라우저 UI). 근거: (1) 한글 입력·표·차트·접근성은 브라우저가 가장 안정적이고, (2) 현행 사용 방식(웹 앱, Docker/k8s, 원격)과 연속적이며, (3) 상용 SDK가 서버 한 곳에만 필요하고, (4) UI 선택이 틀려도 `sf-core` + 어댑터는 영향받지 않는다. 데스크톱 단독 도구로 한정한다면 egui가 차선(속도)이다. **프로토타입으로 비교 검증하지 않았다 — 판단이며 실측 아님.** (UI 크레이트의 최신 버전·유지 상태는 웹으로 확인하지 않았다 → 4단계 착수 시 재확인.)
 
 ## 7. 저장소 구조 (이번 변경으로 생김)
 
@@ -114,7 +118,7 @@ crates/
   sf-tcp/          TCP 어댑터 (client/server)
   sf-udp/          UDP 어댑터 (unicast/multicast)
   sf-dds/          Connext 어댑터 (feature connext, C shim)
-  (sf-hla/)        예정: MAK RTI, feature makrti
+  (sf-hla/)        보류: MAK RTI 설치본 확보 후, feature makrti
 docs/              분석·설계
 ```
 
@@ -125,8 +129,8 @@ legacy 이동: 모든 추적 파일을 `legacy/` 아래로 `git mv`(별도 커�
 | 단계 | 내용 | 완료 기준 |
 |---|---|---|
 | 1 (이번) | 분석·설계·legacy 이동·워크스페이스·TCP/UDP·DDS 최소 | 이 문서, `cargo test --workspace` 통과, DDS XML pub/sub 1건 |
-| 2 | 세션/프로필 계층(`sf-app`): 연결 설정 스키마, 트랜스포트 레지스트리, 세션 수명주기, 수신 링 버퍼, 이력/카운트, 트리거 엔진 | 전송 4종 비종속으로 F1·F7·F8·F9 동작, 단위/통합 테스트 |
+| 2 | 세션/프로필 계층(`sf-app`): 연결 설정 스키마, 트랜스포트 레지스트리, 세션 수명주기, 수신 링 버퍼, 이력/카운트, 트리거 엔진 | DDS·TCP·UDP 비종속으로 F1·F7·F8·F9 동작, 단위/통합 테스트 |
 | 3 | DDS 심화: 타입 메타(TypeCode→스키마), 복합 타입 왕복, QoS 파일 편집/적용, WaitSet, Linux 빌드; TCP/UDP 이진 레이아웃 코덱 | F3·F4·F6 동등성, 복합 타입 테스트 |
-| 4 | UI(D1 결정안), 시나리오·지연 차트, i18n | F6·F10·F11·F14 |
-| 5 | HLA: MAK RTI 설치본 확인 → 범용 C shim → `sf-hla` | MAK 설치된 환경에서 federation join·객체/인터랙션 왕복 |
-| 6 | 패키징·배포(컨테이너/설치본), legacy 폐기 판단, 데이터 이관 도구(선택) | 운영 전환 |
+| 4 | UI(Leptos 웹 화면), 시나리오·지연 차트, i18n | F6·F10·F11·F14 |
+| 5 | 패키징·배포(컨테이너/설치본), legacy 폐기 판단, 데이터 이관 도구(선택) | 운영 전환 |
+| 보류 | HLA: MAK RTI 설치본 확보 후 재개 → 범용 C shim → `sf-hla` | MAK 설치된 환경에서 federation join·객체/인터랙션 왕복 |

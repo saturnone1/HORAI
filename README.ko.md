@@ -16,8 +16,8 @@
 | `crates/sf-tcp` | 클라이언트·서버, 루프백 테스트 |
 | `crates/sf-udp` | 유니캐스트·멀티캐스트, 루프백 테스트 |
 | `crates/sf-dds` | DDSClient 없이 Connext C API를 직접 사용. 타입·토픽·QoS는 XML로 정의하며 코드 생성이 없음. Windows에서 발행/구독 왕복 1건 확인. `connext` feature 필요 |
-| MAK RTI(HLA) | 미구현, 설계만 있음 |
-| UI, 프로필, 트리거 | Rust판 미구현. [`legacy/`](legacy/README.ko.md) 사용 |
+| MAK RTI(HLA) | 설치본을 확보할 때까지 보류, 설계만 있음 |
+| UI, 프로필, 트리거 | Rust판 미구현. UI는 Leptos 웹 화면으로 만들 예정이며 그전까지는 [`legacy/`](legacy/README.ko.md) 사용 |
 
 설계: [`docs/02-design.md`](docs/02-design.md) · 동등성 체크리스트: [`docs/01-legacy-analysis.md`](docs/01-legacy-analysis.md)
 
@@ -59,10 +59,11 @@ flowchart LR
   svc --> store[(data/ 프로필)]
 ```
 
-.NET 9 SDK, 이 저장소와 나란히 놓인 [DDSClient](https://github.com/saturnone1/DDSClient) 저장소와 빌드된 모듈, RTI Connext DDS 7.3.1 라이선스가 필요합니다.
+.NET 9 SDK, 이 저장소와 나란히 놓인 [DDSClient](https://github.com/saturnone1/DDSClient) 저장소와 빌드된 모듈, RTI Connext DDS 7.3.1이 필요합니다. RTI NuGet 패키지는 저장소에 없으므로 설치본에서 먼저 복사하십시오.
 
 ```powershell
 cd legacy
+Copy-Item "C:\Program Files\rti_connext_dds-7.3.1\lib\dotnet\Rti.ConnextDds*.nupkg" rti\nupkg\
 dotnet build .\ASAP.csproj --configuration Release
 dotnet run --project .\ASAP.csproj
 ```

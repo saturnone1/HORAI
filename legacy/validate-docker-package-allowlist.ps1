@@ -3,6 +3,7 @@ param(
     [string]$AssetsPath = ".\artifacts\integration\ASAP\obj\project.assets.json",
     [string]$DockerIgnorePath = ".\Dockerfile.dockerignore",
     [string]$PackagesPath = ".\packages",
+    [string]$RtiPackagesPath = ".\rti\nupkg",
     [switch]$SkipRestore
 )
 
@@ -39,18 +40,30 @@ $requiredPackages = @(
         Sort-Object -Unique
 )
 
+# Commercial RTI packages are not vendored in packages/: they come from the local RTI
+# installation through rti/nupkg, which the Docker context allows with one wildcard.
+$requiredRtiPackages = @($requiredPackages | Where-Object { $_ -like 'rti.*' })
+$requiredPackages = @($requiredPackages | Where-Object { $_ -notlike 'rti.*' })
+
+if ('!Signal-Forge/legacy/rti/nupkg/*.nupkg' -notin @(Get-Content $DockerIgnorePath | ForEach-Object { $_.Trim() })) {
+    throw "$DockerIgnorePath must allow rti/nupkg/*.nupkg"
+}
+
 $allowlistedPackages = @(
     Get-Content $DockerIgnorePath |
-        Where-Object { $_ -like '!Signal-Forge/packages/*.nupkg' } |
-        ForEach-Object { ($_ -replace '^!Signal-Forge/packages/', '').Trim().ToLowerInvariant() } |
+        Where-Object { $_ -like '!Signal-Forge/legacy/packages/*.nupkg' } |
+        ForEach-Object { ($_ -replace '^!Signal-Forge/legacy/packages/', '').Trim().ToLowerInvariant() } |
         Sort-Object -Unique
 )
 
 $missingFromAllowlist = @($requiredPackages | Where-Object { $_ -notin $allowlistedPackages })
 $extraInAllowlist = @($allowlistedPackages | Where-Object { $_ -notin $requiredPackages })
 $missingPackageFiles = @($requiredPackages | Where-Object { -not (Test-Path (Join-Path $PackagesPath $_)) })
+# Compare names case-insensitively: the RTI installation ships "Rti.ConnextDds.*.nupkg".
+$rtiFiles = @(Get-ChildItem $RtiPackagesPath -Filter *.nupkg -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
+$missingRtiFiles = @($requiredRtiPackages | Where-Object { $_ -notin $rtiFiles })
 
-if ($missingFromAllowlist.Count -eq 0 -and $extraInAllowlist.Count -eq 0 -and $missingPackageFiles.Count -eq 0) {
+if ($missingFromAllowlist.Count -eq 0 -and $extraInAllowlist.Count -eq 0 -and $missingPackageFiles.Count -eq 0 -and $missingRtiFiles.Count -eq 0) {
     $packageBytes = ($requiredPackages | ForEach-Object {
         (Get-Item (Join-Path $PackagesPath $_)).Length
     } | Measure-Object -Sum).Sum
@@ -75,6 +88,11 @@ if ($extraInAllowlist.Count -gt 0) {
 if ($missingPackageFiles.Count -gt 0) {
     Write-Host "Missing package files in packages/:" -ForegroundColor Yellow
     $missingPackageFiles | ForEach-Object { Write-Host ("  {0}" -f $_) }
+}
+
+if ($missingRtiFiles.Count -gt 0) {
+    Write-Host "Missing RTI packages in rti/nupkg/ (see PLACE_NUPKG_HERE.txt):" -ForegroundColor Yellow
+    $missingRtiFiles | ForEach-Object { Write-Host ("  {0}" -f $_) }
 }
 
 exit 1

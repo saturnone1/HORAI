@@ -16,8 +16,8 @@
 | `crates/sf-tcp` | Client and server, tested over loopback |
 | `crates/sf-udp` | Unicast and multicast, tested over loopback |
 | `crates/sf-dds` | Uses the Connext C API directly, without DDSClient. Types, topics and QoS come from XML with no code generation. One publish/subscribe round trip verified on Windows; needs the `connext` feature |
-| MAK RTI (HLA) | Not implemented, design only |
-| UI, profiles, triggers | Not implemented in Rust; use [`legacy/`](legacy/README.md) |
+| MAK RTI (HLA) | Deferred until a MAK RTI installation is available; design only |
+| UI, profiles, triggers | Not implemented in Rust. The UI will be a Leptos web app; until then use [`legacy/`](legacy/README.md) |
 
 Design: [`docs/02-design.md`](docs/02-design.md) · Parity checklist: [`docs/01-legacy-analysis.md`](docs/01-legacy-analysis.md) (both Korean)
 
@@ -59,10 +59,11 @@ flowchart LR
   svc --> store[(data/ profiles)]
 ```
 
-It needs the .NET 9 SDK, a [DDSClient](https://github.com/saturnone1/DDSClient) checkout next to this repository with its generated modules built, and an RTI Connext DDS 7.3.1 license.
+It needs the .NET 9 SDK, a [DDSClient](https://github.com/saturnone1/DDSClient) checkout next to this repository with its generated modules built, and RTI Connext DDS 7.3.1. The RTI NuGet packages are not in the repository; copy them from your installation first.
 
 ```powershell
 cd legacy
+Copy-Item "C:\Program Files\rti_connext_dds-7.3.1\lib\dotnet\Rti.ConnextDds*.nupkg" rti\nupkg\
 dotnet build .\ASAP.csproj --configuration Release
 dotnet run --project .\ASAP.csproj
 ```

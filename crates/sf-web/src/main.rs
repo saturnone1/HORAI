@@ -22,6 +22,7 @@ async fn main() -> std::io::Result<()> {
             Html(view::page())
         )}))
         .route("/style.css",get(||async {([(header::CONTENT_TYPE,"text/css")],include_str!("style.css"))}))
+        .route("/theme.js",get(||async {([(header::CONTENT_TYPE,"text/javascript")],include_str!("theme.js"))}))
         .route("/session.js",get(||async {([(header::CONTENT_TYPE,"text/javascript")],include_str!("session.js"))}))
         .route("/session",get(upgrade));
     let listener = tokio::net::TcpListener::bind(ADDRESS).await?;
@@ -56,8 +57,8 @@ async fn serve_session(mut socket: WebSocket) {
             .await;
         return;
     };
-    let (commands, rx) = mpsc::channel(8);
-    let (tx, mut events) = mpsc::channel(16);
+    let (commands, rx) = mpsc::channel(64);
+    let (tx, mut events) = mpsc::channel(256);
     tokio::task::spawn_blocking(move || {
         if let Err(reason) = run(profile, rx, &tx) {
             let _ = tx.blocking_send(json!({"error":reason}));
@@ -97,10 +98,16 @@ fn run(
     let emit = |value| events.blocking_send(value).map_err(|_| String::new());
     emit(json!({"ready":true,"local":session.local_addr()}))?;
     while !commands.is_closed() {
-        if let Ok(text) = commands.try_recv() {
-            emit(match session.send(&text) {
-                Ok(count) => json!({"sent":count}),
-                Err(e) => json!({"rejected":e.to_string()}),
+        while let Ok(text) = commands.try_recv() {
+            let sent = command_bytes(&text).and_then(|bytes| {
+                session
+                    .send_bytes(&bytes)
+                    .map(|count| (count, bytes.len()))
+                    .map_err(|e| e.to_string())
+            });
+            emit(match sent {
+                Ok((count, size)) => json!({"sent":count,"size":size}),
+                Err(reason) => json!({"rejected":reason}),
             })?;
         }
         if let Some(sample) = session
@@ -111,6 +118,30 @@ fn run(
         }
     }
     Ok(())
+}
+
+/// A command is `{"text": "..."}` or `{"hex": "48 65"}`.
+fn command_bytes(command: &str) -> Result<Vec<u8>, String> {
+    #[derive(serde::Deserialize)]
+    struct Command {
+        text: Option<String>,
+        hex: Option<String>,
+    }
+    let command: Command = serde_json::from_str(command).map_err(|e| e.to_string())?;
+    match (command.text, command.hex) {
+        (Some(text), None) => Ok(text.into_bytes()),
+        (None, Some(hex)) => sf_app::parse_hex(&hex).map_err(|e| e.to_string()),
+        _ => Err("command".into()),
+    }
+}
+
+#[test]
+fn commands_carry_text_or_hex_but_not_both() {
+    assert_eq!(command_bytes(r#"{"text":"안"}"#).unwrap(), "안".as_bytes());
+    assert_eq!(command_bytes(r#"{"hex":"00 ff"}"#).unwrap(), [0, 255]);
+    assert!(command_bytes(r#"{"hex":"0"}"#).is_err());
+    assert!(command_bytes(r#"{"text":"a","hex":"00"}"#).is_err());
+    assert!(command_bytes("raw").is_err());
 }
 
 #[test]

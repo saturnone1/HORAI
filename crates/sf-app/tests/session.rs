@@ -74,3 +74,51 @@ fn dds_profile_requires_feature() {
         .unwrap();
     assert!(err.to_string().contains("connext"));
 }
+
+#[test]
+fn hex_parsing_accepts_common_spellings_and_rejects_garbage() {
+    assert_eq!(sf_app::parse_hex("48 65 6c").unwrap(), b"Hel");
+    assert_eq!(sf_app::parse_hex("0x48,0x65-6C").unwrap(), b"Hel");
+    assert!(sf_app::parse_hex("").is_err());
+    assert!(sf_app::parse_hex("123").is_err());
+    assert!(sf_app::parse_hex("zz").is_err());
+}
+
+#[test]
+fn udp_binary_payload_round_trips_with_size_and_hex() {
+    let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+    peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let mut session = Profile::Udp {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        target: peer.local_addr().unwrap(),
+    }
+    .open()
+    .unwrap();
+    session.send_bytes(&[0, 255, 16]).unwrap();
+    let mut bytes = [0; 8];
+    let (n, source) = peer.recv_from(&mut bytes).unwrap();
+    assert_eq!(&bytes[..n], &[0, 255, 16]);
+    peer.send_to(&[0xff, 0x00, 0x41], source).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if let Some(sample) = session.poll(Duration::from_millis(50)).unwrap() {
+            assert_eq!(sample.size, 3);
+            assert_eq!(sample.hex, "ff 00 41");
+            return;
+        }
+    }
+    panic!("no message");
+}
+
+#[test]
+fn tcp_rejects_lf_inside_binary_payload() {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let profile = serde_json::json!({"transport":"tcp","target":server.local_addr().unwrap()});
+    let mut session = serde_json::from_value::<Profile>(profile)
+        .unwrap()
+        .open()
+        .unwrap();
+    let _peer = server.accept().unwrap();
+    assert!(session.send_bytes(&[1, 10, 2]).is_err());
+    assert!(session.send_bytes(&[1, 2]).is_ok());
+}

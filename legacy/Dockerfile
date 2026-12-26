@@ -1,8 +1,8 @@
-# From the parent directory: docker build -f Signal-Forge/Dockerfile -t signal-forge:ddsclient .
+# From the parent directory: docker build -f Signal-Forge/legacy/Dockerfile -t signal-forge:ddsclient .
 # Context is filtered by Dockerfile.dockerignore. No credentials or running app data are copied.
 FROM mcr.microsoft.com/dotnet/sdk:9.0 AS sources
 WORKDIR /src/Signal-Forge
-COPY Signal-Forge/ /src/Signal-Forge/
+COPY Signal-Forge/legacy/ /src/Signal-Forge/
 COPY DDSClient/DDS_Nuget/ /src/DDSClient/DDS_Nuget/
 COPY DDSClient/definitions/ /src/DDSClient/definitions/
 ARG DDS_MODULE_SELECTION=

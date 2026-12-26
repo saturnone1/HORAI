@@ -27,7 +27,7 @@ HTTP는 로컬에만 공개됩니다. 외부 공개 전 인증·방화벽을 검
   source/DDSClient-source.zip을 source 아래에 풉니다(source/DDSClient 생성).
   docker load -i deployment/signal-forge-images.tar
   cd source
-  docker build --pull=false --network none --target final -f Signal-Forge/Dockerfile -t signal-forge:rebuilt .
+  docker build --pull=false --network none --target final -f Signal-Forge/legacy/Dockerfile -t signal-forge:rebuilt .
 
 재빌드한 이미지로 실행하려면 SIGNAL_FORGE_IMAGE=signal-forge:rebuilt를 설정하세요.
 이미지 파일에는 실행 앱·.NET SDK·ASP.NET 기반 이미지가 들어 있습니다.

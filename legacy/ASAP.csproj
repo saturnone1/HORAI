@@ -8,7 +8,7 @@
     <DockerDefaultTargetOS>Linux</DockerDefaultTargetOS>
     <DockerfileContext>..</DockerfileContext>
     <RootNamespace>ASAP</RootNamespace>
-    <DDSClientRoot Condition="'$(DDSClientRoot)' == ''">$(MSBuildThisFileDirectory)../DDSClient/DDS_Nuget</DDSClientRoot>
+    <DDSClientRoot Condition="'$(DDSClientRoot)' == ''">$(MSBuildThisFileDirectory)../../DDSClient/DDS_Nuget</DDSClientRoot>
     <DDSClientCoreProject>$(DDSClientRoot)/core/DdsAmbassador.DDSClient.Core.csproj</DDSClientCoreProject>
     <DefaultItemExcludes>$(DefaultItemExcludes);artifacts/**;**/bin/**;**/obj/**</DefaultItemExcludes>
   </PropertyGroup>

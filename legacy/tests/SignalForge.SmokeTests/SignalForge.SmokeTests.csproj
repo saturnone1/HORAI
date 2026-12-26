@@ -5,7 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <DdsCopyModuleAssembliesToRoot>true</DdsCopyModuleAssembliesToRoot>
-    <DDSClientRoot>$(MSBuildThisFileDirectory)../../../DDSClient/DDS_Nuget</DDSClientRoot>
+    <DDSClientRoot>$(MSBuildThisFileDirectory)../../../../DDSClient/DDS_Nuget</DDSClientRoot>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\ASAP.csproj" />

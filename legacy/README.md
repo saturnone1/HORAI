@@ -1,3 +1,5 @@
+> **LEGACY** — 이 디렉터리는 DDSClient 기반 .NET/Blazor 구현(동결)이다. 새 Rust 구현은 저장소 루트의 `crates/`와 `docs/`를 보라. 이 안의 경로는 모두 `legacy/` 기준이며 DDSClient는 저장소 옆이 아니라 `legacy/../..`(저장소 상위)의 형제 폴더여야 한다.
+
 # Signal Forge DDS
 
 DDSClient를 사용하는 웹 기반 DDS 작업 도구입니다. .NET 9, Blazor, MudBlazor와 RTI Connext DDS 7.3.1을 사용합니다.
@@ -45,7 +47,7 @@ modules/
 ```powershell
 dotnet build .\ASAP.csproj --configuration Release
 dotnet run --project .\ASAP.csproj
-docker build -f Dockerfile -t signal-forge:ddsclient ..
+docker build -f Dockerfile -t signal-forge:ddsclient ../..
 ```
 
 빌드 시 모듈 목록은 DDSClient의 `DDS_Nuget/generated/BuiltModules.props`에서 가져오며, 선택한 DLL·XML을 배포 폴더로 복사합니다. XML 변경 후에는 먼저 DDSClient의 메시지 생성·빌드를 실행해야 합니다. Signal Forge 빌드 자체가 RTI 타입을 생성하지는 않습니다.

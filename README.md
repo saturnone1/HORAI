@@ -17,7 +17,7 @@
 | `crates/sf-udp` | Unicast and multicast, tested over loopback |
 | `crates/sf-dds` | Uses the Connext C API directly, without DDSClient. Types, topics and QoS come from XML with no code generation. One publish/subscribe round trip verified on Windows; needs the `connext` feature |
 | MAK RTI (HLA) | Deferred until a MAK RTI installation is available; design only |
-| UI, profiles, triggers | Not implemented in Rust. The UI will be a Leptos web app; until then use [`legacy/`](legacy/README.md) |
+| UI, profiles, triggers | First vertical slice only: `cargo run -p sf-web` (Leptos page, TCP/UDP/DDS send and receive log). Profiles/triggers are not ported; use [`legacy/`](legacy/README.md) |
 
 Design: [`docs/02-design.md`](docs/02-design.md) · Parity checklist: [`docs/01-legacy-analysis.md`](docs/01-legacy-analysis.md) (both Korean)
 

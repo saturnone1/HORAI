@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/sf-core", "crates/sf-tcp", "crates/sf-udp", "crates/sf-dds"]
+members = ["crates/sf-core", "crates/sf-tcp", "crates/sf-udp", "crates/sf-dds", "crates/sf-app", "crates/sf-web"]
 
 [workspace.package]
 version = "0.1.0"

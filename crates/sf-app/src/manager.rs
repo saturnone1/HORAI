@@ -93,6 +93,9 @@ pub enum RecordBody {
         count: u64,
         /// Explicit destination; `None` means the target in the profile.
         to: Option<String>,
+        /// Preserve binary input even if all its bytes happen to be printable.
+        #[serde(skip)]
+        binary: bool,
         /// Blocks and checksum of a built packet.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         spans: Vec<Span>,
@@ -448,6 +451,7 @@ impl Shared {
                         req_id: req_id.clone(),
                         count,
                         to: to.clone(),
+                        binary: request.hex.is_some() || request.blocks.is_some(),
                         spans,
                         data,
                     },
@@ -915,6 +919,7 @@ mod tests {
                 req_id: "a".into(),
                 count: 1,
                 to: None,
+                binary: false,
                 spans: vec![],
                 data: Data::from(b"Hi".to_vec()),
             },

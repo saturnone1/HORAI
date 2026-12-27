@@ -93,7 +93,7 @@ pub fn page() -> String {
 
                     <button type="button" id="opts-toggle" class="btn-soft opts-btn" aria-expanded="false" title="프로토콜 세부 옵션 및 최근 연결">
                         <span class="ico" inner_html=SLIDERS></span>
-                        <span id="opts-summary">"LF"</span>
+                        <span id="opts-summary">"옵션 · LF"</span>
                     </button>
 
                     <output id="status" class="status-readout" role="status" aria-live="polite" data-state="idle">
@@ -149,10 +149,10 @@ pub fn page() -> String {
                         <fieldset id="dds" class="transport-drawer" hidden disabled>
                             <DrawerField name="xml" label=t("xmlLabel") value="DDSSim.xml"/>
                             <button type="button" id="dds-load-xml" class="btn-soft compact">"XML 읽기"</button>
-                            <label class="btn-soft compact file-btn">"파일 열기"<input type="file" id="dds-xml-file" accept=".xml" hidden/></label>
+                            <label class="btn-soft compact file-btn">"로컬 미리보기"<input type="file" id="dds-xml-file" accept=".xml" hidden/></label>
                             <button type="button" id="dds-sample-xml" class="btn-soft compact">"샘플"</button>
                             <label class="tf"><span>"타입"</span><select id="dds-type-select" class="sel"></select></label>
-                            <label class="tf"><span>"QoS"</span><select id="dds-qos-select" class="sel"></select></label>
+                            <output id="dds-binding" class="drawer-note"></output>
                             <DrawerField name="participant" label=t("participant") value="App::Node"/>
                             <DrawerField name="writer" label=t("writer") value="P::W"/>
                             <DrawerField name="reader" label=t("reader") value="S::R"/>
@@ -347,6 +347,7 @@ pub fn page() -> String {
                                     <button type="button" id="repeat-go" class="btn-soft compact" disabled>{t("repeatStart")}</button>
                                     <span id="repeat-state" class="rep-state"></span>
                                 </div>
+                                <span id="send-hint" class="connect-hint">"먼저 연결하세요"</span>
                                 <button id="send" class="btn-tx" type="submit" disabled>
                                     <span>{t("send")}</span><span class="ico" inner_html=SEND></span>
                                 </button>
@@ -368,19 +369,21 @@ pub fn page() -> String {
                                     <input id="sc-name" class="sc-name" value="루프백 기본 검증" aria-label="시나리오 이름" spellcheck="false"/>
                                 </div>
                                 <div class="sc-controls">
-                                    <button type="button" id="sc-run" class="btn-tx compact">"▶ 실행"</button>
+                                    <button type="button" id="sc-run" disabled class="btn-tx compact">"▶ 실행"</button>
                                     <button type="button" id="sc-pause" class="btn-soft compact" hidden disabled>"일시정지"</button>
                                     <button type="button" id="sc-stop" class="btn-soft compact danger" hidden disabled>"■ 정지"</button>
                                     <button type="button" id="sc-rec" class="btn-soft compact rec-btn" aria-pressed="false">"● 녹화"</button>
+                                    <button type="button" id="sc-append" class="btn-soft compact">"이어 녹화"</button>
+                                    <button type="button" id="sc-save" class="btn-soft compact">"저장"</button>
                                     <div class="sc-menu-anchor">
-                                        <button type="button" id="sc-menu-btn" class="btn-soft compact" aria-expanded="false" title="저장 · 내보내기 · 불러오기">"⋯"</button>
+                                        <button type="button" id="sc-menu-btn" class="btn-soft compact" aria-expanded="false" title="내보내기 · 불러오기">"⋯"</button>
                                         <div id="sc-menu" class="sc-menu" hidden>
-                                            <button type="button" id="sc-save">"저장"</button>
                                             <button type="button" id="sc-export">"JSON 내보내기"</button>
                                             <label class="sc-menu-file">"JSON 불러오기"<input type="file" id="sc-import" accept=".json" hidden/></label>
                                         </div>
                                     </div>
                                 </div>
+                                <span id="run-hint" class="connect-hint">"먼저 연결하세요"</span>
                                 <span id="sc-summary" class="sc-summary">"준비됨"</span>
                             </div>
 

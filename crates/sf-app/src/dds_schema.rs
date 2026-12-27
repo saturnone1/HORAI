@@ -96,6 +96,8 @@ pub struct SchemaInfo {
     pub enums: Vec<EnumInfo>,
     pub topics: Vec<TopicInfo>,
     pub writers: Vec<EndpointInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolved_writer: Option<EndpointInfo>,
     pub readers: Vec<EndpointInfo>,
     pub qos_profiles: Vec<QosProfileInfo>,
 }
@@ -124,6 +126,10 @@ pub fn load(name: &str) -> Result<SchemaInfo> {
 
 /// Describes XML text; `source` is only a label.
 pub fn parse(xml: &str, source: &str) -> Result<SchemaInfo> {
+    parse_for_writer(xml, source, None)
+}
+
+pub fn parse_for_writer(xml: &str, source: &str, writer: Option<&str>) -> Result<SchemaInfo> {
     let schema = DdsXmlSchema::parse_str(xml)?;
     // The maps also hold short aliases of scoped names; the definition knows its full name.
     let mut types: Vec<_> = schema
@@ -179,6 +185,15 @@ pub fn parse(xml: &str, source: &str) -> Result<SchemaInfo> {
         enums,
         topics,
         writers: endpoints(schema.writers.iter()),
+        resolved_writer: writer.filter(|w| !w.trim().is_empty()).map(|name| {
+            let binding = schema.resolve_writer(name);
+            EndpointInfo {
+                name: name.into(),
+                topic: binding.topic,
+                type_name: binding.type_name,
+                qos: qos(&binding.qos),
+            }
+        }),
         readers: endpoints(schema.readers.iter()),
         qos_profiles,
     })

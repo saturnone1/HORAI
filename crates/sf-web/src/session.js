@@ -805,11 +805,9 @@ function render(state, local) {
     byId("export-label").textContent = dds ? t("exportJson") : t("export");
 
     // Composer: DDS vs TCP/UDP (NO scenarios, NO HEX, NO builder, NO checksum on DDS!)
-    byId("deck-tabs").hidden = dds;
-    byId("dds-composer-title").hidden = !dds;
-    if (dds && deckTab() === "scenario") {
-        document.querySelector("input[name=decktab][value=gen]").checked = true;
-    }
+    byId("deck-tabs").hidden = false;
+    byId("dds-composer-title").hidden = true;
+    for (const id of ["sc-rec", "sc-append"]) byId(id).hidden = dds;
     byId("mode-form-wrap").hidden = !dds;
     byId("mode-text-wrap").hidden = dds;
     byId("mode-hex-wrap").hidden = dds;
@@ -821,7 +819,7 @@ function render(state, local) {
     }
 
     const activeMode = sendMode();
-    const isScenario = !dds && deckTab() === "scenario";
+    const isScenario = deckTab() === "scenario";
     byId("modes").hidden = isScenario;
     byId("gen-meta").hidden = isScenario;
     byId("compose").hidden = isScenario;
@@ -896,6 +894,11 @@ function render(state, local) {
     if (!dds) refreshPreview();
     renderEmpty();
     window.HORAI_SAMPLES?.render();
+    window.HORAI_FLOW?.update({
+        proto: dds ? "dds" : udp ? "udp" : "tcp", role: tcpRole(), live, tab: deckTab(),
+        tx: Number(byId("st-tx").textContent) || 0, rx: Number(byId("st-rx").textContent) || 0,
+        ddsDocs: !!window.HORAI_DDS?.state.catalog, ddsReady: !!window.HORAI_DDS?.canConnect(),
+    });
     requestAnimationFrame(updateAllSegThumbs);
 }
 
@@ -1582,14 +1585,14 @@ function renderScenarioSteps() {
         const row = document.createElement("div"); row.className = "sc-step-row";
         if (step.kind === "send") {
             const msel = document.createElement("select");
-            for (const m of ["text", "json", "hex"]) msel.append(new Option(m.toUpperCase(), m));
+            for (const m of transportName() === "dds" ? ["json"] : ["text", "json", "hex"]) msel.append(new Option(m.toUpperCase(), m));
             msel.value = step.mode || "text"; msel.onchange = () => { step.mode = msel.value; };
             const pin = document.createElement("input"); pin.className = "grow"; pin.value = step.payload || "";
             pin.oninput = () => { step.payload = pin.value; };
             row.append(msel, pin);
-            if (step.to || transportName() === "udp") {
+            if (step.to || transportName() === "udp" || transportName() === "dds") {
                 const to = document.createElement("input");
-                to.className = "grow"; to.value = step.to || ""; to.placeholder = t("udpOverridePlaceholder");
+                to.className = "grow"; to.value = step.to || ""; to.placeholder = t(transportName() === "dds" ? "scenarioDdsTopicPlaceholder" : "udpOverridePlaceholder");
                 to.oninput = () => { step.to = to.value.trim(); };
                 row.append(to);
             }
@@ -1639,7 +1642,7 @@ function setRecording(on) {
         b.setAttribute("aria-pressed", String(on));
         b.textContent = on ? t("recStop") : id === "sc-rec" ? t("recNew") : t("recStart");
     }
-    byId("sc-append").hidden = on;
+    byId("sc-append").hidden = on || transportName() === "dds";
     byId("sc-run").disabled = !live || running || on;
 }
 async function takeRecording(method, path) {
@@ -1675,7 +1678,7 @@ for (const id of ["sc-rec", "sc-append", "rec-quick"]) byId(id).onclick = () => 
 for (const btn of document.querySelectorAll(".sc-addbar [data-add]")) {
     btn.onclick = () => {
         const k = btn.dataset.add;
-        scSteps.push(k === "send" ? { kind: k, mode: "text", payload: "PING", to: "" } : k === "delay" ? { kind: k, ms: 200 } : k === "expect" ? { kind: k, match: "text", pattern: "echo", timeout: 1500 } : { kind: "loop", count: 2 });
+        scSteps.push(k === "send" ? (transportName() === "dds" ? { kind: k, mode: "json", payload: "{}", to: window.HORAI_DDS?.publishableTopics()[0]?.topic || "" } : { kind: k, mode: "text", payload: "PING", to: "" }) : k === "delay" ? { kind: k, ms: 200 } : k === "expect" ? { kind: k, match: "text", pattern: "echo", timeout: 1500 } : { kind: "loop", count: 2 });
         renderScenarioSteps();
     };
 }
@@ -1900,7 +1903,6 @@ window.HORAI = {
     syncScrim,
     closeSettings: () => setOptsOpen(false),
     loadScenarioSteps(name, steps) {
-        if (transportName() === "dds") return false;
         scSteps = structuredClone(steps); scStatuses = [];
         byId("sc-name").value = name;
         const radio = document.querySelector("input[name=decktab][value=scenario]");

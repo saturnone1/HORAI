@@ -54,6 +54,7 @@ pub fn page() -> String {
             <script defer src="/dds.js"></script>
             <script defer src="/samples.js"></script>
             <script defer src="/tutorial.js"></script>
+            <script defer src="/flow.js"></script>
             <script defer src="/session.js"></script>
         </head>
         <body data-dds="true" data-dds-connext=dds_connext.to_string() data-proto="tcp">
@@ -133,6 +134,10 @@ pub fn page() -> String {
 
                 <!-- Sub-Strip: Errors, Firewall, Tutorial Prompt, Samples, Options, DDS Setup -->
                 <div class="sub-strip">
+                    <nav id="flow-guide" class="flow-guide" aria-label=t("flowTitle")>
+                        <ol id="flow-steps" class="flow-steps"></ol>
+                        <p id="flow-next" class="flow-next" aria-live="polite"></p>
+                    </nav>
                     <div id="error" class="err-banner" role="alert" hidden>
                         <span id="error-text" class="cause"></span>
                         <button type="button" id="error-close" data-i18n-title="dismiss" data-i18n-aria="dismiss" title=t("dismiss") aria-label=t("dismiss") inner_html=CLOSE></button>
@@ -167,44 +172,55 @@ pub fn page() -> String {
                             <div id="dds-live-qos-drawer" class="dds-live-qos-drawer" hidden></div>
                         </div>
 
-                        <!-- Step 1: QoS & Topic Documents, Discovered Entities, Effective QoS -->
+                        <!-- DDS setup: required steps first (documents, topics, domain connect); QoS/participants are optional and folded -->
                         <div id="dds-setup-card" class="dds-setup-card">
                             <div class="dds-setup-head">
                                 <div class="dds-setup-title-wrap">
                                     <strong data-i18n="ddsSetupTitle">{t("ddsSetupTitle")}</strong>
-                                    <span id="dds-setup-summary" class="dds-setup-summary">{t("ddsDocNone")}</span>
+                                    <span id="dds-setup-summary" class="dds-setup-summary">{t("ddsNextDoc")}</span>
                                 </div>
                                 <button type="button" id="dds-setup-collapse" class="btn-soft compact" aria-expanded="true" data-i18n="ddsSetupCollapse">{t("ddsSetupCollapse")}</button>
                             </div>
 
                             <div id="dds-setup-body" class="dds-setup-body">
-                                <div class="dds-doc-bar">
-                                    <label class="btn-soft compact file-btn">
-                                        <span data-i18n="ddsDocTopicBtn">{t("ddsDocTopicBtn")}</span>
-                                        <input type="file" id="dds-file-topic" accept=".xml,.idl,.msg" hidden/>
-                                    </label>
-                                    <label class="btn-soft compact file-btn">
-                                        <span data-i18n="ddsDocQosBtn">{t("ddsDocQosBtn")}</span>
-                                        <input type="file" id="dds-file-qos" accept=".xml" hidden/>
-                                    </label>
-                                    <label class="btn-soft compact file-btn">
-                                        <span data-i18n="ddsDocExtraBtn">{t("ddsDocExtraBtn")}</span>
-                                        <input type="file" id="dds-file-extra" accept=".xml,.idl,.msg" multiple hidden/>
-                                    </label>
-                                    <button type="button" id="dds-doc-clear" class="btn-soft compact danger" data-i18n="ddsDocClearBtn" hidden>{t("ddsDocClearBtn")}</button>
-
-                                </div>
-                                <p class="dds-note" data-i18n="ddsDocHintSingleOrSplit">{t("ddsDocHintSingleOrSplit")}</p>
-                                <div id="dds-doc-list" class="dds-doc-list"></div>
-                                <div id="dds-problems" class="dds-problems" role="region" hidden></div>
+                                <section class="dds-step" id="dds-step-docs">
+                                    <h4 class="dds-step-h"><span class="step-no">"1"</span><span data-i18n="ddsStepDocs">{t("ddsStepDocs")}</span><span class="role-tag req" data-i18n="tagRequired">{t("tagRequired")}</span></h4>
+                                    <div class="dds-doc-bar">
+                                        <label class="btn-soft compact file-btn">
+                                            <span data-i18n="ddsDocTopicBtn">{t("ddsDocTopicBtn")}</span>
+                                            <input type="file" id="dds-file-topic" accept=".xml,.idl,.msg" hidden/>
+                                        </label>
+                                        <button type="button" id="dds-doc-clear" class="btn-soft compact danger" data-i18n="ddsDocClearBtn" hidden>{t("ddsDocClearBtn")}</button>
+                                        <button type="button" id="dds-doc-sample" class="btn-soft compact" data-i18n="ddsDocSampleBtn">{t("ddsDocSampleBtn")}</button>
+                                    </div>
+                                    <p class="dds-note" data-i18n="ddsDocHintSingleOrSplit">{t("ddsDocHintSingleOrSplit")}</p>
+                                    <div id="dds-doc-list" class="dds-doc-list"></div>
+                                    <div id="dds-problems" class="dds-problems" role="region" hidden></div>
+                                </section>
 
                                 <div id="dds-discovered" class="dds-discovered" hidden>
-                                    <div class="dds-cat-bar">
-                                        <div class="dds-cat-tabs" role="tablist">
-                                            <button type="button" id="dds-tab-topics" class="cat-tab active" role="tab" aria-selected="true"></button>
-                                            <button type="button" id="dds-tab-participants" class="cat-tab" role="tab" aria-selected="false"></button>
-                                            <button type="button" id="dds-tab-qos" class="cat-tab" role="tab" aria-selected="false"></button>
+                                    <section class="dds-step" id="dds-step-topics">
+                                        <h4 class="dds-step-h"><span class="step-no">"2"</span><span data-i18n="ddsStepTopics">{t("ddsStepTopics")}</span><span class="role-tag req" data-i18n="tagRequired">{t("tagRequired")}</span></h4>
+                                        <div id="dds-pane-topics" class="dds-cat-pane">
+                                            <div class="dds-table-wrap">
+                                                <table class="dds-topic-table">
+                                                    <thead>
+                                                        <tr>
+                                                            <th data-i18n="ddsColUse">{t("ddsColUse")}</th>
+                                                            <th data-i18n="ddsColTopicName">{t("ddsColTopicName")}</th>
+                                                            <th data-i18n="ddsColTypeName">{t("ddsColTypeName")}</th>
+                                                            <th data-i18n="ddsColDirection">{t("ddsColDirection")}</th>
+                                                            <th data-i18n="ddsColQosProfile">{t("ddsColQosProfile")}</th>
+                                                        </tr>
+                                                    </thead>
+                                                    <tbody id="dds-topic-rows"></tbody>
+                                                </table>
+                                            </div>
                                         </div>
+                                    </section>
+
+                                    <section class="dds-step" id="dds-step-connect">
+                                        <h4 class="dds-step-h"><span class="step-no">"3"</span><span data-i18n="ddsStepConnect">{t("ddsStepConnect")}</span><span class="role-tag req" data-i18n="tagRequired">{t("tagRequired")}</span></h4>
                                         <div class="dds-domain-row">
                                             <label class="tf">
                                                 <span data-i18n="ddsDomainLabel">{t("ddsDomainLabel")}</span>
@@ -217,37 +233,43 @@ pub fn page() -> String {
                                             </label>
                                             <button type="button" id="dds-connect-btn" class="btn-latch compact">{t("connectDds")}</button>
                                         </div>
-                                    </div>
-
-                                    <div id="dds-pane-topics" class="dds-cat-pane">
-                                        <div class="dds-table-wrap">
-                                            <table class="dds-topic-table">
-                                                <thead>
-                                                    <tr>
-                                                        <th data-i18n="ddsColUse">{t("ddsColUse")}</th>
-                                                        <th data-i18n="ddsColTopicName">{t("ddsColTopicName")}</th>
-                                                        <th data-i18n="ddsColTypeName">{t("ddsColTypeName")}</th>
-                                                        <th data-i18n="ddsColDirection">{t("ddsColDirection")}</th>
-                                                        <th data-i18n="ddsColQosProfile">{t("ddsColQosProfile")}</th>
-                                                    </tr>
-                                                </thead>
-                                                <tbody id="dds-topic-rows"></tbody>
-                                            </table>
-                                        </div>
-                                    </div>
-
-                                    <div id="dds-pane-participants" class="dds-cat-pane" hidden></div>
-                                    <div id="dds-pane-qos" class="dds-cat-pane" hidden></div>
-
-                                    <div id="dds-effective-qos" class="dds-effective-qos">
-                                        <div class="dds-eq-head">
-                                            <strong data-i18n="ddsEffectiveQosTitle">{t("ddsEffectiveQosTitle")}</strong>
-                                            <span class="dds-note" data-i18n="ddsEffectiveQosHint">{t("ddsEffectiveQosHint")}</span>
-                                        </div>
-                                        <div id="dds-effective-qos-body"></div>
-                                        <p class="dds-note" data-i18n="ddsUnsupportedQosNote">{t("ddsUnsupportedQosNote")}</p>
-                                    </div>
+                                    </section>
                                 </div>
+
+                                <details id="dds-adv" class="adv-fold">
+                                    <summary>
+                                        <span data-i18n="ddsAdvTitle">{t("ddsAdvTitle")}</span>
+                                        <span class="role-tag opt" data-i18n="tagOptional">{t("tagOptional")}</span>
+                                        <span id="dds-adv-summary" class="adv-sum"></span>
+                                    </summary>
+                                    <p class="dds-note" data-i18n="ddsAdvHint">{t("ddsAdvHint")}</p>
+                                    <div class="dds-doc-bar">
+                                        <label class="btn-soft compact file-btn">
+                                            <span data-i18n="ddsDocQosBtn">{t("ddsDocQosBtn")}</span>
+                                            <input type="file" id="dds-file-qos" accept=".xml" hidden/>
+                                        </label>
+                                        <label class="btn-soft compact file-btn">
+                                            <span data-i18n="ddsDocExtraBtn">{t("ddsDocExtraBtn")}</span>
+                                            <input type="file" id="dds-file-extra" accept=".xml,.idl,.msg" multiple hidden/>
+                                        </label>
+                                    </div>
+                                    <div id="dds-cat-adv" hidden>
+                                        <div class="dds-cat-tabs" role="tablist">
+                                            <button type="button" id="dds-tab-participants" class="cat-tab active" role="tab" aria-selected="true"></button>
+                                            <button type="button" id="dds-tab-qos" class="cat-tab" role="tab" aria-selected="false"></button>
+                                        </div>
+                                        <div id="dds-pane-participants" class="dds-cat-pane"></div>
+                                        <div id="dds-pane-qos" class="dds-cat-pane" hidden></div>
+                                        <div id="dds-effective-qos" class="dds-effective-qos">
+                                            <div class="dds-eq-head">
+                                                <strong data-i18n="ddsEffectiveQosTitle">{t("ddsEffectiveQosTitle")}</strong>
+                                                <span class="dds-note" data-i18n="ddsEffectiveQosHint">{t("ddsEffectiveQosHint")}</span>
+                                            </div>
+                                            <div id="dds-effective-qos-body"></div>
+                                            <p class="dds-note" data-i18n="ddsUnsupportedQosNote">{t("ddsUnsupportedQosNote")}</p>
+                                        </div>
+                                    </div>
+                                </details>
                             </div>
                         </div>
                     </section>
@@ -316,6 +338,7 @@ pub fn page() -> String {
             <!-- Main Split Workbench -->
             <main id="bench" class="deck" tabindex="-1">
                 <section id="logpane" class="pane-stream">
+                    <p class="pane-cap"><span class="role-tag aux" data-i18n="tagAux">{t("tagAux")}</span><span id="cap-log"></span></p>
                     <div class="toolbar">
                         <div class="seg filters" role="radiogroup" data-i18n-aria="filter" aria-label=t("filter")>
                             <label><input type="radio" name="filter" value="all" checked/><span><span data-i18n="filterAll">{t("filterAll")}</span><b id="count-all">"0"</b></span></label>
@@ -417,6 +440,7 @@ pub fn page() -> String {
 
                 <aside id="side" class="pane-right">
                     <section id="composer" class="gen-pane">
+                        <p class="pane-cap"><span class="role-tag req" data-i18n="tagRequired">{t("tagRequired")}</span><span id="cap-compose"></span></p>
                         <div class="pane-head">
                             <div class="seg" id="deck-tabs" role="tablist">
                                 <label><input type="radio" name="decktab" value="gen" checked/><span data-i18n="compose">{t("compose")}</span></label>
@@ -562,6 +586,7 @@ pub fn page() -> String {
                     <div id="split-h" class="split-h" role="separator" aria-orientation="horizontal" tabindex="0"></div>
 
                     <section id="inspector" class="insp-pane">
+                        <p class="pane-cap"><span class="role-tag aux" data-i18n="tagAux">{t("tagAux")}</span><span id="cap-insp"></span></p>
                         <!-- TCP/UDP Packet Inspector -->
                         <div id="insp-bytes-wrap" class="insp-mode-wrap">
                             <div class="pane-head">

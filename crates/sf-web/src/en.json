@@ -8,7 +8,6 @@
   "theme": "Toggle dark/light theme",
   "guideBtn": "Guide",
   "guideBtnTitle": "Open per-protocol interactive tutorials",
-
   "adapterLabel": "Network adapter",
   "adapterAny": "0.0.0.0 (All adapters)",
   "adapterLoopback": "127.0.0.1 (This PC only)",
@@ -26,7 +25,6 @@
   "tcpFramingLen4Note": "Splits messages using a 4-byte big-endian length prefix.",
   "tcpHelp": "TCP Client",
   "tcpServerHelp": "TCP Server",
-
   "udpMode": "UDP mode",
   "udpUnicast": "Unicast",
   "udpBroadcast": "Broadcast",
@@ -43,11 +41,9 @@
   "udpMtuErr": "Exceeds UDP limit ({len} / 65,507 B)",
   "udpOverrideLabel": "One-off target address",
   "udpOverridePlaceholder": "Leave empty for default target (e.g. 127.0.0.1:9002)",
-
   "firewallWarnTitle": "Windows Firewall Notice",
   "firewallBlocked": "Windows Firewall is blocking incoming {proto} traffic for {program}. Allow it in Firewall settings to receive from other computers.",
   "firewallNotAllowed": "Windows Firewall has no inbound allow rule for {program} ({proto}). Loopback tests work fine, but packets from other computers may be dropped.",
-
   "broadcastConfirmTitle": "Confirm Real-Network Broadcast",
   "broadcastConfirmBody": "Sending UDP broadcast packets on this adapter will deliver them to every device on that subnet.",
   "broadcastConfirmAdapter": "Selected adapter",
@@ -56,7 +52,6 @@
   "broadcastConfirmCancel": "Cancel",
   "broadcastConfirmUseLoopback": "Switch to loopback",
   "broadcastConfirmProceed": "Confirm & Open on Network",
-
   "connectTcpClient": "Connect TCP",
   "connectTcpServer": "Start TCP Server",
   "disconnectTcp": "Disconnect TCP",
@@ -71,7 +66,6 @@
   "active": "Connected",
   "listening": "Listening",
   "ddsActive": "Domain {domain} connected",
-
   "statTx": "TX",
   "statRx": "RX",
   "statPub": "PUB",
@@ -79,7 +73,6 @@
   "statRate": "RATE",
   "statUptime": "UP",
   "unitRate": "/s",
-
   "openSessions": "Open sessions",
   "sessionActive": "Running",
   "sessionClosed": "Closed",
@@ -90,7 +83,6 @@
   "lockedHint": "Disconnect to change connection settings",
   "dismiss": "Dismiss",
   "check": "Check: ",
-
   "samplesTitle": "Samples & scenarios",
   "samplesOpen": "Samples",
   "samplesOpenTitle": "Open practice samples and scenarios (only when needed)",
@@ -131,9 +123,9 @@
   "sample_udp-multicast_name": "UDP Multicast (Group)",
   "sample_udp-multicast_about": "Two receivers joined group 239.255.77.1 and both receive each message.",
   "sample_dds-sensor_name": "Room Sensor (Basic DDS)",
-  "sample_dds-sensor_about": "A sensor publishes one flat topic (RoomClimate) every second and a display subscribes.",
+  "sample_dds-sensor_about": "A sensor publishes the simple topic RoomClimate every second and a display subscribes. “Load steps” puts a check scenario for the display (subscriber) session on the Scenario tab.",
   "sample_dds-robot_name": "Delivery Robot (Nested Types & QoS)",
-  "sample_dds-robot_about": "Exchanges RobotState & RobotOrder with nested structs, enums, lists, and TransientLocal/KeepAll QoS profiles.",
+  "sample_dds-robot_about": "Two topics (RobotState, RobotOrder) with nested structs, enums, lists and TransientLocal/KeepAll QoS. “Load steps” loads a scenario for the control-room session that publishes orders and checks the robot state follows.",
   "role_server": "Server",
   "role_client": "Client",
   "role_sender": "Sender",
@@ -144,7 +136,6 @@
   "role_display": "Display (Sub)",
   "role_robot": "Robot",
   "role_control-room": "Control Room",
-
   "filter": "Direction filter",
   "filterAll": "All",
   "filterRx": "RX",
@@ -182,7 +173,6 @@
   "newMessages": "New messages",
   "newSamples": "New samples",
   "unsent": "Not sent",
-
   "colDir": "Dir",
   "colTime": "Time",
   "colPeer": "Peer",
@@ -191,18 +181,16 @@
   "colTopic": "Topic",
   "colFields": "Field Values",
   "colInstance": "Instance",
-
   "emptyIdleTitle": "Not Connected",
   "emptyIdleBody": "Check the protocol and address above and click Connect, or open [Samples] in the top bar for a practice scenario.",
   "emptyWaitTitle": "Waiting for Messages",
   "emptyWaitBody": "Send a message from the right panel or wait for the remote peer to reply.",
   "emptyDdsIdleTitle": "No DDS Session Connected",
-  "emptyDdsIdleBody": "Pick a topic/type document and a QoS document above to connect to a DDS domain, or start a DDS sample.",
+  "emptyDdsIdleBody": "Follow steps 1–3 above: load documents, pick topics, connect to a domain. Or try a sample from the Samples drawer.",
   "emptyDdsWaitTitle": "Waiting for DDS Samples",
   "emptyDdsWaitBody": "Received samples for your subscribed topics will appear here. You can also publish a sample on the right.",
   "noMatch": "No matching items",
   "noMatchBody": "Try adjusting or clearing your filter.",
-
   "compose": "Send Message",
   "scenario": "Scenario",
   "modeText": "Text",
@@ -242,7 +230,6 @@
   "builderEmpty": "(empty)",
   "checksumInsert": "+ Insert Checksum",
   "checksumAuto": "Append on send",
-
   "scenarioName": "Scenario name",
   "scenarioReady": "Ready",
   "scenarioRun": "▶ Run Scenario",
@@ -280,7 +267,6 @@
   "scenarioRecOn": "Recording",
   "scenarioRecOff": "Recording stopped",
   "scenarioConfirmReset": "Clear existing steps and start a new recording?",
-
   "inspectorTitle": "Packet Inspector",
   "inspectorEmpty": "Click a message on the left to inspect its layers and HEX/ASCII bytes.",
   "copyText": "Copy Text",
@@ -294,7 +280,6 @@
   "sbFieldSelected": "Selected: {name} (offset 0x{offset}, {len} B)",
   "sbShortcuts": "Ctrl+Enter Send · Ctrl+/ Filter · Esc Clear",
   "sbDdsShortcuts": "Ctrl+Enter Publish Sample · Esc Close",
-
   "ddsSetupTitle": "DDS Documents & Domain Setup",
   "ddsSetupCollapse": "Hide Setup",
   "ddsSetupExpand": "Show Document & Topic Setup",
@@ -348,7 +333,6 @@
   "ddsEffectiveQosHint": "Highlighted values come from your documents; muted values are DDS defaults.",
   "ddsEffectiveQosEmpty": "Select at least one topic above to preview its effective QoS.",
   "ddsUnsupportedQosNote": "QoS policies not supported by dust_dds are ignored and listed in Document Issues above.",
-
   "qosReliability": "Reliability",
   "qosDurability": "Durability",
   "qosHistory": "History",
@@ -377,7 +361,6 @@
   "qosByReception": "By Reception Timestamp",
   "qosSidePub": "Publish",
   "qosSideSub": "Subscribe",
-
   "ddsLiveTopics": "Connected Topics",
   "ddsMatchedSubs": "Matched Subscribers: {n}",
   "ddsMatchedPubs": "Matched Publishers: {n}",
@@ -386,7 +369,6 @@
   "ddsSessionQosBtn": "View Effective QoS",
   "ddsAllTopics": "All Topics",
   "ddsSearchPlaceholder": "Search topic or field values…",
-
   "ddsPublishTitle": "Publish Sample",
   "ddsPublishTopic": "Topic",
   "ddsPublishOnce": "Publish Sample",
@@ -398,7 +380,6 @@
   "ddsArrayLen": "Fixed length {n}",
   "ddsSeqLen": "{n} items",
   "ddsNoPublishTopics": "This session has no topics opened for publishing. Choose 'Publish' or 'Publish & Subscribe' in setup.",
-
   "ddsDetailTitle": "Sample Details",
   "ddsDetailEmpty": "Select a sample on the left to view its field values, source timestamp, writer GUID, and instance state.",
   "ddsMetaTopic": "Topic",
@@ -411,7 +392,6 @@
   "ddsInstanceAlive": "Alive",
   "ddsInstanceDisposed": "Disposed",
   "ddsInstanceNoWriters": "No Writers",
-
   "prob_missing_name": "A {kind} element is missing its name attribute.",
   "prob_duplicate": "{kind} '{name}' is defined more than once; the first definition is used.",
   "prob_based_on_itself": "{kind} '{name}' inherits from itself.",
@@ -435,7 +415,6 @@
   "prob_policy_not_supported": "QoS policy '{policy}' is not supported by dust_dds and has no effect.",
   "prob_invalid_qos_value": "'{value}' is not a valid value for QoS policy '{policy}'.",
   "prob_contradicting_qos": "Conflicting QoS settings: {detail}",
-
   "errNetwork": "Lost connection to the HORAI server. Check that it is running.",
   "errFailed": "Connection Error",
   "errSend": "Send Failed",
@@ -450,7 +429,6 @@
   "hintInUse": "That local port is already in use. Choose another port or use 0 for an automatic port.",
   "hintAddress": "Invalid address format. Example: 127.0.0.1:9000",
   "hintDds": "Check the DDS documents, domain ID, selected topics, and QoS profiles.",
-
   "tutWelcomeTitle": "Welcome to HORAI — Which protocol would you like to explore?",
   "tutWelcomeDesc": "Pick a protocol for a short, hands-on walkthrough using local loopback samples so you can see real data flowing immediately.",
   "tutWelcomeTcpDesc": "Client/server connections, message framing, packet inspector & scenarios",
@@ -471,7 +449,6 @@
   "tutActionStartSample": "Start Sample",
   "tutActionStopSample": "Stop Sample",
   "tutActionSwitchReceiver": "Switch Receiver",
-
   "tut_tcp_1_title": "1. TCP Workbench Overview",
   "tut_tcp_1_desc": "Use TCP as a client or server, choose message framing (LF, CRLF, Raw, or length headers), and inspect or automate byte-level frames.",
   "tut_tcp_2_title": "2. Start the TCP Sample & Watch Traffic",
@@ -480,7 +457,6 @@
   "tut_tcp_3_desc": "Type READ temperature in Send Message on the right and click Send, then click a row in the list to inspect its layers and bytes below.",
   "tut_tcp_4_title": "4. Stop the Sample & Clean Up",
   "tut_tcp_4_desc": "Click 'Stop Sample' to close both ends cleanly. You can reopen any protocol guide anytime from the Guide button in the top bar.",
-
   "tut_udp_1_title": "1. Three UDP Modes: Unicast, Broadcast & Multicast",
   "tut_udp_1_desc": "HORAI supports 1:1 Unicast, subnet Broadcast (auto-calculated from your adapter, with real-network confirmation), and group Multicast — plus live MTU checks.",
   "tut_udp_2_title": "2. Try UDP Unicast (1:1)",
@@ -489,7 +465,6 @@
   "tut_udp_3_desc": "Start [UDP Broadcast (1:All)]. Messages sent to 127.255.255.255 arrive at both Receiver 1 and Receiver 2 — check the live RX badges on both receivers.",
   "tut_udp_4_title": "4. Try UDP Multicast (Group)",
   "tut_udp_4_desc": "Start [UDP Multicast (Group)] to see two members of 239.255.77.1 receive the same datagrams, then click 'Stop Sample' to clean up.",
-
   "tut_dds_1_title": "1. Start with QoS & Topic Documents",
   "tut_dds_1_desc": "Pick your topic/type document (.xml, .idl, or .msg) and QoS document. HORAI reads them immediately and lists domains, participants, topics, QoS profiles, and effective QoS — even without declared participants or writers.",
   "tut_dds_2_title": "2. Run a DDS Sample & Watch Decoded Samples",
@@ -497,5 +472,55 @@
   "tut_dds_3_title": "3. Publish a Structured Sample",
   "tut_dds_3_desc": "Edit fields in the generated form on the right (nested structs, enums, and lists) and click 'Publish Sample' — once or periodically.",
   "tut_dds_4_title": "4. Stop the Sample & Clean Up",
-  "tut_dds_4_desc": "Click 'Stop Sample' to close the sample sessions. Replay any protocol guide anytime using the Guide button in the top bar."
+  "tut_dds_4_desc": "Click 'Stop Sample' to close the sample sessions. Replay any protocol guide anytime using the Guide button in the top bar.",
+  "flowTitle": "Steps",
+  "flowOptionalTools": "Samples, settings and scenarios are optional; open them only when needed.",
+  "tagRequired": "Required",
+  "tagOptional": "Optional",
+  "tagAux": "Aid",
+  "tagCheck": "Check",
+  "capLog": "Everything sent and received piles up here in time order. For viewing only.",
+  "capCompose": "After connecting, type what to send and press Send.",
+  "capComposeDds": "After connecting, pick a topic, fill in the values and publish.",
+  "capScenario": "Bundle common send/expect actions into steps and run them automatically. Optional.",
+  "capInsp": "Pick an item in the log and its details show up here.",
+  "flow_tcp-client_s0": "Enter server address and connect",
+  "flow_tcp-client_s1": "Send a message",
+  "flow_tcp-client_s2": "Check reply and log",
+  "flow_tcp-client_n0": "Next: enter the server address above (e.g. 127.0.0.1:9000) and press Connect as TCP client.",
+  "flow_tcp-client_n1": "Next: type what to send on the right and press Send.",
+  "flow_tcp-client_n2": "Connected: check the reply in the log on the left. Select an item to open its details.",
+  "flow_tcp-server_s0": "Open the listen address",
+  "flow_tcp-server_s1": "Wait for a client",
+  "flow_tcp-server_s2": "Check what arrived, reply",
+  "flow_tcp-server_n0": "Next: enter the address to listen on above (e.g. 127.0.0.1:9000) and start the server.",
+  "flow_tcp-server_n1": "Waiting: whatever a client sends shows up in the log on the left. You can also send first.",
+  "flow_tcp-server_n2": "Connected: check what arrived in the log and reply on the right.",
+  "flow_udp_s0": "Choose mode and target, then start",
+  "flow_udp_s1": "Send a datagram",
+  "flow_udp_s2": "Check what arrived and the log",
+  "flow_udp_n0": "Next: choose the mode (unicast, broadcast, multicast) and target address, then press Start UDP.",
+  "flow_udp_n1": "Next: type what to send on the right and press Send. If you only receive, just wait.",
+  "flow_udp_n2": "Running: check sent and received datagrams in the log on the left.",
+  "flow_dds_s0": "Load topic type documents",
+  "flow_dds_s1": "Choose topics",
+  "flow_dds_s2": "Connect to a domain",
+  "flow_dds_s3": "Check publish and subscribe",
+  "flow_dds_n0": "Next: in step 1 below pick your topic/type document. To just try it, press Load sample documents.",
+  "flow_dds_n1": "Next: in the step 2 table below tick the topics to use and choose publish/subscribe.",
+  "flow_dds_n2": "Next: in step 3 below confirm the domain and press Connect DDS domain. Default QoS is fine.",
+  "flow_dds_n3": "Connected: publish on the right and check received samples in the event list on the left.",
+  "ddsNextDoc": "Start with step 1: load topic and type documents.",
+  "ddsNextTopic": "Step 2: select at least one topic to use.",
+  "ddsNextConnect": "Ready: connect to the domain in step 3.",
+  "ddsStepDocs": "Topic and type documents",
+  "ddsStepTopics": "Choose topics",
+  "ddsStepConnect": "Connect to domain",
+  "ddsDocSampleBtn": "Load sample documents",
+  "ddsAdvTitle": "Advanced: QoS documents, participants, effective QoS",
+  "ddsAdvHint": "You can connect with the defaults, so most of the time you do not need this. Open it only to use a QoS document or to check what QoS applies.",
+  "ddsAdvCounts": "{participants} participants · {qos} QoS profiles",
+  "scenarioDdsTopicPlaceholder": "Topic to publish to",
+  "ddsNextLive": "Connected: publish on the right and watch the event list. Open setup only when needed.",
+  "tabPublish": "Publish"
 }

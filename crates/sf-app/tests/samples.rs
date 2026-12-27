@@ -200,3 +200,66 @@ fn a_topic_profile_survives_json_without_its_documents() {
         Profile::Dds { .. }
     ));
 }
+
+/// The scenario steps the UI loads for the DDS samples (see `samples.js`) run on a live sample:
+/// the control room publishes orders as JSON to a topic and the robot state follows.
+#[test]
+fn the_dds_scenarios_run_on_their_samples() {
+    use sf_app::scenario::{MatchMode, Scenario, ScenarioRun, SendMode, Step};
+    let expect = |pattern: &str| Step::Expect {
+        mode: MatchMode::Text,
+        pattern: pattern.into(),
+        timeout: 8000,
+    };
+    let order = |number: u32, mode: &str, x: f64, y: f64| Step::Send {
+        mode: SendMode::Json,
+        payload: format!(
+            r#"{{"order_number":{number},"mode":"{mode}","destination":{{"x_m":{x},"y_m":{y},"heading_deg":0.0}}}}"#
+        ),
+        to: "RobotOrder".into(),
+        checksum: None,
+    };
+    let run = |session: SessionHandle, name: &str, steps: Vec<Step>| {
+        let report = ScenarioRun::start(
+            session,
+            Scenario {
+                name: name.into(),
+                steps,
+            },
+        )
+        .unwrap()
+        .wait(WAIT);
+        assert_eq!(
+            format!("{:?}", report.status),
+            "Passed",
+            "{name}: {:?}",
+            report.steps
+        );
+    };
+
+    let (manager, samples, sample) = start("dds-sensor", false);
+    run(
+        session(&manager, &sample, "display"),
+        "sensor",
+        vec![
+            expect("temperature_c"),
+            Step::Delay { ms: 1000 },
+            expect("humidity_percent"),
+        ],
+    );
+    stop(&manager, &samples, "dds-sensor");
+
+    let (manager, samples, sample) = start("dds-robot", false);
+    run(
+        session(&manager, &sample, "control-room"),
+        "robot",
+        vec![
+            expect("robot-1"),
+            order(900, "AUTOMATIC", 3.0, 2.0),
+            expect("AUTOMATIC"),
+            order(901, "PARKED", 0.0, 0.0),
+            expect("PARKED"),
+        ],
+    );
+    stop(&manager, &samples, "dds-robot");
+}

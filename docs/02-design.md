@@ -112,7 +112,7 @@ Message { endpoint, payload: Structured(json) | Bytes, peer?, received_at, sourc
 ## 7. 저장소 구조 (이번 변경으로 생김)
 
 ```text
-legacy/            기존 .NET/Blazor 전체 (git mv, 이력 보존; 빌드·CI 경로 보정)
+docs/samples/      샘플 스키마 (기존 .NET 앱은 archive/old-ui 브랜치에 보관)
 crates/
   sf-core/         Transport trait, Capabilities, Message, wire(Framing/Codec)
   sf-tcp/          TCP 어댑터 (client/server)

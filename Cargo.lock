@@ -1758,6 +1758,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sf-core",
+ "socket2 0.6.7",
 ]
 
 [[package]]

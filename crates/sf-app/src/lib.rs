@@ -21,6 +21,7 @@ use sf_udp::{UdpConfig, UdpTransport};
 use std::{
     borrow::Cow,
     net::{Ipv4Addr, SocketAddr},
+    sync::Arc,
     time::{Duration, UNIX_EPOCH},
 };
 
@@ -254,6 +255,7 @@ impl Profile {
             }
         };
         Ok(Session {
+            waker: transport.waker(),
             transport,
             endpoint,
             local,
@@ -266,7 +268,7 @@ impl Profile {
 
 /// Payload bytes, kept once and rendered as `size`, `text` and `hex` only when serialized.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Data(Vec<u8>);
+pub struct Data(Arc<[u8]>);
 
 impl Data {
     /// The wire payload for TCP/UDP, the JSON text for DDS.
@@ -285,7 +287,7 @@ impl Data {
 
 impl From<Vec<u8>> for Data {
     fn from(bytes: Vec<u8>) -> Self {
-        Self(bytes)
+        Self(bytes.into())
     }
 }
 
@@ -335,17 +337,24 @@ pub fn parse_hex(input: &str) -> Result<Vec<u8>> {
 }
 
 fn to_hex(bytes: &[u8]) -> String {
-    bytes
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<Vec<_>>()
-        .join(" ")
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = Vec::with_capacity((bytes.len() * 3).saturating_sub(1));
+    for (i, &b) in bytes.iter().enumerate() {
+        if i > 0 {
+            out.push(b' ');
+        }
+        out.push(DIGITS[usize::from(b >> 4)]);
+        out.push(DIGITS[usize::from(b & 0x0f)]);
+    }
+    // Only ASCII digits and spaces were written.
+    String::from_utf8(out).unwrap_or_default()
 }
 
 pub struct Session {
     transport: Box<dyn Transport>,
     endpoint: String,
     local: Option<SocketAddr>,
+    waker: Option<sf_core::Waker>,
     /// A server: a client that leaves does not end the session.
     outlives_peers: bool,
     received: u64,
@@ -355,6 +364,10 @@ pub struct Session {
 impl Session {
     pub fn local_addr(&self) -> Option<SocketAddr> {
         self.local
+    }
+    /// Interrupts a `poll` in progress from another thread, when the transport allows it.
+    pub fn waker(&self) -> Option<sf_core::Waker> {
+        self.waker.clone()
     }
     pub fn send(&mut self, text: &str) -> Result<u64> {
         self.send_bytes(text.as_bytes())
@@ -393,14 +406,14 @@ impl Session {
                         .unwrap_or_default()
                         .as_millis() as u64,
                     source: message.peer.unwrap_or(message.endpoint),
-                    data: Data(bytes),
+                    data: Data::from(bytes),
                 })))
             }
             Some(Event::Status(Status::Disconnected { .. })) if !self.outlives_peers => {
                 Err(Error::Closed)
             }
             Some(Event::Status(status)) => Ok(Some(SessionEvent::Status(status))),
-            None => Ok(None),
+            Some(Event::Wake) | None => Ok(None),
         }
     }
 }
@@ -462,6 +475,7 @@ mod tests {
             }),
             endpoint: "message".into(),
             local: None,
+            waker: None,
             outlives_peers: false,
             received: 0,
             sent: 0,

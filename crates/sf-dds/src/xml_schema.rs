@@ -126,6 +126,50 @@ impl DdsXmlSchema {
         }
     }
 
+    /// Rejects a type that contains itself (directly or through other structs), which has no
+    /// finite encoding. Sequences may refer back; their length ends the recursion. Unused
+    /// types are not checked, so a schema can still be read and shown with a bad one in it.
+    pub fn validate_type(&self, type_name: &str) -> Result<()> {
+        fn visit<'a>(
+            schema: &'a DdsXmlSchema,
+            st: &'a StructDef,
+            path: &mut Vec<&'a str>,
+            done: &mut std::collections::HashSet<&'a str>,
+        ) -> Result<()> {
+            if done.contains(st.name.as_str()) {
+                return Ok(());
+            }
+            if path.contains(&st.name.as_str()) {
+                return Err(Error::Config(format!(
+                    "type '{}' contains itself (recursive types are not supported)",
+                    st.name
+                )));
+            }
+            path.push(&st.name);
+            for member in st.members.iter().filter(|m| !m.is_sequence) {
+                if member.kind != "nonBasic" {
+                    continue;
+                }
+                let target = member.non_basic.as_deref().unwrap_or("");
+                if let Some(inner) = schema.resolve_struct(target) {
+                    visit(schema, inner, path, done)?;
+                }
+            }
+            path.pop();
+            done.insert(&st.name);
+            Ok(())
+        }
+        match self.resolve_struct(type_name) {
+            Some(st) => visit(
+                self,
+                st,
+                &mut Vec::new(),
+                &mut std::collections::HashSet::new(),
+            ),
+            None => Ok(()),
+        }
+    }
+
     pub fn parse_str(xml: &str) -> Result<Self> {
         let doc = roxmltree::Document::parse(xml)
             .map_err(|e| Error::Config(format!("invalid DDS XML: {e}")))?;

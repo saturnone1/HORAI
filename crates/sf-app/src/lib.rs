@@ -119,17 +119,18 @@ impl Profile {
                 let config = DdsConfig {
                     xml_path: xml.into(),
                     participant,
-                    writers: vec![writer],
-                    readers: vec![reader],
+                    writers: if writer.trim().is_empty() {
+                        vec![]
+                    } else {
+                        vec![writer]
+                    },
+                    readers: if reader.trim().is_empty() {
+                        vec![]
+                    } else {
+                        vec![reader]
+                    },
                 };
-                #[cfg(feature = "connext")]
-                {
-                    Box::new(DdsTransport::open(config)?)
-                }
-                #[cfg(not(feature = "connext"))]
-                {
-                    return Err(DdsTransport::open(config).err().expect("disabled adapter"));
-                }
+                Box::new(DdsTransport::open(config)?)
             }
         };
         Ok(Session {

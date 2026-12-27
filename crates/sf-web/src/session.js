@@ -987,7 +987,7 @@ function render(state, local) {
     byId("codec").textContent = dds ? "DDS·JSON" : activeMode === "hex" ? "HEX" : activeMode === "builder" ? "PKT" : activeMode === "json" ? "JSON" : udp ? "UDP" : framingName().toUpperCase();
     input.placeholder = activeMode === "json" ? labels.jsonPlaceholder : labels.message;
 
-    connect.disabled = dds && document.body.dataset.dds !== "true";
+    connect.disabled = false;
     connect.classList.toggle("stop", locked);
     byId("connect-label").textContent = udp ? (locked ? labels.stop : labels.start) : (locked ? labels.disconnect : labels.connect);
     send.disabled = state !== "active";

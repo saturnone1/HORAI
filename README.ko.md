@@ -79,7 +79,7 @@ curl -H "$AUTH" -N "$API/sessions/<id>/events?filter=rx"
 | `GET /sessions/{id}/events?after=&filter=` | SSE. `Last-Event-ID`로 이어받습니다 |
 | `GET /sessions/{id}/stats`, `…/export?format=csv\|json` | 통계, 내보내기 |
 | `POST /packets/build`, `/packets/checksum`, `GET /filters/check?filter=` | 조립, 체크섬, 필터 검사 |
-| `GET /dds/schema?file=`, `POST /dds/schema` | 서버의 XML 파일 또는 본문의 XML |
+| `GET /dds/schema?file=`(선택: `participant`, `writer`), `POST /dds/schema` | 서버의 XML 파일 또는 본문의 XML |
 | `GET·POST /scenarios`, `GET·DELETE /scenarios/{name}` | 저장된 시나리오 |
 | `POST /sessions/{id}/scenarios/run`, `GET /runs?session=`, `GET /runs/{id}?wait_ms=`, `POST /runs/{id}/stop\|pause\|resume` | 시나리오 실행과 이력(최근 100개, 서버 재시작 전까지) |
 | `GET /sessions/{id}/record`, `POST …/record/start?mode=new\|append`, `…/record/stop` | 녹화 |
@@ -124,7 +124,7 @@ horai session create --transport dds --xml-file app.xml --qos Lib::Reliable \
   --participant Lib::Node --writer Pub::W --reader ""
 ```
 
-TCP 서버가 보내는 메시지는 모든 클라이언트에 가며, `--to`에 `session get`의 `peers` 중 하나를 적으면 그 클라이언트에만 갑니다. `--qos`는 라이터와 리더의 QoS를 XML에 있는 프로파일로 바꿉니다. `--xml-file`에는 `.idl` 파일도, `--xml`에는 서버에 있는 모든 스키마 파일을 쓸 수 있습니다.
+TCP 서버가 보내는 메시지는 모든 클라이언트에 가며, `--to`에 `session get`의 `peers` 중 하나를 적으면 그 클라이언트에만 갑니다. XML에 참가자가 여러 개면 `--writer`와 `--reader`는 `--participant`로 고른 참가자 안에서만 찾고, 없는 이름이면 있는 이름을 나열하며 거부합니다. `--qos`는 라이터와 리더의 QoS를 XML에 있는 프로파일로 바꿉니다. `--xml-file`에는 `.idl` 파일도, `--xml`에는 서버에 있는 모든 스키마 파일을 쓸 수 있습니다.
 
 이 밖에 `status`, `interfaces`, `session list|get`, `filter`, `packet build|checksum`, `dds schema`, `scenario list|get|save|delete`, `stats`가 있습니다. `horai <명령> --help`를 참고하세요. `--blocks`와 시나리오 파일 예시도 들어 있습니다.
 

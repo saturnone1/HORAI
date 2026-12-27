@@ -21,8 +21,15 @@ pub struct Endpoints<'a> {
 /// The file to open. A generated one is deleted with this value.
 pub enum Source {
     Existing(PathBuf),
-    Generated(PathBuf),
+    Generated {
+        path: PathBuf,
+        /// Holds the entities instead of the participant in the profile.
+        participant: Option<&'static str>,
+    },
 }
+
+/// The participant that `declare_with_qos` adds.
+const OVERRIDE: &str = "HoraiOverride::P";
 
 impl Source {
     pub fn prepare(
@@ -45,6 +52,7 @@ impl Source {
                 "xml_content must be DDS XML or IDL; a .msg needs a file on the server".into(),
             ));
         }
+        let mut participant = None;
         if let Some(qos) = qos {
             if format != SchemaFormat::Xml {
                 return Err(Error::Config(
@@ -54,13 +62,18 @@ impl Source {
             text = if crate::dds_backend() == "connext" {
                 replace_qos(&text, endpoints, qos)?
             } else {
+                participant = Some(OVERRIDE);
                 declare_with_qos(&text, endpoints, qos)?
             };
         }
-        Self::generate(&text, format)
+        Self::generate(&text, format, participant)
     }
 
-    fn generate(text: &str, format: SchemaFormat) -> Result<Self> {
+    fn generate(
+        text: &str,
+        format: SchemaFormat,
+        participant: Option<&'static str>,
+    ) -> Result<Self> {
         static COUNT: AtomicU64 = AtomicU64::new(0);
         let n = COUNT.fetch_add(1, Ordering::Relaxed);
         let name = format!("horai-dds-{}-{n}.{}", std::process::id(), format.as_str());
@@ -68,21 +81,32 @@ impl Source {
         // Left behind by a process that crashed and had the same id.
         let _ = fs::remove_file(&path);
         let mut file = fs::File::create_new(&path)?;
-        let source = Self::Generated(path);
+        let source = Self::Generated { path, participant };
         file.write_all(text.as_bytes())?;
         Ok(source)
     }
 
     pub fn path(&self) -> &Path {
         match self {
-            Self::Existing(path) | Self::Generated(path) => path,
+            Self::Existing(path) | Self::Generated { path, .. } => path,
+        }
+    }
+
+    /// The participant to open in the file, for the one in the profile.
+    pub fn participant(&self, asked: String) -> String {
+        match self {
+            Self::Generated {
+                participant: Some(name),
+                ..
+            } => (*name).to_owned(),
+            _ => asked,
         }
     }
 }
 
 impl Drop for Source {
     fn drop(&mut self) {
-        if let Self::Generated(path) = self {
+        if let Self::Generated { path, .. } = self {
             let _ = fs::remove_file(path);
         }
     }
@@ -136,8 +160,8 @@ fn escape(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// For the built-in backend, which reads the last declaration of a writer or reader whatever its
-/// participant, and also accepts ones that are not declared: declares them again at the end.
+/// For the built-in backend, which also accepts writers and readers that are not declared:
+/// declares them again in a participant of their own, in the domain of the one in the profile.
 fn declare_with_qos(xml: &str, endpoints: Endpoints<'_>, qos: &str) -> Result<String> {
     let doc = parse(xml)?;
     let profile = find_profile(&doc, qos)?;
@@ -154,10 +178,14 @@ fn declare_with_qos(xml: &str, endpoints: Endpoints<'_>, qos: &str) -> Result<St
     let schema = DdsXmlSchema::parse_str(xml)?;
     let mut topics = String::new();
     let mut entities = String::new();
-    let mut declare = |name: &str, binding: EndpointBinding, outer: &str, tag: &str, qos: &str| {
-        if name.is_empty() {
+    let mut declare = |name: &str,
+                       binding: Option<EndpointBinding>,
+                       outer: &str,
+                       tag: &str,
+                       qos: &str| {
+        let Some(binding) = binding else {
             return;
-        }
+        };
         let (group, leaf) = name.rsplit_once("::").unwrap_or(("", name));
         let topic = escape(&binding.topic);
         topics += &format!(
@@ -171,19 +199,28 @@ fn declare_with_qos(xml: &str, endpoints: Endpoints<'_>, qos: &str) -> Result<St
             escape(&profile)
         );
     };
-    let Endpoints { writer, reader, .. } = endpoints;
-    let binding = schema.resolve_writer(writer);
+    let Endpoints {
+        participant,
+        writer,
+        reader,
+    } = endpoints;
+    let domain_id = schema.domain_in(participant)?;
+    // An empty name is not used, and need not exist.
+    let binding = |name: &str, found: &dyn Fn() -> Result<EndpointBinding>| {
+        (!name.is_empty()).then(found).transpose()
+    };
+    let writing = binding(writer, &|| schema.writer_in(participant, writer))?;
     declare(
         writer,
-        binding,
+        writing,
         "publisher",
         "data_writer",
         "datawriter_qos",
     );
-    let binding = schema.resolve_reader(reader);
+    let reading = binding(reader, &|| schema.reader_in(participant, reader))?;
     declare(
         reader,
-        binding,
+        reading,
         "subscriber",
         "data_reader",
         "datareader_qos",
@@ -194,7 +231,7 @@ fn declare_with_qos(xml: &str, endpoints: Endpoints<'_>, qos: &str) -> Result<St
     let end = end.ok_or_else(|| Error::Config("the DDS XML is empty".into()))?;
     let (before, after) = xml.split_at(end);
     Ok(format!(
-        r#"{before}<domain_library name="HoraiOverride"><domain name="D">{topics}</domain></domain_library><domain_participant_library name="HoraiOverride"><domain_participant name="P">{entities}</domain_participant></domain_participant_library>{after}"#
+        r#"{before}<domain_library name="HoraiOverride"><domain name="D" domain_id="{domain_id}">{topics}</domain></domain_library><domain_participant_library name="HoraiOverride"><domain_participant name="P" domain_ref="HoraiOverride::D">{entities}</domain_participant></domain_participant_library>{after}"#
     ))
 }
 
@@ -319,6 +356,28 @@ mod tests {
             let error = apply(XML, endpoints("P::W", ""), "Nope").unwrap_err();
             assert!(error.to_string().contains("Q::Fast, Q::Safe"), "{error}");
         }
+    }
+
+    #[test]
+    fn the_override_is_for_the_chosen_participant() {
+        let twins = XML.replace(
+            "</domain_participant_library>",
+            r#"<domain_participant name="B" domain_id="9"><publisher name="P"><data_writer name="W" topic_ref="Else"/></publisher></domain_participant></domain_participant_library>"#,
+        );
+        for (participant, domain, topic) in [("L::A", 7, "Top"), ("L::B", 9, "Else")] {
+            let asked = Endpoints {
+                participant,
+                ..endpoints("P::W", "")
+            };
+            let xml = declare_with_qos(&twins, asked, "Q::Fast").unwrap();
+            let schema = DdsXmlSchema::parse_str(&xml).unwrap();
+            assert_eq!(schema.domain_in(OVERRIDE).unwrap(), domain);
+            let writer = schema.writer_in(OVERRIDE, "P::W").unwrap();
+            assert_eq!(writer.topic, topic);
+            assert_eq!(writer.qos.reliability, ReliabilityKind::BestEffort);
+        }
+        let error = declare_with_qos(&twins, endpoints("P::Y", ""), "Q::Fast").unwrap_err();
+        assert!(error.to_string().contains("it has: P::W, P::X"), "{error}");
     }
 
     #[test]

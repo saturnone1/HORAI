@@ -146,17 +146,22 @@ impl RtpsTransport {
     pub fn open(cfg: DdsConfig) -> Result<Self> {
         let schema = DdsXmlSchema::parse_file(&crate::resolve_xml_path(&cfg.xml_path)?)?;
 
-        for name in &cfg.writers {
-            schema.validate_type(&schema.resolve_writer(name).type_name)?;
-        }
-        for name in &cfg.readers {
-            schema.validate_type(&schema.resolve_reader(name).type_name)?;
-        }
+        let bind = |names: &[String], resolve: &dyn Fn(&str) -> Result<EndpointBinding>| {
+            let bound = names.iter().map(|name| Ok((name.clone(), resolve(name)?)));
+            let bound = bound.collect::<Result<Vec<_>>>()?;
+            for (_, binding) in &bound {
+                schema.validate_type(&binding.type_name)?;
+            }
+            Ok::<_, Error>(bound)
+        };
+        let domain_id = schema.domain_in(&cfg.participant)?;
+        let writer_bindings = bind(&cfg.writers, &|n| schema.writer_in(&cfg.participant, n))?;
+        let reader_bindings = bind(&cfg.readers, &|n| schema.reader_in(&cfg.participant, n))?;
 
         let factory = DomainParticipantFactory::get_instance();
         let participant = factory
             .create_participant(
-                i32::from(schema.domain_id),
+                i32::from(domain_id),
                 QosKind::Default,
                 NO_LISTENER,
                 NO_STATUS,
@@ -166,8 +171,7 @@ impl RtpsTransport {
         let mut topics: HashMap<String, (String, TopicDescription<StdRuntime>)> = HashMap::new();
 
         let mut writers = HashMap::new();
-        for wname in &cfg.writers {
-            let binding = schema.resolve_writer(wname);
+        for (wname, binding) in writer_bindings {
             let topic = get_or_create_topic(
                 &participant,
                 &mut topics,
@@ -189,12 +193,11 @@ impl RtpsTransport {
                     NO_STATUS,
                 )
                 .map_err(|e| Error::Backend(format!("RTPS create_datawriter failed: {e:?}")))?;
-            writers.insert(wname.clone(), WriterEntry { binding, writer });
+            writers.insert(wname, WriterEntry { binding, writer });
         }
 
         let mut readers = Vec::new();
-        for rname in &cfg.readers {
-            let binding = schema.resolve_reader(rname);
+        for (_, binding) in reader_bindings {
             let topic = get_or_create_topic(
                 &participant,
                 &mut topics,

@@ -463,3 +463,72 @@ fn status_and_the_new_session_options() {
         "{error}"
     );
 }
+
+/// Two participants with equal writer and reader names, in different processes. The last domain
+/// and the last participant belong to neither side.
+const TWINS: &str = r#"<dds>
+  <types>
+    <struct name="Ping"><member name="n" type="int32"/></struct>
+    <struct name="Pong"><member name="text" type="string" stringMaxLength="32"/></struct>
+  </types>
+  <qos_library name="Q"><qos_profile name="Late"><datawriter_qos>
+    <reliability><kind>RELIABLE_RELIABILITY_QOS</kind></reliability>
+    <durability><kind>TRANSIENT_LOCAL_DURABILITY_QOS</kind></durability>
+  </datawriter_qos></qos_profile></qos_library>
+  <domain_library name="D">
+    <domain name="Main" domain_id="49">
+      <topic name="Ping" register_type_ref="Ping"/><topic name="Pong" register_type_ref="Pong"/>
+    </domain>
+    <domain name="Other" domain_id="50"><topic name="Ping" register_type_ref="Pong"/></domain>
+  </domain_library>
+  <domain_participant_library name="App">
+    <domain_participant name="A" domain_ref="D::Main">
+      <publisher name="P"><data_writer name="W" topic_ref="Ping"><datawriter_qos base_name="Q::Late"/></data_writer></publisher>
+      <subscriber name="S"><data_reader name="R" topic_ref="Pong"><datareader_qos base_name="Q::Late"/></data_reader></subscriber>
+    </domain_participant>
+    <domain_participant name="B" domain_ref="D::Main">
+      <publisher name="P"><data_writer name="W" topic_ref="Pong"><datawriter_qos base_name="Q::Late"/></data_writer></publisher>
+      <subscriber name="S"><data_reader name="R" topic_ref="Ping"><datareader_qos base_name="Q::Late"/></data_reader></subscriber>
+    </domain_participant>
+  </domain_participant_library>
+</dds>"#;
+
+#[test]
+fn dds_between_processes_with_equal_names_in_two_participants() {
+    let (a, b) = (Server::start("dds-a"), Server::start("dds-b"));
+    let open = |server: &Server, participant: &str, more: &[&str]| {
+        let file = server.dir.join("twins.xml");
+        fs::write(&file, TWINS).unwrap();
+        let file = file.to_str().unwrap().to_owned();
+        let names = ["--writer", "P::W", "--reader", "S::R"];
+        let create = ["session", "create", "--transport", "dds"];
+        let from = ["--xml-file", &file, "--participant", participant];
+        server.run(&[&create[..], &from, &names, more].concat())
+    };
+    let id = |output: std::process::Output| {
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{errors}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let received = |server: &Server, id: &str| {
+        let args = ["frames", id, "--filter", "rx", "--wait-ms", "15000"];
+        let page = server.json(&args);
+        let text = page["frames"][0]["text"].as_str().unwrap_or("null");
+        serde_json::from_str::<Value>(text).unwrap()
+    };
+    // Also with a QoS override, which goes through another XML.
+    for more in [&[][..], &["--qos", "Q::Late"]] {
+        let (on_a, on_b) = (id(open(&a, "App::A", more)), id(open(&b, "App::B", more)));
+        a.ok(&["send", &on_a, "--json", r#"{"n":7}"#]);
+        assert_eq!(received(&b, &on_b), json!({"n": 7}), "{more:?}");
+        b.ok(&["send", &on_b, "--json", r#"{"text":"back"}"#]);
+        assert_eq!(received(&a, &on_a), json!({"text": "back"}), "{more:?}");
+        a.ok(&["session", "close", &on_a]);
+        b.ok(&["session", "close", &on_b]);
+
+        let refused = open(&a, "App::Node", more);
+        assert_eq!(refused.status.code(), Some(1));
+        let error = String::from_utf8_lossy(&refused.stderr);
+        assert!(error.contains("App::A, App::B"), "{error}");
+    }
+}

@@ -362,7 +362,7 @@ fn dds_xml_becomes_a_structured_schema() {
     );
     assert_eq!(json["writers"][0]["name"], "Pub::W");
     assert!(json.get("resolved_writer").is_none());
-    let bound = dds_schema::parse_for_writer(XML, "inline", Some("Pub::W")).unwrap();
+    let bound = dds_schema::parse_for_writer(XML, "inline", None, Some("Pub::W")).unwrap();
     assert_eq!(bound.resolved_writer.as_ref(), bound.writers.first());
     assert_eq!(json["readers"][0]["type"], "M::Track");
     assert_eq!(json["qos_profiles"][0]["reliability"], "best_effort");
@@ -385,4 +385,22 @@ fn dds_files_are_named_not_addressed() {
     assert!(dds_schema::valid_file_name("DDSSim.xml"));
     let missing = dds_schema::load("no-such-file.xml").unwrap_err();
     assert!(missing.to_string().contains("not found"), "{missing}");
+}
+
+#[test]
+fn the_schema_preview_binds_the_writer_of_the_chosen_participant() {
+    const TWINS: &str = r#"<dds><types><struct name="A"/><struct name="B"/></types>
+        <domain_participant_library name="L">
+          <domain_participant name="A" domain_id="1"><publisher name="P"><data_writer name="W" topic_ref="A"/></publisher></domain_participant>
+          <domain_participant name="B" domain_id="2"><publisher name="P"><data_writer name="W" topic_ref="B"/></publisher></domain_participant>
+        </domain_participant_library></dds>"#;
+    let preview =
+        |participant| dds_schema::parse_for_writer(TWINS, "x.xml", Some(participant), Some("P::W"));
+    for (participant, domain, name) in [("L::A", 1, "A"), ("L::B", 2, "B")] {
+        let info = preview(participant).unwrap();
+        assert_eq!(info.domain_id, domain);
+        assert_eq!(info.resolved_writer.unwrap().type_name, name);
+    }
+    let error = preview("L::C").unwrap_err().to_string();
+    assert!(error.contains("it has: L::A, L::B"), "{error}");
 }

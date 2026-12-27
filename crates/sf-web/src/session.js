@@ -254,12 +254,79 @@ function updateChecksumBar() {
     }
 }
 
+const GRIP_SVG = '<svg viewBox="0 0 10 14" aria-hidden="true"><circle cx="3" cy="2.5" r="1.2"/><circle cx="7" cy="2.5" r="1.2"/><circle cx="3" cy="7" r="1.2"/><circle cx="7" cy="7" r="1.2"/><circle cx="3" cy="11.5" r="1.2"/><circle cx="7" cy="11.5" r="1.2"/></svg>';
+
+function makeDragGrip(idx, list, onReorder) {
+    const grip = document.createElement("button");
+    grip.type = "button";
+    grip.className = "drag-grip";
+    grip.innerHTML = GRIP_SVG;
+    grip.title = "드래그하여 순서 변경 (Alt+↑/↓)";
+    grip.setAttribute("aria-label", "드래그하여 순서 변경 (Alt+↑/↓)");
+    grip.onkeydown = e => {
+        if (!e.altKey) return;
+        if (e.key === "ArrowUp" && idx > 0) {
+            e.preventDefault();
+            onReorder(idx, idx - 1);
+        } else if (e.key === "ArrowDown" && idx < list.length - 1) {
+            e.preventDefault();
+            onReorder(idx, idx + 1);
+        }
+    };
+    return grip;
+}
+
+function wireDragRow(li, idx, dragRef, onMove) {
+    li.draggable = true;
+    li.ondragstart = e => {
+        dragRef.from = idx;
+        li.classList.add("dragging");
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", String(idx));
+    };
+    li.ondragover = e => {
+        if (dragRef.from === null || dragRef.from === idx) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        const mid = li.getBoundingClientRect().top + li.getBoundingClientRect().height / 2;
+        const after = e.clientY >= mid;
+        li.classList.toggle("drop-before", !after);
+        li.classList.toggle("drop-after", after);
+    };
+    li.ondragleave = () => li.classList.remove("drop-before", "drop-after");
+    li.ondrop = e => {
+        e.preventDefault();
+        const from = dragRef.from;
+        const after = li.classList.contains("drop-after");
+        li.classList.remove("drop-before", "drop-after");
+        if (from === null || from === idx) return;
+        let target = after ? idx + 1 : idx;
+        if (from < target) target--;
+        if (target !== from) onMove(from, target);
+    };
+    li.ondragend = () => {
+        dragRef.from = null;
+        li.classList.remove("dragging", "drop-before", "drop-after");
+        for (const el of li.parentElement?.querySelectorAll(".drop-before, .drop-after") || []) {
+            el.classList.remove("drop-before", "drop-after");
+        }
+    };
+}
+
+const builderDrag = { from: null };
+function moveBuilderBlock(from, to) {
+    const [moved] = builderBlocks.splice(from, 1);
+    builderBlocks.splice(to, 0, moved);
+    renderBuilderBlocks();
+}
+
 function renderBuilderBlocks() {
     const list = byId("builder-blocks");
     list.replaceChildren();
     builderBlocks.forEach((b, idx) => {
         const li = document.createElement("li");
         li.className = "b-row";
+        li.append(makeDragGrip(idx, builderBlocks, moveBuilderBlock));
         if (b.kind === "ctrl") {
             const sel = document.createElement("select");
             for (const [hex, lbl] of CTRL_OPTS) sel.append(new Option(lbl, hex));
@@ -289,18 +356,11 @@ function renderBuilderBlocks() {
         const hexSpan = document.createElement("span");
         hexSpan.className = "b-hex";
         hexSpan.textContent = toHex(blockToBytes(b));
-        const acts = document.createElement("div");
-        acts.className = "sc-acts";
-        for (const [sym, fn] of [
-            ["↑", () => { if (idx > 0) { [builderBlocks[idx-1], builderBlocks[idx]] = [builderBlocks[idx], builderBlocks[idx-1]]; renderBuilderBlocks(); } }],
-            ["↓", () => { if (idx < builderBlocks.length-1) { [builderBlocks[idx+1], builderBlocks[idx]] = [builderBlocks[idx], builderBlocks[idx+1]]; renderBuilderBlocks(); } }],
-            ["×", () => { builderBlocks.splice(idx, 1); renderBuilderBlocks(); }],
-        ]) {
-            const btn = document.createElement("button");
-            btn.type = "button"; btn.textContent = sym; btn.onclick = fn;
-            acts.append(btn);
-        }
-        li.append(hexSpan, acts);
+        const del = document.createElement("button");
+        del.type = "button"; del.className = "btn-del"; del.textContent = "×"; del.title = "삭제";
+        del.onclick = () => { builderBlocks.splice(idx, 1); renderBuilderBlocks(); };
+        li.append(hexSpan, del);
+        wireDragRow(li, idx, builderDrag, moveBuilderBlock);
         list.append(li);
     });
     updateByteAndMtu();
@@ -1330,23 +1390,34 @@ function renderScenarioSelect() {
     sel.value = String(activeScenarioIdx);
     byId("sc-name").value = scenarios[activeScenarioIdx]?.name || "새 시나리오";
 }
+const scDrag = { from: null };
+function moveScenarioStep(from, to) {
+    const [moved] = scSteps.splice(from, 1);
+    scSteps.splice(to, 0, moved);
+    if (scStatuses.length) {
+        const [ms] = scStatuses.splice(from, 1);
+        scStatuses.splice(to, 0, ms);
+    }
+    renderScenarioSteps();
+}
+
 function renderScenarioSteps() {
     byId("sc-count").textContent = String(scSteps.length);
     const list = byId("sc-steps"); list.replaceChildren();
     scSteps.forEach((step, idx) => {
         const st = scStatuses[idx] || { state: "idle", label: "대기" };
         const li = document.createElement("li"); li.className = "sc-step"; li.dataset.kind = step.kind; li.dataset.st = st.state;
+        const grip = makeDragGrip(idx, scSteps, moveScenarioStep);
+        const main = document.createElement("div"); main.className = "sc-step-main";
+
         const head = document.createElement("div"); head.className = "sc-step-head";
         const kindLabel = step.kind === "send" ? "송신" : step.kind === "delay" ? "대기" : step.kind === "expect" ? "수신 기대" : "반복";
         head.innerHTML = `<span class="sc-idx">#${idx + 1}</span><span class="sc-kind">${kindLabel}</span>`;
         const badge = document.createElement("span"); badge.className = "sc-badge " + st.state; badge.textContent = st.label;
-        const acts = document.createElement("div"); acts.className = "sc-acts";
-        for (const [sym, fn] of [
-            ["↑", () => { if (idx > 0) { [scSteps[idx - 1], scSteps[idx]] = [scSteps[idx], scSteps[idx - 1]]; renderScenarioSteps(); } }],
-            ["↓", () => { if (idx < scSteps.length - 1) { [scSteps[idx + 1], scSteps[idx]] = [scSteps[idx], scSteps[idx + 1]]; renderScenarioSteps(); } }],
-            ["×", () => { scSteps.splice(idx, 1); scStatuses.splice(idx, 1); renderScenarioSteps(); }],
-        ]) { const b = document.createElement("button"); b.type = "button"; b.textContent = sym; b.onclick = fn; acts.append(b); }
-        head.append(badge, acts);
+        const del = document.createElement("button"); del.type = "button"; del.className = "btn-del"; del.textContent = "×"; del.title = "삭제";
+        del.onclick = () => { scSteps.splice(idx, 1); scStatuses.splice(idx, 1); renderScenarioSteps(); };
+        head.append(badge, del);
+
         const row = document.createElement("div"); row.className = "sc-step-row";
         if (step.kind === "send") {
             const msel = document.createElement("select");
@@ -1375,9 +1446,25 @@ function renderScenarioSteps() {
             const u = document.createElement("span"); u.textContent = "회 반복";
             row.append(cin, u);
         }
-        li.append(head, row); list.append(li);
+        main.append(head, row);
+        li.append(grip, main);
+        wireDragRow(li, idx, scDrag, moveScenarioStep);
+        list.append(li);
     });
 }
+
+byId("sc-menu-btn").onclick = e => {
+    e.stopPropagation();
+    const open = byId("sc-menu").hidden;
+    byId("sc-menu").hidden = !open;
+    byId("sc-menu-btn").setAttribute("aria-expanded", String(open));
+};
+document.addEventListener("click", e => {
+    if (!byId("sc-menu").hidden && !e.target.closest(".sc-menu-anchor")) {
+        byId("sc-menu").hidden = true;
+        byId("sc-menu-btn").setAttribute("aria-expanded", "false");
+    }
+});
 function setRecording(on) {
     recording = on; lastRecAt = Date.now();
     for (const id of ["sc-rec", "rec-quick"]) { const b = byId(id); b.setAttribute("aria-pressed", String(on)); b.textContent = on ? "● 녹화 중" : "● 녹화"; }
@@ -1405,11 +1492,13 @@ byId("sc-save").onclick = () => {
     const payload = { name, steps: structuredClone(scSteps) };
     if (idx >= 0) { scenarios[idx] = payload; activeScenarioIdx = idx; } else { scenarios.push(payload); activeScenarioIdx = scenarios.length - 1; }
     store.set("horai-scenarios", scenarios); renderScenarioSelect(); byId("sc-summary").textContent = "저장됨 (" + name + ")";
+    byId("sc-menu").hidden = true;
 };
 byId("sc-export").onclick = () => {
     const blob = new Blob([JSON.stringify({ name: byId("sc-name").value.trim() || "scenario", steps: scSteps }, null, 2)], { type: "application/json" });
     const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "horai-scenario-" + new Date().toISOString().replace(/[:.]/g, "-") + ".json"; a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+    byId("sc-menu").hidden = true;
 };
 byId("sc-import").onchange = async e => {
     const f = e.target.files?.[0]; if (!f) return;
@@ -1419,8 +1508,14 @@ byId("sc-import").onchange = async e => {
         activeScenarioIdx = scenarios.length - 1; scSteps = structuredClone(p.value.steps); scStatuses = [];
         store.set("horai-scenarios", scenarios); renderScenarioSelect(); renderScenarioSteps();
     }
+    byId("sc-menu").hidden = true;
 };
-function stopScenario() { scAbort = true; scPaused = false; scRunning = false; expectWaiter = null; byId("sc-run").disabled = false; byId("sc-pause").disabled = true; byId("sc-stop").disabled = true; }
+function stopScenario() {
+    scAbort = true; scPaused = false; scRunning = false; expectWaiter = null;
+    byId("sc-run").disabled = false;
+    byId("sc-pause").hidden = true; byId("sc-pause").disabled = true; byId("sc-pause").textContent = "일시정지";
+    byId("sc-stop").hidden = true; byId("sc-stop").disabled = true;
+}
 byId("sc-stop").onclick = () => { stopScenario(); byId("sc-summary").textContent = "중지됨"; };
 byId("sc-pause").onclick = () => { scPaused = !scPaused; byId("sc-pause").textContent = scPaused ? "재개" : "일시정지"; };
 const waitMs = ms => new Promise(r => { const s = performance.now(); const tick = () => { if (scAbort || (!scPaused && performance.now() - s >= ms)) return r(); setTimeout(tick, 25); }; tick(); });
@@ -1436,7 +1531,9 @@ byId("sc-run").onclick = async () => {
     if (scRunning || !socket) return;
     scRunning = true; scPaused = false; scAbort = false;
     scStatuses = scSteps.map(() => ({ state: "idle", label: "대기" }));
-    byId("sc-run").disabled = true; byId("sc-pause").disabled = false; byId("sc-stop").disabled = false;
+    byId("sc-run").disabled = true;
+    byId("sc-pause").hidden = false; byId("sc-pause").disabled = false;
+    byId("sc-stop").hidden = false; byId("sc-stop").disabled = false;
     const sum = byId("sc-summary"); sum.className = "sc-summary"; sum.textContent = "실행 중…"; renderScenarioSteps();
     const tStart = performance.now(); let passed = 0, failed = 0; const loopLeft = new Map();
     for (let i = 0; i < scSteps.length && !scAbort; i++) {

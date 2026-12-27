@@ -10,7 +10,7 @@ fn receive(session: &mut Session, expected: &str) {
     while Instant::now() < deadline {
         if let Some(SessionEvent::Sample(sample)) = session.poll(Duration::from_millis(50)).unwrap()
         {
-            assert_eq!(sample.text, expected);
+            assert_eq!(sample.data.text(), expected);
             return;
         }
     }
@@ -37,7 +37,7 @@ fn tcp_profile_and_line_boundaries() {
 }
 
 #[test]
-fn udp_history_is_bounded_and_address_released_on_drop() {
+fn udp_exchanges_messages_and_address_is_released_on_drop() {
     let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
     peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     let mut session = Profile::Udp {
@@ -52,14 +52,11 @@ fn udp_history_is_bounded_and_address_released_on_drop() {
     let (n, source) = peer.recv_from(&mut bytes).unwrap();
     assert_eq!(&bytes[..n], b"test");
     assert_eq!(source, local);
-    for n in 1..=52 {
+    for n in 1..=3 {
         let text = n.to_string();
         peer.send_to(text.as_bytes(), local).unwrap();
         receive(&mut session, &text);
     }
-    assert_eq!(session.history().len(), 50);
-    assert_eq!(session.history().front().unwrap().sequence, 3);
-    assert_eq!(session.history().back().unwrap().sequence, 52);
     drop(session);
     UdpSocket::bind(local).unwrap();
 }
@@ -125,8 +122,8 @@ fn udp_binary_payload_round_trips_with_size_and_hex() {
     while Instant::now() < deadline {
         if let Some(SessionEvent::Sample(sample)) = session.poll(Duration::from_millis(50)).unwrap()
         {
-            assert_eq!(sample.size, 3);
-            assert_eq!(sample.hex, "ff 00 41");
+            assert_eq!(sample.data.bytes().len(), 3);
+            assert_eq!(sample.data.hex(), "ff 00 41");
             return;
         }
     }

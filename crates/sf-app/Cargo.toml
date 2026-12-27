@@ -12,10 +12,15 @@ connext = ["sf-dds/connext"]
 sf-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+thiserror.workspace = true
 if-addrs = "0.13"
+tokio = { version = "1", features = ["sync"] }
 sf-tcp = { path = "../sf-tcp" }
 sf-udp = { path = "../sf-udp" }
 sf-dds = { path = "../sf-dds" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
 
 [lints]
 workspace = true

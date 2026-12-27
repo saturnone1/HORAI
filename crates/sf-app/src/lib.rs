@@ -1,7 +1,8 @@
 //! A session owns one synchronous transport. The caller drives polling.
+pub mod manager;
 pub mod packet;
 
-use serde::{Deserialize, Serialize};
+use serde::{ser::SerializeStruct, Deserialize, Serialize, Serializer};
 use sf_core::{
     wire::{Codec, Endian, Framing},
     Error, Event, Payload, Result, Status, Transport,
@@ -10,7 +11,7 @@ use sf_dds::{DdsConfig, DdsTransport};
 use sf_tcp::{TcpConfig, TcpMode, TcpTransport};
 use sf_udp::{UdpConfig, UdpTransport};
 use std::{
-    collections::VecDeque,
+    borrow::Cow,
     net::SocketAddr,
     time::{Duration, UNIX_EPOCH},
 };
@@ -49,7 +50,7 @@ impl TcpFraming {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "transport", rename_all = "lowercase")]
 pub enum Profile {
     Tcp {
@@ -139,27 +140,58 @@ impl Profile {
             local,
             received: 0,
             sent: 0,
-            history: VecDeque::new(),
         })
     }
 }
 
-#[derive(Debug, Serialize)]
+/// Payload bytes, kept once and rendered as `size`, `text` and `hex` only when serialized.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Data(Vec<u8>);
+
+impl Data {
+    /// The wire payload for TCP/UDP, the JSON text for DDS.
+    pub fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+    /// Lossy: bytes that are not UTF-8 are only exact in [`hex`](Self::hex).
+    pub fn text(&self) -> Cow<'_, str> {
+        String::from_utf8_lossy(&self.0)
+    }
+    /// Lowercase, space separated.
+    pub fn hex(&self) -> String {
+        to_hex(&self.0)
+    }
+}
+
+impl From<Vec<u8>> for Data {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+}
+
+impl Serialize for Data {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        let mut data = serializer.serialize_struct("Data", 3)?;
+        data.serialize_field("size", &self.0.len())?;
+        data.serialize_field("text", &self.text())?;
+        data.serialize_field("hex", &self.hex())?;
+        data.end()
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct Sample {
     pub sequence: u64,
-    pub millis: u128,
+    pub millis: u64,
     pub source: String,
-    pub text: String,
-    /// Payload size in bytes (the wire bytes for TCP/UDP, the JSON text for DDS).
-    pub size: usize,
-    /// Lowercase hex of the exact payload bytes, so non-UTF-8 data is not lost to `text`.
-    pub hex: String,
+    #[serde(flatten)]
+    pub data: Data,
 }
 
 /// What [`Session::poll`] observed.
 #[derive(Debug)]
-pub enum SessionEvent<'a> {
-    Sample(&'a Sample),
+pub enum SessionEvent {
+    Sample(Sample),
     /// Connection, discovery and warning notices. The session stays usable.
     Status(Status),
 }
@@ -196,15 +228,11 @@ pub struct Session {
     local: Option<SocketAddr>,
     received: u64,
     sent: u64,
-    history: VecDeque<Sample>,
 }
 
 impl Session {
     pub fn local_addr(&self) -> Option<SocketAddr> {
         self.local
-    }
-    pub fn history(&self) -> &VecDeque<Sample> {
-        &self.history
     }
     pub fn send(&mut self, text: &str) -> Result<u64> {
         self.send_bytes(text.as_bytes())
@@ -227,33 +255,24 @@ impl Session {
     }
     /// Waits up to `timeout` for one event. `Err` means the session is over; adapter
     /// warnings are not errors and arrive as [`SessionEvent::Status`].
-    pub fn poll(&mut self, timeout: Duration) -> Result<Option<SessionEvent<'_>>> {
+    pub fn poll(&mut self, timeout: Duration) -> Result<Option<SessionEvent>> {
         match self.transport.poll(timeout)? {
             Some(Event::Message(message)) => {
                 self.received += 1;
-                if self.history.len() == 50 {
-                    self.history.pop_front();
-                }
-                let raw = match &message.payload {
-                    Payload::Bytes(bytes) => bytes.clone(),
+                let bytes = match message.payload {
+                    Payload::Bytes(bytes) => bytes,
                     Payload::Structured(value) => value.to_string().into_bytes(),
                 };
-                self.history.push_back(Sample {
-                    size: raw.len(),
-                    hex: to_hex(&raw),
+                Ok(Some(SessionEvent::Sample(Sample {
                     sequence: self.received,
                     millis: message
                         .received_at
                         .duration_since(UNIX_EPOCH)
                         .unwrap_or_default()
-                        .as_millis(),
+                        .as_millis() as u64,
                     source: message.peer.unwrap_or(message.endpoint),
-                    text: match message.payload {
-                        Payload::Bytes(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-                        Payload::Structured(value) => value.to_string(),
-                    },
-                });
-                Ok(self.history.back().map(SessionEvent::Sample))
+                    data: Data(bytes),
+                })))
             }
             Some(Event::Status(Status::Disconnected { .. })) => Err(Error::Closed),
             Some(Event::Status(status)) => Ok(Some(SessionEvent::Status(status))),
@@ -273,6 +292,7 @@ mod tests {
     use sf_core::{
         Capabilities, Discovery, Message, QosModel, TimeDomain, TransportKind, TypeModel,
     };
+    use std::collections::VecDeque;
 
     /// Replays scripted events and echoes whatever is sent.
     struct Scripted {
@@ -320,7 +340,6 @@ mod tests {
             local: None,
             received: 0,
             sent: 0,
-            history: VecDeque::new(),
         }
     }
 
@@ -346,7 +365,7 @@ mod tests {
 
         assert_eq!(session.send("still alive").unwrap(), 1);
         match session.poll(Duration::ZERO).unwrap() {
-            Some(SessionEvent::Sample(sample)) => assert_eq!(sample.text, "still alive"),
+            Some(SessionEvent::Sample(sample)) => assert_eq!(sample.data.text(), "still alive"),
             other => panic!("expected the echo, got {other:?}"),
         }
     }

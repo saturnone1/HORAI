@@ -397,8 +397,9 @@ svg { width: 1.1em; height: 1.1em; fill: none; stroke: currentColor; stroke-widt
     display: flex; align-items: center; gap: 7px; padding: 7px 12px;
     background: var(--bezel); border-bottom: 1px solid var(--hairline);
 }
-.pane-head h3 { font-size: 12px; font-weight: 700; color: var(--ink) }
-.pane-head .meta { font: 500 11px var(--mono); color: var(--ink-3); margin-left: auto; font-variant-numeric: tabular-nums }
+.pane-head h3 { font-size: 12px; font-weight: 700; color: var(--ink); white-space: nowrap }
+.pane-head .meta { font: 500 11px var(--mono); color: var(--ink-3); margin-left: auto; font-variant-numeric: tabular-nums; white-space: nowrap }
+.pane-head button { white-space: nowrap }
 .gen-body {
     flex: 1; display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; min-height: 0;
 }
@@ -619,6 +620,147 @@ svg { width: 1.1em; height: 1.1em; fill: none; stroke: currentColor; stroke-widt
 .sc-step-row input.grow { flex: 1; min-width: 110px }
 .sc-step-row input.num { width: 68px; text-align: right }
 .sc-step-row span { font-size: 11px; color: var(--ink-3) }
+
+/* Network Adapter Selector */
+.adapter-bar {
+    display: flex; align-items: center; gap: 5px;
+    background: var(--well); border: 1px solid var(--hairline); border-radius: 3px;
+    padding: 3px 6px 3px 8px;
+}
+.adapter-bar span { font: 600 10.5px var(--mono); color: var(--ink-3) }
+.adapter-bar select {
+    background: transparent; border: 0; color: var(--ink);
+    font: 500 11.5px var(--mono); max-width: 165px; cursor: pointer;
+}
+.adapter-bar select option { background: var(--surface); color: var(--ink) }
+.adapter-bar select:focus { outline: none }
+
+/* Wireshark Display Filter Bar */
+.filter-bar {
+    display: flex; align-items: center; gap: 6px; padding: 6px 12px;
+    background: var(--surface); border-bottom: 1px solid var(--hairline);
+    position: relative;
+}
+.filter-lbl { font: 700 11px var(--mono); color: var(--ink-3) }
+.filter-input-wrap {
+    flex: 1; min-width: 160px; position: relative; display: flex; align-items: center;
+    background: var(--well); border: 1px solid var(--hairline-hi); border-radius: 3px;
+    transition: border-color 140ms, background-color 140ms;
+}
+.filter-input-wrap.valid { border-color: var(--rx); background: rgba(16, 185, 129, 0.08) }
+.filter-input-wrap.invalid { border-color: var(--err); background: var(--err-dim) }
+.filter-input-wrap input {
+    width: 100%; background: transparent; border: 0; padding: 4px 48px 4px 9px;
+    font: 12px var(--mono); color: var(--ink);
+}
+.filter-input-wrap input:focus { outline: none }
+.filter-input-wrap kbd {
+    position: absolute; right: 6px; font: 600 10px var(--mono); color: var(--ink-3);
+    border: 1px solid var(--hairline); padding: 0 4px; border-radius: 2px; pointer-events: none;
+}
+.filter-err { font: 600 11px var(--mono); color: var(--err-ink); white-space: nowrap }
+.expr-anchor { position: relative }
+.expr-pop {
+    position: absolute; top: calc(100% + 6px); right: 0; width: 350px; z-index: 30;
+    background: var(--bezel); border: 1px solid var(--hairline-hi); border-radius: 4px;
+    box-shadow: 0 12px 28px rgba(0,0,0,0.48); padding: 10px 12px;
+    display: flex; flex-direction: column; gap: 8px;
+    transform-origin: top right;
+}
+.expr-title { font: 700 11.5px var(--sans); color: var(--tx) }
+.expr-group { display: flex; flex-direction: column; gap: 4px }
+.expr-group span { font: 600 10.5px var(--sans); color: var(--ink-3) }
+.expr-chips { display: flex; flex-wrap: wrap; gap: 4px }
+.expr-chips button {
+    border: 1px solid var(--hairline); background: var(--well); color: var(--ink-2);
+    padding: 2px 7px; border-radius: 2px; font: 11px var(--mono);
+}
+.expr-chips button:hover { border-color: var(--tx); color: var(--ink) }
+
+/* ComAnalyzer HEX <-> ASCII & Packet Builder */
+.hex-dual-wrap {
+    flex: 1; min-height: 100px; display: flex; flex-direction: column; gap: 5px; overflow-y: auto;
+}
+.dual-col { display: flex; flex-direction: column; gap: 3px }
+.dual-lbl { font: 600 10.5px var(--mono); color: var(--ink-3) }
+.hex-dual-wrap textarea {
+    min-height: 38px; height: 42px; resize: none;
+    background: var(--well); border: 1px solid var(--hairline-hi); border-radius: 3px;
+    padding: 5px 8px; font: 12px/1.4 var(--mono); color: var(--ink);
+}
+.hex-dual-wrap input {
+    background: var(--well); border: 1px solid var(--hairline-hi); border-radius: 3px;
+    padding: 5px 8px; font: 12px var(--mono); color: var(--ink);
+}
+.ctrl-preview {
+    display: flex; flex-wrap: wrap; gap: 3px; min-height: 24px;
+    padding: 4px 7px; background: var(--well-deep); border: 1px solid var(--hairline);
+    border-radius: 2px; font: 11.5px var(--mono); color: var(--ink);
+}
+.ctrl-tok {
+    padding: 0 4px; border-radius: 2px; background: var(--tx-dim); color: var(--tx);
+    font: 700 10.5px var(--mono);
+}
+
+.builder-wrap {
+    flex: 1; min-height: 110px; display: flex; flex-direction: column; gap: 6px; overflow: hidden;
+}
+.builder-add { display: flex; align-items: center; gap: 5px; flex-wrap: wrap }
+.builder-blocks {
+    flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 4px;
+    margin: 0; padding: 0; list-style: none;
+}
+.b-row {
+    display: flex; align-items: center; gap: 5px; padding: 4px 6px;
+    background: var(--well); border: 1px solid var(--hairline); border-left: 3px solid var(--tx);
+    border-radius: 2px; font: 11.5px var(--mono);
+}
+.b-row select, .b-row input {
+    background: var(--surface); border: 1px solid var(--hairline-hi); border-radius: 2px;
+    padding: 2px 6px; font: 11.5px var(--mono); color: var(--ink);
+}
+.b-row input.grow { flex: 1; min-width: 70px }
+.b-hex { color: var(--rx); font-size: 10.5px; white-space: nowrap; max-width: 96px; overflow: hidden; text-overflow: ellipsis }
+.builder-preview {
+    padding: 5px 8px; background: var(--well-deep); border: 1px solid var(--hairline);
+    border-radius: 2px; font: 11px var(--mono); color: var(--ink-2);
+    white-space: nowrap; overflow-x: auto;
+}
+.builder-preview b { color: var(--tx) }
+
+.checksum-bar {
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    padding: 4px 8px; background: var(--well); border: 1px solid var(--hairline); border-radius: 3px;
+    font: 11.5px var(--mono);
+}
+.ck-val { font: 700 12px var(--mono); color: var(--rx); padding: 1px 6px; background: var(--rx-dim); border-radius: 2px }
+.ck-auto { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; font: 500 11px var(--sans); color: var(--ink-2); cursor: pointer }
+
+/* Wireshark Dissector Tree & Byte Range Highlight */
+.dissect-tree {
+    display: flex; flex-direction: column; gap: 3px;
+    background: var(--surface); border: 1px solid var(--hairline); border-radius: 3px;
+    padding: 6px 8px; font: 11.5px/1.5 var(--mono);
+}
+.dissect-tree details { border-bottom: 1px solid var(--row-rule); padding-bottom: 3px }
+.dissect-tree details:last-child { border-bottom: 0; padding-bottom: 0 }
+.dissect-tree summary {
+    cursor: pointer; list-style: none; padding: 2px 5px; border-radius: 2px;
+    color: var(--ink); font-weight: 600; display: flex; align-items: center; gap: 6px;
+}
+.dissect-tree summary::-webkit-details-marker { display: none }
+.dissect-tree summary::before { content: "▸"; color: var(--ink-3); font-size: 10px }
+.dissect-tree details[open] > summary::before { content: "▾"; color: var(--tx) }
+.dissect-tree summary:hover, .dt-leaf:hover { background: var(--row-hover) }
+.dissect-tree summary.hl-node, .dt-leaf.hl-node { background: var(--tx-dim); color: var(--tx) }
+.dt-children { padding-left: 16px; display: flex; flex-direction: column; gap: 1px }
+.dt-leaf {
+    cursor: pointer; padding: 1px 6px; border-radius: 2px; color: var(--ink-2);
+    display: flex; justify-content: space-between; gap: 10px;
+}
+.dt-leaf b { color: var(--ink); font-weight: 600 }
+.hex-bytes i.hl, .hex-ascii span.hl { background: var(--tx); color: var(--tx-ink); border-radius: 1px; font-weight: 700 }
+.sb-field { color: var(--tx); font-weight: 600 }
 
 /* Narrow / Responsive */
 @media (max-width: 960px) {

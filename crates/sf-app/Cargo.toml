@@ -12,6 +12,7 @@ connext = ["sf-dds/connext"]
 sf-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+if-addrs = "0.13"
 sf-tcp = { path = "../sf-tcp" }
 sf-udp = { path = "../sf-udp" }
 sf-dds = { path = "../sf-dds" }

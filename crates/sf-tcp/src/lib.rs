@@ -18,12 +18,17 @@ use sf_core::{
     Capabilities, Discovery, Error, Event, Message, Payload, QosModel, Result, Status, TimeDomain,
     Transport, TransportKind, TypeModel,
 };
+use socket2::{Domain, Protocol, Socket, Type};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum TcpMode {
-    /// Connect to `addr` (host:port).
-    Client { addr: String },
+    /// Connect to `addr` (host:port), optionally binding a local interface (`ip:port`).
+    Client {
+        addr: String,
+        #[serde(default)]
+        bind: Option<String>,
+    },
     /// Listen on `bind` (host:port; port 0 picks a free port) and accept many clients.
     Server { bind: String },
 }
@@ -82,12 +87,19 @@ impl TcpTransport {
 
         let local_addr: Option<SocketAddr>;
         match &cfg.mode {
-            TcpMode::Client { addr } => {
+            TcpMode::Client { addr, bind } => {
                 let sock = resolve(addr)?;
-                let stream = TcpStream::connect_timeout(
-                    &sock,
-                    Duration::from_millis(cfg.connect_timeout_ms),
-                )?;
+                let timeout = Duration::from_millis(cfg.connect_timeout_ms);
+                let stream = if let Some(bind_addr) = bind {
+                    let local = resolve(bind_addr)?;
+                    let domain = Domain::for_address(sock);
+                    let raw = Socket::new(domain, Type::STREAM, Some(Protocol::TCP))?;
+                    raw.bind(&local.into())?;
+                    raw.connect_timeout(&sock.into(), timeout)?;
+                    TcpStream::from(raw)
+                } else {
+                    TcpStream::connect_timeout(&sock, timeout)?
+                };
                 local_addr = stream.local_addr().ok();
                 spawn_reader(&shared, stream)?;
             }
@@ -319,6 +331,7 @@ mod tests {
             endpoint: "link".into(),
             mode: TcpMode::Client {
                 addr: addr.to_string(),
+                bind: None,
             },
             framing,
             codec,
@@ -497,7 +510,8 @@ mod tests {
         assert!(TcpTransport::open(TcpConfig {
             endpoint: "x".into(),
             mode: TcpMode::Client {
-                addr: "127.0.0.1:1".into()
+                addr: "127.0.0.1:1".into(),
+                bind: None,
             },
             framing: f,
             codec: Codec::Raw,

@@ -28,6 +28,7 @@ async fn main() -> std::io::Result<()> {
         .route("/theme.js",get(||async {([(header::CONTENT_TYPE,"text/javascript")],include_str!("theme.js"))}))
         .route("/session.js",get(||async {([(header::CONTENT_TYPE,"text/javascript")],include_str!("session.js"))}))
         .route("/api/dds-xml",get(read_dds_xml))
+        .route("/api/interfaces",get(list_interfaces))
         .route("/session",get(upgrade));
     let listener = tokio::net::TcpListener::bind(ADDRESS).await?;
     println!("Signal Forge http://{ADDRESS}");
@@ -172,6 +173,10 @@ async fn read_dds_xml(Query(q): Query<XmlQuery>) -> Response {
         }
     }
     (StatusCode::NOT_FOUND, "xml not found").into_response()
+}
+
+async fn list_interfaces() -> impl IntoResponse {
+    axum::Json(sf_app::packet::list_interfaces())
 }
 
 #[test]

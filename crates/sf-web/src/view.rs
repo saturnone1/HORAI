@@ -71,6 +71,14 @@ pub fn page() -> String {
                             <label><input type="radio" name="transport" value="dds"/><span>"DDS"</span></label>
                         </div>
 
+                        <label id="adapter-wrap" class="adapter-bar" title="송수신에 바인딩할 네트워크 어댑터 선택">
+                            <span>"NIC"</span>
+                            <select id="adapter-select" aria-label="네트워크 어댑터">
+                                <option value="0.0.0.0">"0.0.0.0 (전체)"</option>
+                                <option value="127.0.0.1">"127.0.0.1 (Loopback)"</option>
+                            </select>
+                        </label>
+
                         <fieldset id="network" class="endpoint-bar">
                             <label for="target-input">"TARGET"</label>
                             <input id="target-input" name="target" value="127.0.0.1:9000" required autocomplete="off" spellcheck="false"/>
@@ -155,13 +163,9 @@ pub fn page() -> String {
                             <Filter value="tx" label=t("filterTx") checked=false/>
                         </div>
                         <div class="seg" id="views" role="radiogroup" aria-label=t("view")>
-                            <label><input type="radio" name="view" value="text" checked/><span>{t("viewText")}</span></label>
-                            <label><input type="radio" name="view" value="hex"/><span>{t("viewHex")}</span></label>
+                            <label><input type="radio" name="view" value="text" checked/><span>"ASCII"</span></label>
+                            <label><input type="radio" name="view" value="hex"/><span>"HEX"</span></label>
                         </div>
-                        <label class="search-box">
-                            <input id="query" type="search" placeholder=t("search") aria-label=t("search") autocomplete="off" spellcheck="false"/>
-                            <kbd>"/"</kbd>
-                        </label>
                         <button type="button" id="rec-quick" class="btn-ghost rec-btn" title="수동 송수신 흐름을 시나리오 스텝으로 자동 기록" aria-pressed="false">"● 녹화"</button>
                         <button type="button" id="pause" class="btn-ghost" title=t("pauseHint") aria-pressed="false">
                             <span class="ico" inner_html=PAUSE></span><span id="pause-text">{t("pause")}</span>
@@ -172,6 +176,56 @@ pub fn page() -> String {
                         <button type="button" id="clear" class="btn-ghost danger" title=t("clearHint") disabled>
                             <span class="ico" inner_html=TRASH></span><span>{t("clear")}</span>
                         </button>
+                    </div>
+
+                    <!-- Wireshark-style Display Filter Bar -->
+                    <div class="filter-bar" id="filter-bar">
+                        <span class="filter-lbl">"Filter"</span>
+                        <div class="filter-input-wrap" id="filter-wrap">
+                            <input id="query" type="text" placeholder="Apply a display filter ... (예: tcp && frame.len > 20, payload contains \"echo\")" aria-label="디스플레이 필터" autocomplete="off" spellcheck="false"/>
+                            <kbd>"Ctrl+/"</kbd>
+                        </div>
+                        <button type="button" id="filter-apply" class="btn-ghost compact">"적용"</button>
+                        <button type="button" id="filter-clear" class="btn-ghost compact">"초기화"</button>
+                        <div class="expr-anchor">
+                            <button type="button" id="expr-btn" class="btn-ghost compact">"Expression…"</button>
+                            <div id="expr-pop" class="expr-pop" hidden>
+                                <div class="expr-title">"Wireshark 디스플레이 필터 도우미"</div>
+                                <div class="expr-group">
+                                    <span>"프로토콜 / 방향"</span>
+                                    <div class="expr-chips">
+                                        <button type="button" data-expr="tcp">"tcp"</button>
+                                        <button type="button" data-expr="udp">"udp"</button>
+                                        <button type="button" data-expr="dds">"dds"</button>
+                                        <button type="button" data-expr="rx">"rx"</button>
+                                        <button type="button" data-expr="tx">"tx"</button>
+                                    </div>
+                                </div>
+                                <div class="expr-group">
+                                    <span>"예시 표현식"</span>
+                                    <div class="expr-chips">
+                                        <button type="button" data-expr="tcp && frame.len > 20">"tcp && frame.len > 20"</button>
+                                        <button type="button" data-expr="udp.port == 9001">"udp.port == 9001"</button>
+                                        <button type="button" data-expr="ip.addr == 127.0.0.1">"ip.addr == 127.0.0.1"</button>
+                                        <button type="button" data-expr="rx && payload contains &quot;echo&quot;">"rx && payload contains \"echo\""</button>
+                                        <button type="button" data-expr="hex contains &quot;ff 00&quot;">"hex contains \"ff 00\""</button>
+                                    </div>
+                                </div>
+                                <div class="expr-group">
+                                    <span>"연산자"</span>
+                                    <div class="expr-chips">
+                                        <button type="button" data-ins=" && ">"&&"</button>
+                                        <button type="button" data-ins=" || ">"||"</button>
+                                        <button type="button" data-ins="!">"!"</button>
+                                        <button type="button" data-ins=" == ">"=="</button>
+                                        <button type="button" data-ins=" != ">"!="</button>
+                                        <button type="button" data-ins=" > ">">"</button>
+                                        <button type="button" data-ins=" contains ">"contains"</button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        <span id="filter-err" class="filter-err" hidden></span>
                     </div>
 
                     <div class="stream-head" aria-hidden="true">
@@ -201,12 +255,13 @@ pub fn page() -> String {
                                 <label id="mode-form-wrap" hidden><input type="radio" name="mode" value="form"/><span>{t("modeForm")}</span></label>
                                 <label id="mode-text-wrap"><input type="radio" name="mode" value="text" checked/><span>{t("modeText")}</span></label>
                                 <label id="mode-json-wrap"><input type="radio" name="mode" value="json"/><span>{t("modeJson")}</span></label>
-                                <label id="mode-hex-wrap"><input type="radio" name="mode" value="hex"/><span>{t("modeHex")}</span></label>
+                                <label id="mode-hex-wrap"><input type="radio" name="mode" value="hex"/><span>"HEX"</span></label>
+                                <label id="mode-builder-wrap"><input type="radio" name="mode" value="builder"/><span>"빌더"</span></label>
                             </div>
-                            <span class="meta" id="gen-meta"><span id="bytes">"0 B"</span>" "<span id="codec">"TCP · LF"</span></span>
+                            <span class="meta" id="gen-meta"><span id="bytes">"0 B"</span>" "<span id="codec">"LF"</span></span>
                         </div>
 
-                        <!-- Tab 1: Protocol-Tailored Generator -->
+                        <!-- Tab 1: Protocol-Tailored Generator + ComAnalyzer HEX/Builder -->
                         <form id="compose" class="gen-body">
                             <div id="udp-override-bar" class="override-bar" hidden>
                                 <label for="udp-to">"건별 대상 오버라이드"</label>
@@ -219,6 +274,7 @@ pub fn page() -> String {
                                 <button type="button" id="json-minify" class="btn-ghost compact">"압축"</button>
                             </div>
 
+                            <!-- DDS XML Field Form -->
                             <div id="dds-form-wrap" class="dds-form-wrap" hidden>
                                 <div class="dds-form-head">
                                     <span id="dds-schema-badge" class="schema-badge">"샘플 스키마"</span>
@@ -227,7 +283,47 @@ pub fn page() -> String {
                                 <div id="dds-fields" class="dds-fields"></div>
                             </div>
 
-                            <textarea id="message" name="message" aria-label=t("compose") placeholder=t("message") required spellcheck="false" autocomplete="off"></textarea>
+                            <!-- ComAnalyzer HEX <-> ASCII Dual Sync Editor -->
+                            <div id="hex-dual-wrap" class="hex-dual-wrap" hidden>
+                                <div class="dual-col">
+                                    <span class="dual-lbl">"HEX 바이트 (예: 02 48 69 03 또는 02486903)"</span>
+                                    <textarea id="hex-in" spellcheck="false" autocomplete="off" placeholder="02 31 36 54 0D 03"></textarea>
+                                </div>
+                                <div class="dual-col">
+                                    <span class="dual-lbl">"ASCII 입력 · 제어문자 실시간 동기화"</span>
+                                    <input id="ascii-in" spellcheck="false" autocomplete="off" placeholder="ASCII 입력 시 HEX 자동 변환"/>
+                                    <div id="ctrl-preview" class="ctrl-preview"></div>
+                                </div>
+                            </div>
+
+                            <!-- ComAnalyzer Packet Field/Block Builder -->
+                            <div id="builder-wrap" class="builder-wrap" hidden>
+                                <div class="builder-add">
+                                    <span class="strip-lbl">"블록 추가"</span>
+                                    <button type="button" class="btn-ghost compact" data-badd="ctrl">"+ 제어문자"</button>
+                                    <button type="button" class="btn-ghost compact" data-badd="hex">"+ HEX"</button>
+                                    <button type="button" class="btn-ghost compact" data-badd="int">"+ 정수"</button>
+                                    <button type="button" class="btn-ghost compact" data-badd="str">"+ 문자열"</button>
+                                </div>
+                                <ol id="builder-blocks" class="builder-blocks"></ol>
+                                <div class="builder-preview" id="builder-preview"></div>
+                            </div>
+
+                            <!-- Live Checksum Bar (HEX & Builder modes) -->
+                            <div id="checksum-bar" class="checksum-bar" hidden>
+                                <select id="ck-algo" class="sel" aria-label="체크섬 알고리즘">
+                                    <option value="sum8">"Sum8"</option>
+                                    <option value="sum16">"Sum16"</option>
+                                    <option value="xor">"XOR (BCC)"</option>
+                                    <option value="crc16m" selected>"CRC16-Modbus"</option>
+                                    <option value="crc16c">"CRC16-CCITT"</option>
+                                </select>
+                                <span id="ck-val" class="ck-val">"00 00"</span>
+                                <button type="button" id="ck-insert" class="btn-ghost compact">"+ 삽입"</button>
+                                <label class="ck-auto"><input type="checkbox" id="ck-auto"/><span>"송신 시 자동 첨부"</span></label>
+                            </div>
+
+                            <textarea id="message" name="message" aria-label=t("compose") placeholder=t("message") spellcheck="false" autocomplete="off"></textarea>
                             <p class="field-error" id="compose-error" hidden></p>
 
                             <div class="gen-actions">
@@ -284,13 +380,14 @@ pub fn page() -> String {
 
                     <div id="split-h" class="split-h" role="separator" aria-orientation="horizontal" tabindex="0" title=t("splitHHint") aria-label=t("splitHHint")></div>
 
+                    <!-- Wireshark 3-Pane Protocol Dissector + Highlightable HEX/ASCII View -->
                     <section id="inspector" class="insp-pane">
                         <div class="pane-head">
-                            <h3>{t("inspector")}</h3>
+                            <h3>"패킷 디섹터"</h3>
                             <span class="meta" id="insp-meta"></span>
-                            <button type="button" id="insp-copy-text" class="btn-ghost compact" disabled>{t("copy")}</button>
-                            <button type="button" id="insp-copy-hex" class="btn-ghost compact" disabled>{t("copyHex")}</button>
-                            <button type="button" id="insp-load" class="btn-ghost compact" disabled>{t("loadToGen")}</button>
+                            <button type="button" id="insp-copy-text" class="btn-ghost compact" disabled>"복사"</button>
+                            <button type="button" id="insp-copy-hex" class="btn-ghost compact" disabled>"HEX"</button>
+                            <button type="button" id="insp-load" class="btn-ghost compact" disabled>"불러오기"</button>
                         </div>
                         <div class="insp-body" id="insp-body">
                             <p class="insp-empty">{t("inspectorEmpty")}</p>
@@ -301,8 +398,8 @@ pub fn page() -> String {
 
             <footer class="statusbar">
                 <span>"프로토콜: "<b id="sb-proto">{t("tcpHelp")}</b></span>
-                <span class="sb-hint">"구분선 드래그로 스트림/송신기/인스펙터 크기 조절"</span>
-                <span class="right"><kbd>"Ctrl+Enter"</kbd>" 송신  "<kbd>"/"</kbd>" 검색  "<kbd>"Esc"</kbd>" 초기화"</span>
+                <span id="sb-field" class="sb-field">"트리 필드 클릭 시 HEX 바이트 범위 하이라이트"</span>
+                <span class="right"><kbd>"Ctrl+Enter"</kbd>" 송신  "<kbd>"Ctrl+/"</kbd>" 필터  "<kbd>"Esc"</kbd>" 초기화"</span>
             </footer>
         </div>
         </body>

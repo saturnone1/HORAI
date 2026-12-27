@@ -40,7 +40,7 @@ fn Filter(value: &'static str, label: String, checked: bool) -> impl IntoView {
 pub fn page() -> String {
     let messages: std::collections::HashMap<String, String> = serde_json::from_str(KO).unwrap();
     let t = |key: &str| messages[key].clone();
-    let dds = cfg!(feature = "connext");
+    let dds_connext = cfg!(feature = "connext");
     view! {
         <!DOCTYPE html>
         <html lang="ko" data-theme="dark">
@@ -55,7 +55,7 @@ pub fn page() -> String {
             <link rel="stylesheet" href="/style.css"/>
             <script defer src="/session.js"></script>
         </head>
-        <body data-dds=dds.to_string() data-labels=KO>
+        <body data-dds="true" data-dds-connext=dds_connext.to_string() data-labels=KO>
         <a class="skip" href="#bench">{t("skip")}</a>
         <div class="app">
             <form id="setup" class="top-form">
@@ -151,7 +151,7 @@ pub fn page() -> String {
                             <DrawerField name="participant" label=t("participant") value="App::Node"/>
                             <DrawerField name="writer" label=t("writer") value="P::W"/>
                             <DrawerField name="reader" label=t("reader") value="S::R"/>
-                            {(!dds).then(|| view!{<span class="sdk-warn">{t("disabled")}</span>})}
+                            <span class="mtu-pill">{if dds_connext { t("ddsConnext") } else { t("disabled") }}</span>
                         </fieldset>
 
                         <div id="saved-box" class="saved-strip" hidden>

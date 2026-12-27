@@ -19,7 +19,7 @@ window.HORAI_DDS = (function () {
         domainId: 0,
         localOnly: true,
         setupExpanded: true,
-        catalogTab: "topics",
+        catalogTab: "participants",
         // Active session DDS metadata
         sessionTopics: null, // TopicsView from GET /sessions/{id}/topics
         endpoints: new Map(), // key `${topic}:${side}` -> { topic, side, matched, refused, refused_policies, deadline_missed }
@@ -202,7 +202,7 @@ window.HORAI_DDS = (function () {
                 cfg.subQos = hit.subQos;
             }
         }
-        state.catalogTab = "topics";
+        state.catalogTab = "participants";
         renderSetup();
         H()?.render();
     }
@@ -334,14 +334,14 @@ window.HORAI_DDS = (function () {
 
         const summaryEl = byId("dds-setup-summary");
         const cat = state.catalog;
+        const advSum = byId("dds-adv-summary");
         if (!cat) {
-            summaryEl.textContent = t("ddsDocNone");
+            summaryEl.textContent = isLocked() ? t("ddsNextLive") : t("ddsNextDoc");
+            advSum.textContent = "";
         } else {
-            summaryEl.textContent = t("ddsDocSummary", {
-                docs: cat.documents.length,
-                domains: cat.domains.length,
+            summaryEl.textContent = isLocked() ? t("ddsNextLive") : canConnect() ? t("ddsNextConnect") : t("ddsNextTopic");
+            advSum.textContent = t("ddsAdvCounts", {
                 participants: cat.participants.length,
-                topics: cat.topics.length,
                 qos: cat.qos_profiles.length,
             });
         }
@@ -407,13 +407,13 @@ window.HORAI_DDS = (function () {
         // Discovered catalog section
         const discovered = byId("dds-discovered");
         discovered.hidden = !cat;
+        byId("dds-cat-adv").hidden = !cat;
         if (!cat) return;
 
         // Tab buttons
-        byId("dds-tab-topics").textContent = t("ddsTabTopics", { n: cat.topics.length });
         byId("dds-tab-participants").textContent = t("ddsTabParticipants", { n: cat.participants.length });
         byId("dds-tab-qos").textContent = t("ddsTabQos", { n: cat.qos_profiles.length });
-        for (const tab of ["topics", "participants", "qos"]) {
+        for (const tab of ["participants", "qos"]) {
             const btn = byId("dds-tab-" + tab);
             const pane = byId("dds-pane-" + tab);
             const active = state.catalogTab === tab;
@@ -1424,6 +1424,7 @@ window.HORAI_DDS = (function () {
         pickFile("dds-file-extra", "extra");
 
         byId("dds-doc-clear").onclick = clearDocuments;
+        byId("dds-doc-sample").onclick = () => window.HORAI_SAMPLES?.openDrawer();
         byId("dds-setup-collapse").onclick = () => {
             state.setupExpanded = !state.setupExpanded;
             renderSetup();
@@ -1439,7 +1440,7 @@ window.HORAI_DDS = (function () {
             state.showLiveQos = !state.showLiveQos;
             renderLiveBar();
         };
-        for (const tab of ["topics", "participants", "qos"]) {
+        for (const tab of ["participants", "qos"]) {
             byId("dds-tab-" + tab).onclick = () => {
                 state.catalogTab = tab;
                 renderSetup();

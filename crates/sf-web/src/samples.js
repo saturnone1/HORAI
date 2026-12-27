@@ -29,8 +29,9 @@ window.HORAI_SAMPLES = (function () {
         "dds-robot": "control-room",
     };
 
-    // Runnable steps per scenario (TCP/UDP only; DDS publishes through the topic form instead).
-    // They are checked against what the attached session receives.
+    // Runnable steps per scenario. They are checked against what the attached session receives.
+    // DDS: a `send` publishes JSON to the topic named in `to`; an `expect` matches the received
+    // sample's JSON text.
     const STEPS = {
         "tcp-request-response": [
             { kind: "send", mode: "text", payload: "READ temperature" },
@@ -50,6 +51,20 @@ window.HORAI_SAMPLES = (function () {
             { kind: "expect", match: "text", pattern: "temperature", timeout: 2000 },
             { kind: "send", mode: "hex", payload: "68 69" },
             { kind: "expect", match: "text", pattern: "got \"hi\"", timeout: 2000 },
+        ],
+        // Run on the display (subscriber) session.
+        "dds-sensor": [
+            { kind: "expect", match: "text", pattern: "temperature_c", timeout: 4000 },
+            { kind: "delay", ms: 1000 },
+            { kind: "expect", match: "text", pattern: "humidity_percent", timeout: 4000 },
+        ],
+        // Run on the control-room session: publishes orders, checks the robot state follows.
+        "dds-robot": [
+            { kind: "expect", match: "text", pattern: "robot-1", timeout: 4000 },
+            { kind: "send", mode: "json", to: "RobotOrder", payload: "{\"order_number\":900,\"mode\":\"AUTOMATIC\",\"destination\":{\"x_m\":3.0,\"y_m\":2.0,\"heading_deg\":0.0}}" },
+            { kind: "expect", match: "text", pattern: "AUTOMATIC", timeout: 4000 },
+            { kind: "send", mode: "json", to: "RobotOrder", payload: "{\"order_number\":901,\"mode\":\"PARKED\",\"destination\":{\"x_m\":0.0,\"y_m\":0.0,\"heading_deg\":0.0}}" },
+            { kind: "expect", match: "text", pattern: "PARKED", timeout: 4000 },
         ],
         "udp-unicast": [
             { kind: "expect", match: "text", pattern: "position", timeout: 3000 },
@@ -225,7 +240,7 @@ window.HORAI_SAMPLES = (function () {
                 loadBtn.onclick = () => window.HORAI_DDS.loadServerDocuments(s.documents);
                 acts.append(loadBtn);
             }
-            if (STEPS[s.id] && s.transport !== "dds") {
+            if (STEPS[s.id]) {
                 const stepsBtn = document.createElement("button");
                 stepsBtn.type = "button";
                 stepsBtn.className = "btn-soft compact";

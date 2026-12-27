@@ -987,19 +987,23 @@ svg { width: 1.05em; height: 1.05em; fill: none; stroke: currentColor; stroke-wi
 .entry-head.dds-cols .inst { font: 600 10.5px var(--mono); color: var(--rx); text-align: right; white-space: nowrap }
 
 /* ---- Recursive DDS Publisher Form ---- */
-.dds-fields-tree { display: flex; flex-direction: column; gap: 8px }
+.dds-fields-tree { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 7px 10px }
 .dds-struct-group {
+    grid-column: 1 / -1;
     border: 1px solid var(--divider); border-left: 2px solid var(--tx); border-radius: 7px;
     padding: 8px 10px; margin: 0; background: color-mix(in srgb, var(--bg-1) 60%, transparent);
 }
+.dds-struct-group.compact { padding: 6px 8px }
 .dds-struct-group legend { font: 700 11.5px var(--mono); color: var(--ink); padding: 0 4px }
 .dds-struct-group legend small { color: var(--ink-3); font-weight: 400 }
-.dds-struct-children { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 7px 10px; margin-top: 4px }
+.dds-struct-children { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 6px 10px; margin-top: 4px }
 .dds-list-group {
+    grid-column: 1 / -1;
     display: flex; flex-direction: column; gap: 6px;
     padding: 7px 9px; border-radius: 7px; background: color-mix(in srgb, var(--bg-1) 60%, transparent);
     border-left: 2px solid var(--rx);
 }
+.dds-list-group.compact { padding: 6px 8px; gap: 5px }
 .dds-list-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap }
 .dds-list-title { font: 700 11.5px var(--mono); color: var(--ink) }
 .dds-list-head small { color: var(--ink-3); font: 11px var(--mono) }
@@ -1007,8 +1011,26 @@ svg { width: 1.05em; height: 1.05em; fill: none; stroke: currentColor; stroke-wi
 .dds-list-items { display: flex; flex-direction: column; gap: 5px }
 .dds-list-item { display: flex; align-items: flex-start; gap: 6px; padding: 5px 7px; border-radius: 6px; background: var(--bg-2) }
 .dds-list-idx { font: 600 11px var(--mono); color: var(--ink-3); padding-top: 4px; flex: none }
-.dds-list-item-body { flex: 1; min-width: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 6px }
+.dds-list-item-body { flex: 1; min-width: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 6px }
 .dds-bool-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 6px; background: var(--bg-1); font: 12px var(--mono); cursor: pointer }
+.dds-bool-toggle input[type=checkbox] { width: auto; margin: 0 }
+.dds-field input.invalid { outline: 1px solid var(--err-ink); background: var(--err-tint) }
+.dds-field-err { font: 500 10.5px var(--sans); color: var(--err-ink) }
+.dds-empty-guide { display: flex; flex-direction: column; gap: 7px; padding: 8px 10px; border-radius: 7px; background: var(--bg-1) }
+.dds-empty-guide.compact { padding: 6px 8px; gap: 5px }
+.dds-empty-guide .dds-note { margin: 0 }
+.dds-empty-acts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap }
+.sc-dds-form {
+    padding: 7px 9px; border-radius: 7px; background: var(--bg-1);
+    border: 1px solid var(--divider); grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+}
+.sc-dds-form .dds-field input,
+.sc-dds-form .dds-field select,
+.sc-dds-form .dds-bool-toggle { background: var(--bg-2) }
+.sc-dds-form.has-invalid { border-color: var(--err-ink) }
+.sc-dds-note { margin: 0; font-size: 11px }
+.sc-topic-select { min-width: 140px }
+.sc-json-toggle.active { background: var(--tx-tint); color: var(--tx) }
 .sel.grow { flex: 1; max-width: none }
 
 /* ---- DDS Sample Details Inspector ---- */

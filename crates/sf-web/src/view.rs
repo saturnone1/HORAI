@@ -431,9 +431,9 @@ pub fn page() -> String {
                             </div>
                             <h3 id="dds-composer-title" data-i18n="ddsPublishTitle" hidden>{t("ddsPublishTitle")}</h3>
                             <div class="seg" id="modes" role="radiogroup">
+                                <label id="mode-form-wrap" hidden><input type="radio" name="mode" value="form"/><span data-i18n="modeForm">{t("modeForm")}</span></label>
                                 <label id="mode-text-wrap"><input type="radio" name="mode" value="text" checked/><span data-i18n="modeText">{t("modeText")}</span></label>
                                 <label id="mode-json-wrap"><input type="radio" name="mode" value="json"/><span data-i18n="modeJson">{t("modeJson")}</span></label>
-                                <label id="mode-form-wrap" hidden><input type="radio" name="mode" value="form"/><span data-i18n="modeForm">{t("modeForm")}</span></label>
                                 <label id="mode-hex-wrap"><input type="radio" name="mode" value="hex"/><span data-i18n="modeHex">{t("modeHex")}</span></label>
                                 <label id="mode-builder-wrap"><input type="radio" name="mode" value="builder"/><span data-i18n="modeBuilder">{t("modeBuilder")}</span></label>
                             </div>
@@ -448,9 +448,7 @@ pub fn page() -> String {
 
                             <div id="dds-pub-topic-bar" class="override-bar" hidden>
                                 <label for="dds-pub-topic" data-i18n="ddsPublishTopic">{t("ddsPublishTopic")}</label>
-                                <input id="dds-pub-topic" class="grow" list="dds-pub-topic-list" data-i18n-placeholder="scTopicPub" placeholder=t("scTopicPub") autocomplete="off" spellcheck="false"/>
-                                <datalist id="dds-pub-topic-list"></datalist>
-                                <button type="button" id="dds-pub-fill" class="btn-soft compact" data-i18n="scFillSample">{t("scFillSample")}</button>
+                                <select id="dds-pub-topic" class="sel grow" data-i18n-aria="ddsPublishTopic" aria-label=t("ddsPublishTopic")></select>
                             </div>
 
                             <div id="json-tools" class="json-tools" hidden>
@@ -464,7 +462,13 @@ pub fn page() -> String {
                                     <span id="dds-schema-badge" class="schema-badge"></span>
                                     <button type="button" id="dds-reset-fields" class="btn-soft compact" data-i18n="ddsResetForm">{t("ddsResetForm")}</button>
                                 </div>
-                                <p id="dds-no-pub-note" class="dds-note" data-i18n="ddsNoPublishTopics" hidden>{t("ddsNoPublishTopics")}</p>
+                                <div id="dds-no-pub-note" class="dds-empty-guide" hidden>
+                                    <p id="dds-no-pub-text" class="dds-note" data-i18n="ddsNoPublishTopics">{t("ddsNoPublishTopics")}</p>
+                                    <div id="dds-no-pub-acts" class="dds-empty-acts" hidden>
+                                        <button type="button" id="dds-guide-setup" class="btn-soft compact" data-i18n="ddsOpenSetupBtn">{t("ddsOpenSetupBtn")}</button>
+                                        <button type="button" id="dds-guide-samples" class="btn-soft compact" data-i18n="ddsDocSampleBtn">{t("ddsDocSampleBtn")}</button>
+                                    </div>
+                                </div>
                                 <div id="dds-fields" class="dds-fields-tree"></div>
                             </div>
 

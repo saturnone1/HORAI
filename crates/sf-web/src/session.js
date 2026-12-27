@@ -708,7 +708,7 @@ function switchDraft(protocol) {
     });
     composerProtocol = protocol;
     const draft = drafts.get(protocol);
-    const mode = draft?.mode ?? (protocol === "dds" ? "json" : "text");
+    const mode = draft?.mode ?? (protocol === "dds" ? "form" : "text");
     const radio = document.querySelector(`input[name=mode][value=${mode}]`);
     if (radio) radio.checked = true;
     input.value = draft?.text ?? "";
@@ -805,7 +805,7 @@ function render(state, local) {
     byId("mode-hex-wrap").hidden = dds;
     byId("mode-builder-wrap").hidden = dds;
     if (dds && !["form", "json"].includes(sendMode())) {
-        document.querySelector("input[name=mode][value=json]").checked = true;
+        document.querySelector("input[name=mode][value=form]").checked = true;
     } else if (!dds && sendMode() === "form") {
         document.querySelector("input[name=mode][value=text]").checked = true;
     }
@@ -830,7 +830,7 @@ function render(state, local) {
 
     if (dds) {
         const enteredTopic = (byId("dds-pub-topic")?.value || window.HORAI_DDS?.state.pubTopic || "").trim();
-        const pubTopic = window.HORAI_DDS?.publishableTopics().find(x => x.topic === enteredTopic);
+        const pubTopic = window.HORAI_DDS?.findTopicMeta?.(enteredTopic);
         byId("bytes").textContent = pubTopic ? pubTopic.type : "";
         byId("codec").textContent = enteredTopic || "DDS";
         byId("send-label").textContent = t("ddsPublishOnce");
@@ -995,7 +995,9 @@ byId("dds-copy-json").onclick = e => {
 byId("dds-load-pub").onclick = () => {
     if (!selectedRow) return;
     const topic = window.HORAI_DDS.topicOfEntry(selectedRow.entry);
+    document.querySelector("input[name=decktab][value=gen]").checked = true;
     window.HORAI_DDS.loadJsonIntoPublisher(topic, selectedRow.entry.text);
+    idleOrActive();
 };
 
 const filterValue = () => document.querySelector("input[name=filter]:checked").value;
@@ -1292,6 +1294,7 @@ setup.onchange = e => {
             renderStats({ tx: 0, tx_bytes: 0, rx: 0, rx_bytes: 0 });
         }
         if (transportName() === "udp") syncUdpModeDefaults(false);
+        if (transportName() === "dds") window.HORAI_DDS?.renderPublisher();
         render(live ? "active" : "idle", live ? localAddress : null);
         window.HORAI_TUTORIAL?.updateProtocolPrompt();
     } else if (n === "framing") {
@@ -1596,18 +1599,11 @@ function scSelect(options, value, apply) {
     return el;
 }
 const scUnit = text => { const u = document.createElement("span"); u.textContent = text; return u; };
-function scTopicInput(value, placeholder, topics, apply) {
-    const el = scInput(value, placeholder, v => apply(v.trim()));
-    const list = document.createElement("datalist");
-    list.id = "sc-topics-" + Math.random().toString(36).slice(2);
-    list.append(...topics.map(tp => new Option(tp.topic + (tp.type ? ` (${tp.type})` : ""), tp.topic)));
-    el.setAttribute("list", list.id);
-    return [el, list];
-}
+const scJsonSteps = new WeakSet();
 
 function scJsonTextarea(step) {
     const json = document.createElement("textarea");
-    json.className = "sc-json"; json.rows = 3; json.spellcheck = false; json.value = step.payload || "";
+    json.className = "sc-json"; json.rows = 4; json.spellcheck = false; json.value = step.payload || "";
     json.placeholder = "{ }";
     const check = () => { json.classList.toggle("bad", !!json.value.trim() && !tryParseJson(json.value).ok); };
     json.oninput = () => { step.payload = json.value; check(); };
@@ -1615,29 +1611,122 @@ function scJsonTextarea(step) {
     return json;
 }
 
+function scDdsEmptyGuide() {
+    const box = document.createElement("div");
+    box.className = "dds-empty-guide compact";
+    const p = document.createElement("p");
+    p.className = "dds-note";
+    p.textContent = t("ddsNoTopicsGuide");
+    const acts = document.createElement("div");
+    acts.className = "dds-empty-acts";
+    const setupBtn = document.createElement("button");
+    setupBtn.type = "button";
+    setupBtn.className = "btn-soft compact";
+    setupBtn.textContent = t("ddsOpenSetupBtn");
+    setupBtn.onclick = () => window.HORAI_DDS?.openSetupForDocs?.();
+    const sampleBtn = document.createElement("button");
+    sampleBtn.type = "button";
+    sampleBtn.className = "btn-soft compact";
+    sampleBtn.textContent = t("ddsDocSampleBtn");
+    sampleBtn.onclick = () => window.HORAI_SAMPLES?.openDrawer?.();
+    acts.append(setupBtn, sampleBtn);
+    box.append(p, acts);
+    return box;
+}
+
 function scSendRows(step, proto) {
     const rows = [];
     const main = document.createElement("div"); main.className = "sc-step-row";
     if (proto === "dds") {
-        const [topic, list] = scTopicInput(step.to, t("scTopicPub"), window.HORAI_DDS?.publishableTopics() || [], v => { step.to = v; });
-        topic.onchange = () => renderScenarioSteps();
-        main.append(topic, list);
-        const tp = (window.HORAI_DDS?.publishableTopics() || []).find(x => x.topic === step.to);
-        if (tp) {
-            const chip = scUnit(window.HORAI_DDS.qosBrief(tp.publish)); chip.className = "sc-chip";
-            main.append(chip);
+        const dds = window.HORAI_DDS;
+        const sel = document.createElement("select");
+        sel.className = "sel grow sc-topic-select";
+        sel.setAttribute("aria-label", t("ddsPublishTopic"));
+        const pop = dds.populateTopicSelect(sel, {
+            kind: "publish",
+            current: step.to || "",
+            includeAny: false,
+            includeSecondary: true,
+        });
+        if (!step.to && pop.selected) {
+            step.to = pop.selected;
+            if (!step.payload?.trim() || step.payload.trim() === "{}") {
+                step.payload = dds.topicSampleJson(step.to);
+            }
         }
-        const fill = document.createElement("button");
-        fill.type = "button"; fill.className = "btn-soft compact"; fill.textContent = t("scFillSample");
-        fill.onclick = () => {
-            const sample = window.HORAI_DDS.topicSampleJson(step.to);
-            if (sample !== "{}" || !step.payload?.trim()) step.payload = sample;
+        sel.onchange = () => {
+            step.to = sel.value;
+            step.payload = dds.topicSampleJson(step.to);
             renderScenarioSteps();
         };
-        main.append(fill);
+        main.append(sel);
+
+        const meta = dds.findTopicMeta(step.to);
+        const typeInfo = dds.findTypeForTopic(step.to);
+        if (meta?.publish) {
+            const chip = scUnit(dds.qosBrief(meta.publish)); chip.className = "sc-chip";
+            main.append(chip);
+        }
+
+        const jsonOpen = scJsonSteps.has(step);
+        if (typeInfo) {
+            const resetBtn = document.createElement("button");
+            resetBtn.type = "button";
+            resetBtn.className = "btn-soft compact";
+            resetBtn.textContent = t("ddsResetForm");
+            resetBtn.onclick = () => {
+                step.payload = JSON.stringify(typeInfo.sample, null, 2);
+                renderScenarioSteps();
+            };
+            main.append(resetBtn);
+        }
+        const jsonToggle = document.createElement("button");
+        jsonToggle.type = "button";
+        jsonToggle.className = "btn-soft compact sc-json-toggle" + (jsonOpen ? " active" : "");
+        jsonToggle.setAttribute("aria-pressed", String(jsonOpen));
+        jsonToggle.textContent = t("modeJson");
+        jsonToggle.onclick = () => {
+            if (scJsonSteps.has(step)) scJsonSteps.delete(step);
+            else scJsonSteps.add(step);
+            renderScenarioSteps();
+        };
+        main.append(jsonToggle);
         rows.push(main);
-        const jrow = document.createElement("div"); jrow.className = "sc-step-row"; jrow.append(scJsonTextarea(step));
-        rows.push(jrow);
+
+        if (!pop.hasTopics && !typeInfo) {
+            rows.push(scDdsEmptyGuide());
+            if (jsonOpen) {
+                const jrow = document.createElement("div"); jrow.className = "sc-step-row"; jrow.append(scJsonTextarea(step));
+                rows.push(jrow);
+            }
+        } else if (typeInfo && !jsonOpen) {
+            const parsed = tryParseJson(step.payload || "");
+            const formObj = dds.normalizeStructValue(typeInfo, parsed.ok ? parsed.value : null);
+            if (!step.payload?.trim() || step.payload.trim() === "{}") {
+                step.payload = JSON.stringify(formObj, null, 2);
+            }
+            const formWrap = document.createElement("div");
+            formWrap.className = "sc-dds-form dds-fields-tree";
+            dds.renderStructuredForm(formWrap, typeInfo, formObj, {
+                compact: true,
+                onChange: () => {
+                    step.payload = JSON.stringify(formObj, null, 2);
+                },
+                onValidityChange: valid => {
+                    formWrap.classList.toggle("has-invalid", !valid);
+                },
+            });
+            rows.push(formWrap);
+        } else {
+            if (!typeInfo && step.to) {
+                const note = document.createElement("p");
+                note.className = "dds-note sc-dds-note";
+                note.textContent = t("ddsNoPublishTopics");
+                rows.push(note);
+            }
+            const jrow = document.createElement("div"); jrow.className = "sc-step-row"; jrow.append(scJsonTextarea(step));
+            rows.push(jrow);
+        }
     } else {
         const mode = step.mode || "text";
         main.append(scSelect(["text", "json", "hex"].map(m => [m, m.toUpperCase()]), mode, v => { step.mode = v; renderScenarioSteps(); }));
@@ -1676,8 +1765,18 @@ function scExpectRows(step, proto) {
     const rows = [];
     const main = document.createElement("div"); main.className = "sc-step-row";
     if (proto === "dds") {
-        const [topic, list] = scTopicInput(step.topic, t("scTopicSub"), window.HORAI_DDS?.subscribableTopics() || [], v => { step.topic = v; });
-        main.append(topic, list,
+        const sel = document.createElement("select");
+        sel.className = "sel sc-topic-select";
+        sel.setAttribute("aria-label", t("ddsPublishTopic"));
+        window.HORAI_DDS.populateTopicSelect(sel, {
+            kind: "subscribe",
+            current: step.topic || "",
+            includeAny: true,
+            anyLabel: t("scTopicSub"),
+            includeSecondary: true,
+        });
+        sel.onchange = () => { step.topic = sel.value; };
+        main.append(sel,
             scInput(step.pattern, t("scPatternDds"), v => { step.pattern = v; }));
         step.match = "text";
     } else {
@@ -1815,7 +1914,8 @@ function newScenarioStep(kind) {
     if (kind === "loop") return { kind, count: 2, steps: Math.min(scSteps.length, 1) };
     if (proto === "dds") {
         if (kind === "send") {
-            const topic = dds?.publishableTopics()[0]?.topic || "";
+            const topics = dds?.scenarioTopics?.("publish") || { primary: [], secondary: [] };
+            const topic = topics.primary[0]?.topic || topics.secondary[0]?.topic || "";
             return { kind, mode: "json", to: topic, payload: topic ? dds.topicSampleJson(topic) : "{}" };
         }
         return { kind, match: "text", topic: dds?.subscribableTopics()[0]?.topic || "", pattern: "", timeout: 3000 };
@@ -2042,6 +2142,7 @@ window.HORAI = {
             lastStats = null;
             renderStats({ tx: 0, tx_bytes: 0, rx: 0, rx_bytes: 0 });
             if (proto === "udp") syncUdpModeDefaults(false);
+            if (proto === "dds") window.HORAI_DDS?.renderPublisher();
             render("idle");
             window.HORAI_TUTORIAL?.updateProtocolPrompt();
         }
@@ -2063,6 +2164,8 @@ window.HORAI = {
     leaveSession: () => leave(),
     showError,
     render: idleOrActive,
+    renderScenarioSteps,
+    submitComposer: submit,
     updateSendAvailability,
     applyRowFilters: applyFilter,
     clock,

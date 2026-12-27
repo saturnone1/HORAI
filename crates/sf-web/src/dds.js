@@ -32,9 +32,34 @@ window.HORAI_DDS = (function () {
         showLiveQos: false,
     };
 
-    const NUMERIC_RE = /int|byte|octet|short|long|float|double/i;
-    const isIntType = type => /int|byte|octet|short|long/i.test(type) && !/float|double/i.test(type);
+    const NUMERIC_RE = /int|byte|octet|short|long|float|double|char/i;
+    const isFloatType = type => /float|double/i.test(type);
+    const isIntType = type => NUMERIC_RE.test(type) && !isFloatType(type);
     const isNumType = type => NUMERIC_RE.test(type);
+
+    const INT_BOUNDS = {
+        byte: [0, 255],
+        octet: [0, 255],
+        uint8: [0, 255],
+        char8: [0, 255],
+        char: [0, 255],
+        int8: [-128, 127],
+        int16: [-32768, 32767],
+        short: [-32768, 32767],
+        uint16: [0, 65535],
+        "unsigned short": [0, 65535],
+        int32: [-2147483648, 2147483647],
+        long: [-2147483648, 2147483647],
+        uint32: [0, 4294967295],
+        "unsigned long": [0, 4294967295],
+        int64: [Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER],
+        "long long": [Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER],
+        uint64: [0, Number.MAX_SAFE_INTEGER],
+        "unsigned long long": [0, Number.MAX_SAFE_INTEGER],
+    };
+
+    let fieldUid = 0;
+    const nextFieldId = () => `ddsf-${++fieldUid}`;
 
     function H() { return window.HORAI; }
 
@@ -87,6 +112,8 @@ window.HORAI_DDS = (function () {
             state.catalog = null;
             state.topicConfig.clear();
             renderSetup();
+            renderPublisher();
+            H()?.renderScenarioSteps?.();
             H()?.render();
             return;
         }
@@ -96,6 +123,8 @@ window.HORAI_DDS = (function () {
             state.catalog = catalog;
             reconcileSelection(catalog);
             renderSetup();
+            renderPublisher();
+            H()?.renderScenarioSteps?.();
             H()?.showError("");
             H()?.render();
         } catch (e) {
@@ -168,6 +197,8 @@ window.HORAI_DDS = (function () {
         state.catalog = null;
         state.topicConfig.clear();
         renderSetup();
+        renderPublisher();
+        H()?.renderScenarioSteps?.();
         H()?.render();
     }
 
@@ -775,10 +806,14 @@ window.HORAI_DDS = (function () {
             state.sessionTopics = null;
         }
 
-        // Seed topic & JSON sample when opening a DDS session
+        // Seed topic & structured form sample when opening a DDS session
         const pubTopics = publishableTopics();
-        state.pubTopic = pubTopics[0]?.topic || "";
-        resetPubValue();
+        if (!pubTopics.some(tp => tp.topic === state.pubTopic)) {
+            state.pubTopic = pubTopics[0]?.topic || "";
+            resetPubValue();
+        } else if (!state.pubValue) {
+            resetPubValue();
+        }
         if (H()?.getTransport() === "dds") {
             const msg = byId("message");
             if (msg && state.pubValue !== null) msg.value = JSON.stringify(state.pubValue, null, 2);
@@ -788,6 +823,7 @@ window.HORAI_DDS = (function () {
         renderLiveBar();
         renderTopicFilterChips();
         renderPublisher();
+        H()?.renderScenarioSteps?.();
         H()?.render();
     }
 
@@ -795,6 +831,7 @@ window.HORAI_DDS = (function () {
         renderLiveBar();
         renderSetup();
         renderPublisher();
+        H()?.renderScenarioSteps?.();
     }
 
     function applyEndpoints(list) {
@@ -844,11 +881,30 @@ window.HORAI_DDS = (function () {
         renderLiveBar();
     }
 
-    function publishableTopics() {
+    function catalogUsableTopics() {
+        return (state.catalog?.topics || [])
+            .filter(tp => tp.usable)
+            .map(tp => ({
+                topic: tp.name,
+                type: tp.type,
+                publish: tp.publish?.qos || null,
+                subscribe: tp.subscribe?.qos || null,
+                source: "catalog",
+            }));
+    }
+
+    function sessionPublishableTopics() {
         if (state.sessionTopics?.topics) {
             return state.sessionTopics.topics.filter(tp => tp.publish !== null);
         }
         return [];
+    }
+
+    function publishableTopics() {
+        if (state.sessionTopics?.topics) {
+            return sessionPublishableTopics();
+        }
+        return catalogUsableTopics();
     }
 
     function allSessionTopics() {
@@ -856,13 +912,110 @@ window.HORAI_DDS = (function () {
     }
 
     function subscribableTopics() {
-        return allSessionTopics().filter(tp => tp.subscribe != null);
+        if (state.sessionTopics?.topics) {
+            return allSessionTopics().filter(tp => tp.subscribe != null);
+        }
+        return catalogUsableTopics();
     }
 
-    // A starting JSON sample for a topic of the connected session, from its type.
+    function scenarioTopics(kind = "publish") {
+        const primary = kind === "subscribe" ? subscribableTopics() : publishableTopics();
+        const seen = new Set(primary.map(tp => tp.topic));
+        const secondary = [];
+        for (const tp of [...allSessionTopics(), ...catalogUsableTopics()]) {
+            if (!seen.has(tp.topic)) {
+                seen.add(tp.topic);
+                secondary.push(tp);
+            }
+        }
+        return { primary, secondary };
+    }
+
+    function findTopicMeta(topicName) {
+        if (!topicName) return null;
+        const fromSession = allSessionTopics().find(x => x.topic === topicName);
+        if (fromSession) return fromSession;
+        const fromCatalog = (state.catalog?.topics || []).find(x => x.name === topicName);
+        if (fromCatalog) {
+            return {
+                topic: fromCatalog.name,
+                type: fromCatalog.type,
+                publish: fromCatalog.publish?.qos || null,
+                subscribe: fromCatalog.subscribe?.qos || null,
+                source: "catalog",
+            };
+        }
+        return null;
+    }
+
+    function findTypeForTopic(topicName) {
+        const meta = findTopicMeta(topicName);
+        return meta ? findType(meta.type) : null;
+    }
+
+    // Populate a <select> with available DDS topics (and preserve legacy/unknown topic values cleanly).
+    function populateTopicSelect(selectEl, opts = {}) {
+        const {
+            kind = "publish",
+            current = "",
+            includeAny = false,
+            anyLabel = "",
+            includeSecondary = false,
+        } = opts;
+        selectEl.replaceChildren();
+
+        const { primary, secondary } = scenarioTopics(kind);
+        const allKnown = includeSecondary ? [...primary, ...secondary] : primary;
+        const knownNames = new Set(allKnown.map(tp => tp.topic));
+
+        if (includeAny) {
+            selectEl.append(new Option(anyLabel || t("ddsAnyTopic"), ""));
+        } else if (!allKnown.length && !current) {
+            const ph = new Option(t("ddsNoTopicsOption"), "");
+            ph.disabled = true;
+            ph.selected = true;
+            selectEl.append(ph);
+        }
+
+        for (const tp of primary) {
+            selectEl.append(new Option(`${tp.topic} (${tp.type})`, tp.topic));
+        }
+
+        if (includeSecondary && secondary.length) {
+            const group = document.createElement("optgroup");
+            group.label = t("ddsOtherDocTopics");
+            for (const tp of secondary) {
+                group.append(new Option(`${tp.topic} (${tp.type})`, tp.topic));
+            }
+            selectEl.append(group);
+        }
+
+        if (current && !knownNames.has(current)) {
+            const legacy = new Option(`${current} (${t("ddsTopicNotInDoc")})`, current);
+            selectEl.append(legacy);
+        }
+
+        selectEl.value = current && (knownNames.has(current) || [...selectEl.options].some(o => o.value === current))
+            ? current
+            : includeAny
+                ? ""
+                : (primary[0]?.topic || (includeSecondary ? secondary[0]?.topic : "") || "");
+        selectEl.disabled = !includeAny && !allKnown.length && !current;
+        return {
+            hasTopics: allKnown.length > 0,
+            selected: selectEl.value,
+        };
+    }
+
+    function openSetupForDocs() {
+        state.setupExpanded = true;
+        renderSetup();
+        byId("dds-setup-card")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+
+    // A starting JSON sample for a topic (from live session or loaded catalog documents).
     function topicSampleJson(topic) {
-        const tp = allSessionTopics().find(x => x.topic === topic);
-        const info = tp ? findType(tp.type) : null;
+        const info = findTypeForTopic(topic);
         return JSON.stringify(info ? info.sample : {}, null, 2);
     }
 
@@ -983,7 +1136,7 @@ window.HORAI_DDS = (function () {
         for (const tp of topics) box.append(mk(tp.topic, tp.topic));
     }
 
-    // ---- Recursive Structured Form Generator for Publishing ----
+    // ---- Recursive Structured Form Generator (shared by Publisher & Scenarios) ----
 
     function defaultForField(field) {
         if (field.sequence) return [];
@@ -1010,58 +1163,116 @@ window.HORAI_DDS = (function () {
         return "";
     }
 
-    function resetPubValue() {
-        const tp = publishableTopics().find(x => x.topic === state.pubTopic);
-        const typeInfo = tp ? findType(tp.type) : null;
-        state.pubValue = typeInfo ? structuredClone(typeInfo.sample) : null;
+    function normalizeScalarValue(field, raw, depth) {
+        if (raw === undefined || raw === null) return defaultScalar(field);
+        if (field.kind === "enum") {
+            const en = findEnum(field.type);
+            if (en?.values?.length) {
+                const byName = en.values.find(v => v.name === String(raw));
+                if (byName) return byName.name;
+                const num = Number(raw);
+                const byNum = Number.isFinite(num) ? en.values.find(v => v.value === num) : null;
+                if (byNum) return byNum.name;
+                return en.values[0].name;
+            }
+            return raw;
+        }
+        if (field.kind === "struct") {
+            const st = findType(field.type);
+            if (st && depth < 6) {
+                return normalizeStructValue(st, typeof raw === "object" && !Array.isArray(raw) ? raw : null, depth + 1);
+            }
+            return typeof raw === "object" && raw !== null ? structuredClone(raw) : {};
+        }
+        if (field.type === "boolean") {
+            return typeof raw === "boolean" ? raw : raw === "true" || raw === 1;
+        }
+        if (field.type === "string" || field.type === "wstring") {
+            return typeof raw === "string" ? raw : String(raw);
+        }
+        if (isNumType(field.type)) {
+            const n = Number(raw);
+            if (!Number.isFinite(n)) return 0;
+            return isIntType(field.type) ? Math.trunc(n) : n;
+        }
+        return raw;
     }
 
-    function renderPublisher() {
-        const pubInput = byId("dds-pub-topic");
-        const pubList = byId("dds-pub-topic-list");
-        const fieldsWrap = byId("dds-fields");
-        const noPubNote = byId("dds-no-pub-note");
-        const formHead = byId("dds-form-head");
-        if (!pubInput || !fieldsWrap) return;
-
-        const pubs = publishableTopics();
-        if (pubList) {
-            pubList.replaceChildren(...pubs.map(tp => new Option(`${tp.topic} (${tp.type})`, tp.topic)));
+    function normalizeStructValue(typeInfo, rawObj, depth = 0) {
+        const src = rawObj && typeof rawObj === "object" && !Array.isArray(rawObj) ? rawObj : {};
+        const out = {};
+        for (const f of typeInfo.fields) {
+            const raw = src[f.name];
+            if (f.sequence) {
+                out[f.name] = Array.isArray(raw)
+                    ? raw.map(item => normalizeScalarValue(f, item, depth))
+                    : [];
+            } else if (f.array_len !== null && f.array_len !== undefined) {
+                const srcArr = Array.isArray(raw) ? raw : [];
+                const arr = [];
+                for (let i = 0; i < f.array_len; i++) {
+                    arr.push(normalizeScalarValue(f, srcArr[i], depth));
+                }
+                out[f.name] = arr;
+            } else {
+                out[f.name] = normalizeScalarValue(f, raw, depth);
+            }
         }
-        if (!state.pubTopic && pubs.length) {
-            state.pubTopic = pubs[0].topic;
-            resetPubValue();
-        }
-        if (document.activeElement !== pubInput) {
-            pubInput.value = state.pubTopic;
-        }
-
-        fieldsWrap.replaceChildren();
-        const curTopic = pubs.find(tp => tp.topic === state.pubTopic);
-        const typeInfo = curTopic ? findType(curTopic.type) : null;
-        noPubNote.hidden = !!typeInfo;
-        formHead.hidden = !typeInfo;
-        if (byId("dds-schema-badge")) {
-            byId("dds-schema-badge").textContent = curTopic ? `${curTopic.topic} · ${curTopic.type}` : "";
-        }
-        if (!typeInfo) return;
-        if (!state.pubValue || typeof state.pubValue !== "object") {
-            state.pubValue = structuredClone(typeInfo.sample);
-        }
-        renderStructFields(fieldsWrap, typeInfo, state.pubValue, 0);
-        if (document.querySelector("input[name=mode]:checked")?.value === "form") {
-            syncPubValueToTextarea();
-        }
+        return out;
     }
 
-    function renderStructFields(container, typeInfo, targetObj, depth) {
+    function validateNumberField(typeName, rawStr) {
+        const trimmed = String(rawStr).trim();
+        if (!trimmed) return { ok: false, msg: t("sendHintBadNumber") };
+        const n = Number(trimmed);
+        if (!Number.isFinite(n)) return { ok: false, msg: t("sendHintBadNumber") };
+        if (isIntType(typeName)) {
+            if (!Number.isInteger(n)) return { ok: false, msg: t("ddsErrIntegerOnly") };
+            const bounds = INT_BOUNDS[typeName.toLowerCase()];
+            if (bounds && (n < bounds[0] || n > bounds[1])) {
+                return { ok: false, msg: t("ddsErrRange", { min: bounds[0], max: bounds[1] }) };
+            }
+        }
+        return { ok: true, value: isIntType(typeName) ? Math.trunc(n) : n, msg: "" };
+    }
+
+    function renderStructuredForm(container, typeInfo, targetObj, options = {}) {
+        const {
+            onChange = () => {},
+            onValidityChange = () => {},
+            onSubmit = null,
+            compact = false,
+        } = options;
+
+        const notifyValidity = () => {
+            const invalid = [...container.querySelectorAll("input, select")].some(el => !el.checkValidity());
+            onValidityChange(!invalid);
+        };
+
+        const rerender = () => {
+            container.replaceChildren();
+            renderStructFieldsInto(container, typeInfo, targetObj, 0, {
+                onChange,
+                notifyValidity,
+                onSubmit,
+                rerender,
+                compact,
+            });
+            notifyValidity();
+        };
+
+        rerender();
+        return { rerender, notifyValidity };
+    }
+
+    function renderStructFieldsInto(container, typeInfo, targetObj, depth, ctx) {
         for (const f of typeInfo.fields) {
             if (targetObj[f.name] === undefined) {
                 targetObj[f.name] = defaultForField(f);
             }
             // Sequence or Fixed Array
             if (f.sequence || (f.array_len !== null && f.array_len !== undefined)) {
-                container.append(renderListField(f, targetObj, depth));
+                container.append(renderListField(f, targetObj, depth, ctx));
                 continue;
             }
             // Nested struct
@@ -1072,7 +1283,7 @@ window.HORAI_DDS = (function () {
                         targetObj[f.name] = structuredClone(nestedType.sample);
                     }
                     const fs = document.createElement("fieldset");
-                    fs.className = "dds-struct-group";
+                    fs.className = "dds-struct-group" + (ctx.compact ? " compact" : "");
                     const leg = document.createElement("legend");
                     leg.textContent = f.name;
                     const sm = document.createElement("small");
@@ -1081,7 +1292,7 @@ window.HORAI_DDS = (function () {
                     fs.append(leg);
                     const inner = document.createElement("div");
                     inner.className = "dds-struct-children";
-                    renderStructFields(inner, nestedType, targetObj[f.name], depth + 1);
+                    renderStructFieldsInto(inner, nestedType, targetObj[f.name], depth + 1, ctx);
                     fs.append(inner);
                     container.append(fs);
                     continue;
@@ -1090,12 +1301,12 @@ window.HORAI_DDS = (function () {
             // Scalar (basic / enum / boolean)
             container.append(renderScalarControl(f, targetObj[f.name], val => {
                 targetObj[f.name] = val;
-                syncPubValueToTextarea();
-            }, f.name));
+                ctx.onChange(targetObj);
+            }, f.name, false, ctx));
         }
     }
 
-    function renderListField(f, targetObj, depth) {
+    function renderListField(f, targetObj, depth, ctx) {
         const isFixed = !f.sequence && f.array_len !== null && f.array_len !== undefined;
         if (!Array.isArray(targetObj[f.name])) {
             targetObj[f.name] = defaultForField(f);
@@ -1103,7 +1314,7 @@ window.HORAI_DDS = (function () {
         const arr = targetObj[f.name];
 
         const box = document.createElement("div");
-        box.className = "dds-list-group";
+        box.className = "dds-list-group" + (ctx.compact ? " compact" : "");
         const head = document.createElement("div");
         head.className = "dds-list-head";
         const title = document.createElement("span");
@@ -1123,8 +1334,8 @@ window.HORAI_DDS = (function () {
             addBtn.textContent = t("ddsAddItem");
             addBtn.onclick = () => {
                 arr.push(defaultScalar(f));
-                syncPubValueToTextarea();
-                renderPublisher();
+                ctx.onChange(targetObj);
+                ctx.rerender();
             };
             head.append(addBtn);
         }
@@ -1145,14 +1356,14 @@ window.HORAI_DDS = (function () {
                 const itemType = findType(f.type);
                 if (itemType && depth < 5) {
                     if (!arr[idx] || typeof arr[idx] !== "object") arr[idx] = structuredClone(itemType.sample);
-                    renderStructFields(content, itemType, arr[idx], depth + 1);
+                    renderStructFieldsInto(content, itemType, arr[idx], depth + 1, ctx);
                 }
             } else {
                 const scalarField = { ...f, sequence: false, array_len: null };
                 content.append(renderScalarControl(scalarField, itemVal, val => {
                     arr[idx] = val;
-                    syncPubValueToTextarea();
-                }, `${f.name}[${idx}]`, true));
+                    ctx.onChange(targetObj);
+                }, `${f.name}[${idx}]`, true, ctx));
             }
             row.append(idxBadge, content);
             if (!isFixed) {
@@ -1163,8 +1374,8 @@ window.HORAI_DDS = (function () {
                 del.title = t("ddsRemoveItem");
                 del.onclick = () => {
                     arr.splice(idx, 1);
-                    syncPubValueToTextarea();
-                    renderPublisher();
+                    ctx.onChange(targetObj);
+                    ctx.rerender();
                 };
                 row.append(del);
             }
@@ -1174,31 +1385,49 @@ window.HORAI_DDS = (function () {
         return box;
     }
 
-    function renderScalarControl(f, value, onChange, ariaLabel, compact = false) {
+    function renderScalarControl(f, value, onChange, ariaLabel, compactItem, ctx) {
         const wrap = document.createElement("div");
-        wrap.className = "dds-field" + (compact ? " compact" : "");
-        if (!compact) {
+        wrap.className = "dds-field" + (compactItem ? " compact" : "");
+        const id = nextFieldId();
+
+        if (!compactItem) {
             const lbl = document.createElement("label");
+            lbl.htmlFor = id;
             lbl.textContent = f.name;
             const sm = document.createElement("small");
             sm.textContent = f.type;
             lbl.append(sm);
             wrap.append(lbl);
         }
+
+        const wireSubmit = el => {
+            if (!ctx.onSubmit) return;
+            el.addEventListener("keydown", e => {
+                if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                    e.preventDefault();
+                    ctx.onSubmit();
+                }
+            });
+        };
+
         let ctrl;
         if (f.kind === "enum") {
             const en = findEnum(f.type);
             if (en?.values?.length) {
                 ctrl = document.createElement("select");
+                ctrl.id = id;
                 for (const opt of en.values) ctrl.append(new Option(`${opt.name} (${opt.value})`, opt.name));
-                ctrl.value = String(value ?? en.values[0].name);
+                const normalized = normalizeScalarValue(f, value, 0);
+                ctrl.value = String(normalized ?? en.values[0].name);
                 ctrl.onchange = () => onChange(ctrl.value);
+                wireSubmit(ctrl);
             }
         }
         if (!ctrl && f.type === "boolean") {
             const lbl = document.createElement("label");
             lbl.className = "dds-bool-toggle";
             ctrl = document.createElement("input");
+            ctrl.id = id;
             ctrl.type = "checkbox";
             ctrl.checked = Boolean(value);
             ctrl.setAttribute("aria-label", ariaLabel);
@@ -1208,32 +1437,119 @@ window.HORAI_DDS = (function () {
                 txt.textContent = ctrl.checked ? "true" : "false";
                 onChange(ctrl.checked);
             };
+            wireSubmit(ctrl);
             lbl.append(ctrl, txt);
             wrap.append(lbl);
             return wrap;
         }
         if (!ctrl) {
             ctrl = document.createElement("input");
+            ctrl.id = id;
             if (f.kind === "basic" && isNumType(f.type)) {
                 ctrl.type = "number";
                 ctrl.step = isIntType(f.type) ? "1" : "any";
+                ctrl.inputMode = isIntType(f.type) ? "numeric" : "decimal";
+                const bounds = INT_BOUNDS[f.type.toLowerCase()];
+                if (bounds) {
+                    ctrl.min = String(bounds[0]);
+                    ctrl.max = String(bounds[1]);
+                }
                 ctrl.value = String(value ?? 0);
+                const errHint = document.createElement("small");
+                errHint.className = "dds-field-err";
+                errHint.hidden = true;
                 ctrl.oninput = () => {
-                    const n = ctrl.valueAsNumber;
-                    const ok = Number.isFinite(n);
-                    ctrl.setCustomValidity(ok ? "" : t("sendHintBadNumber"));
-                    if (ok) onChange(isIntType(f.type) ? Math.trunc(n) : n);
-                    syncPubValueToTextarea();
+                    const res = validateNumberField(f.type, ctrl.value);
+                    ctrl.setCustomValidity(res.ok ? "" : res.msg);
+                    ctrl.classList.toggle("invalid", !res.ok);
+                    errHint.hidden = res.ok;
+                    errHint.textContent = res.msg;
+                    if (res.ok) onChange(res.value);
+                    ctx.notifyValidity();
                 };
+                wireSubmit(ctrl);
+                ctrl.setAttribute("aria-label", ariaLabel);
+                wrap.append(ctrl, errHint);
+                return wrap;
             } else {
                 ctrl.type = "text";
+                ctrl.spellcheck = false;
+                ctrl.autocomplete = "off";
                 ctrl.value = typeof value === "object" && value !== null ? JSON.stringify(value) : String(value ?? "");
                 ctrl.oninput = () => onChange(ctrl.value);
+                wireSubmit(ctrl);
             }
         }
         ctrl.setAttribute("aria-label", ariaLabel);
         wrap.append(ctrl);
         return wrap;
+    }
+
+    function resetPubValue() {
+        const typeInfo = findTypeForTopic(state.pubTopic);
+        state.pubValue = typeInfo ? structuredClone(typeInfo.sample) : null;
+    }
+
+    function renderPublisher() {
+        const pubSel = byId("dds-pub-topic");
+        const fieldsWrap = byId("dds-fields");
+        const noPubNote = byId("dds-no-pub-note");
+        const noPubText = byId("dds-no-pub-text");
+        const noPubActs = byId("dds-no-pub-acts");
+        const formHead = byId("dds-form-head");
+        if (!pubSel || !fieldsWrap) return;
+
+        const pubs = publishableTopics();
+        if (state.pubTopic && !pubs.some(tp => tp.topic === state.pubTopic)) {
+            state.pubTopic = pubs[0]?.topic || "";
+            resetPubValue();
+        } else if (!state.pubTopic && pubs.length) {
+            state.pubTopic = pubs[0].topic;
+            resetPubValue();
+        }
+
+        populateTopicSelect(pubSel, {
+            kind: "publish",
+            current: state.pubTopic,
+            includeAny: false,
+            includeSecondary: false,
+        });
+
+        fieldsWrap.replaceChildren();
+        const curTopic = pubs.find(tp => tp.topic === state.pubTopic);
+        const typeInfo = curTopic ? findType(curTopic.type) : null;
+        const hasAnyDocs = !!(state.sessionTopics?.topics?.length || state.catalog?.topics?.length);
+
+        noPubNote.hidden = !!typeInfo;
+        formHead.hidden = !typeInfo;
+        if (!typeInfo) {
+            if (!hasAnyDocs) {
+                if (noPubText) noPubText.textContent = t("ddsNoTopicsGuide");
+                if (noPubActs) noPubActs.hidden = false;
+            } else if (state.sessionTopics && !pubs.length) {
+                if (noPubText) noPubText.textContent = t("ddsSessionNoPublishTopics");
+                if (noPubActs) noPubActs.hidden = true;
+            } else {
+                if (noPubText) noPubText.textContent = t("ddsNoPublishTopics");
+                if (noPubActs) noPubActs.hidden = true;
+            }
+            if (byId("dds-schema-badge")) byId("dds-schema-badge").textContent = "";
+            H()?.updateSendAvailability();
+            return;
+        }
+
+        if (byId("dds-schema-badge")) {
+            byId("dds-schema-badge").textContent = `${curTopic.topic} · ${curTopic.type}`;
+        }
+        state.pubValue = normalizeStructValue(typeInfo, state.pubValue);
+        renderStructuredForm(fieldsWrap, typeInfo, state.pubValue, {
+            onChange: () => syncPubValueToTextarea(),
+            onValidityChange: () => H()?.updateSendAvailability(),
+            onSubmit: () => H()?.submitComposer?.(),
+        });
+        if (document.querySelector("input[name=mode]:checked")?.value === "form") {
+            syncPubValueToTextarea();
+        }
     }
 
     function syncPubValueToTextarea() {
@@ -1263,7 +1579,7 @@ window.HORAI_DDS = (function () {
     function currentPublishRequest() {
         const topic = (byId("dds-pub-topic")?.value || state.pubTopic || "").trim();
         if (!topic) return null;
-        const mode = document.querySelector("input[name=mode]:checked")?.value || "json";
+        const mode = document.querySelector("input[name=mode]:checked")?.value || "form";
         if (mode === "form") {
             if (!state.pubValue) return null;
             return { json: state.pubValue, to: topic };
@@ -1507,29 +1823,20 @@ window.HORAI_DDS = (function () {
             };
         }
 
-        // Publisher controls (direct topic input + optional type-based JSON fill)
-        byId("dds-pub-topic").oninput = e => {
-            state.pubTopic = e.target.value.trim();
-            if (document.querySelector("input[name=mode]:checked")?.value === "form") {
-                resetPubValue();
-                renderPublisher();
+        // Publisher controls (topic select + structured form)
+        byId("dds-pub-topic").onchange = e => {
+            state.pubTopic = e.target.value;
+            resetPubValue();
+            if (state.pubValue !== null) {
+                byId("message").value = JSON.stringify(state.pubValue, null, 2);
             }
+            renderPublisher();
             H()?.render();
         };
-        byId("dds-pub-fill").onclick = () => {
-            const topic = (byId("dds-pub-topic").value || state.pubTopic || "").trim();
-            state.pubTopic = topic;
-            const tp = allSessionTopics().find(x => x.topic === topic) || state.catalog?.topics?.find(x => x.name === topic);
-            const info = tp ? findType(tp.type) : null;
-            if (info) {
-                state.pubValue = structuredClone(info.sample);
-                byId("message").value = JSON.stringify(info.sample, null, 2);
-                renderPublisher();
-            } else if (!byId("message").value.trim()) {
-                byId("message").value = "{}";
-            }
-            H()?.updateSendAvailability();
-        };
+        const guideSetupBtn = byId("dds-guide-setup");
+        if (guideSetupBtn) guideSetupBtn.onclick = openSetupForDocs;
+        const guideSamplesBtn = byId("dds-guide-samples");
+        if (guideSamplesBtn) guideSamplesBtn.onclick = () => window.HORAI_SAMPLES?.openDrawer();
         byId("dds-reset-fields").onclick = () => {
             resetPubValue();
             if (state.pubValue !== null) byId("message").value = JSON.stringify(state.pubValue, null, 2);
@@ -1560,6 +1867,13 @@ window.HORAI_DDS = (function () {
         canConnect,
         publishableTopics,
         subscribableTopics,
+        scenarioTopics,
+        findTopicMeta,
+        findTypeForTopic,
+        populateTopicSelect,
+        openSetupForDocs,
+        normalizeStructValue,
+        renderStructuredForm,
         topicSampleJson,
         qosBrief,
         currentPublishRequest,

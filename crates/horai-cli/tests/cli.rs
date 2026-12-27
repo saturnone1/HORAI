@@ -4,7 +4,11 @@ mod common;
 
 use common::{udp_echo, Server};
 use serde_json::{json, Value};
-use std::fs;
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    net::TcpStream,
+};
 
 #[test]
 fn a_session_from_creation_to_export() {
@@ -180,4 +184,288 @@ fn failures_are_told_apart() {
     // Usage errors.
     assert_eq!(server.run(&["send", "s"]).status.code(), Some(2));
     assert_eq!(server.run(&["nonsense"]).status.code(), Some(2));
+}
+
+/// Splits a line of the help as a shell would, as far as the examples need it.
+fn words(line: &str) -> Vec<String> {
+    let (mut words, mut word, mut quote) = (Vec::new(), None::<String>, None);
+    for c in line.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                word.get_or_insert_with(String::new);
+            }
+            None if c == ' ' => words.extend(word.take()),
+            _ => word.get_or_insert_with(String::new).push(c),
+        }
+    }
+    words.extend(word);
+    words
+}
+
+fn udp_session(server: &Server) -> String {
+    let echo = udp_echo();
+    let create = ["session", "create", "--transport", "udp"];
+    let ends = ["--bind", "127.0.0.1:0", "--target", &echo];
+    server.ok(&[&create[..], &ends[..]].concat())
+}
+
+#[test]
+fn the_examples_in_the_help_work() {
+    let server = Server::start("help");
+    let id = udp_session(&server);
+    let mut count = 0;
+    for command in [
+        &["send"][..],
+        &["packet", "build"],
+        &["scenario", "save"],
+        &["session", "create"],
+    ] {
+        let help = server.ok(&[command, &["--help"]].concat());
+        if let Some((_, rest)) = help.split_once("echo.json:\n") {
+            let end = rest.find("\n  }").unwrap() + 4;
+            serde_json::from_str::<Value>(&rest[..end]).unwrap();
+            fs::write(server.dir.join("echo.json"), &rest[..end]).unwrap();
+        }
+        let examples = help.lines().filter_map(|l| l.strip_prefix("  horai "));
+        for example in examples {
+            // These two need somebody else: a TCP server and an XML file.
+            if example.contains("127.0.0.1:9000") || example.contains("app.xml") {
+                continue;
+            }
+            let args: Vec<_> = words(&example.replace("$ID", &id));
+            let output = server
+                .command()
+                .current_dir(&server.dir)
+                .args(&args)
+                .output();
+            let output = output.unwrap();
+            let errors = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{example}: {errors}");
+            count += 1;
+        }
+    }
+    assert!(count >= 12, "{count}");
+    let runs = server.json(&["scenario", "runs", "--session", &id]);
+    assert_eq!(runs["runs"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn repeated_sends_stop_at_the_first_failure() {
+    let server = Server::start("repeat");
+    let id = udp_session(&server);
+    let started = std::time::Instant::now();
+    let repeat = ["--repeat", "4", "--interval-ms", "50", "--req-id", "r"];
+    let send = ["send", &id, "--text", "x"];
+    let result = server.json(&[&send[..], &repeat[..]].concat());
+    assert!(started.elapsed().as_millis() >= 150);
+    assert_eq!(
+        (&result["requested"], &result["sent"]),
+        (&json!(4), &json!(4))
+    );
+    assert_eq!(server.json(&["stats", &id])["tx"], 4);
+    let shown = server.ok(&[&send[..], &["--repeat", "2"]].concat());
+    assert!(shown.starts_with("sent 2 messages (#"), "{shown}");
+
+    // Closed while it is sending.
+    let args = [
+        "send",
+        &id,
+        "--text",
+        "x",
+        "--repeat",
+        "1000",
+        "--interval-ms",
+        "20",
+    ];
+    let mut command = server.command();
+    command
+        .args(["--json"])
+        .args(args)
+        .stderr(std::process::Stdio::piped());
+    let sending = command.spawn().unwrap();
+    while server.json(&["stats", &id])["tx"].as_u64() < Some(8) {}
+    server.ok(&["session", "close", &id, "--keep-log"]);
+    let output = sending.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["code"], "session_closed");
+    let sent = error["details"]["sent"].as_u64().unwrap();
+    assert!((2..1000).contains(&sent), "{error}");
+    assert_eq!(
+        server
+            .run(&["send", &id, "--text", "x", "--interval-ms", "5"])
+            .status
+            .code(),
+        Some(2)
+    );
+}
+
+#[test]
+fn watch_follows_a_tcp_server_until_it_is_closed() {
+    let server = Server::start("watch");
+    let create = [
+        "session",
+        "create",
+        "--transport",
+        "tcp",
+        "--role",
+        "server",
+    ];
+    let id = server.ok(&[&create[..], &["--bind", "127.0.0.1:0"]].concat());
+    let watch = |args: &[&str]| {
+        let mut command = server.command();
+        command.args(["watch", &id]).args(args);
+        command
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let plain = watch(&[]);
+    let mut json_lines = watch(&["--json", "--filter", "rx"]);
+    let mut lines = BufReader::new(json_lines.stdout.take().unwrap()).lines();
+    let mut next = || serde_json::from_str::<Value>(&lines.next().unwrap().unwrap()).unwrap();
+
+    let info = server.json(&["session", "get", &id]);
+    let mut client = TcpStream::connect(info["local"].as_str().unwrap()).unwrap();
+    // Printed as it happens, while the command is still running.
+    assert_eq!(next()["status"]["state"], "connected");
+    let peers = server.json(&["session", "get", &id])["peers"].clone();
+    server.ok(&[
+        "send",
+        &id,
+        "--text",
+        "hello",
+        "--to",
+        peers[0].as_str().unwrap(),
+    ]);
+    let mut line = String::new();
+    BufReader::new(client.try_clone().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line, "hello\n");
+    client.write_all(b"\x1b[2Jback\n").unwrap();
+    let frame = next();
+    assert_eq!(
+        (&frame["event"], &frame["dir"]),
+        (&json!("frame"), &json!("rx"))
+    );
+    drop(client);
+    assert_eq!(next()["status"]["state"], "disconnected");
+    assert!(server.ok(&["session", "list"]).contains("active"));
+
+    server.ok(&["session", "close", &id]);
+    assert_eq!(next()["event"], "closed");
+    assert!(json_lines.wait().unwrap().success());
+    let output = plain.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let shown = String::from_utf8(output.stdout).unwrap();
+    let kinds: Vec<_> = shown
+        .lines()
+        .map(|l| l.split([' ', '\t']).nth(1).unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        ["connected", "tx", "rx", "disconnected", "closed"],
+        "{shown}"
+    );
+    assert!(shown.contains("\\u{1b}[2Jback"), "{shown:?}");
+    assert_eq!(server.run(&["watch", &id]).status.code(), Some(1));
+}
+
+/// Windows offers no way to send Ctrl+C to a single child process.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_ends_watch_without_an_error() {
+    let server = Server::start("ctrl-c");
+    let id = udp_session(&server);
+    server.ok(&["send", &id, "--text", "x"]);
+    let mut command = server.command();
+    command
+        .args(["watch", &id])
+        .stdout(std::process::Stdio::piped());
+    let mut watch = command.spawn().unwrap();
+    let mut lines = BufReader::new(watch.stdout.take().unwrap()).lines();
+    assert!(lines.next().unwrap().unwrap().contains("tx"));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let pid = watch.id().to_string();
+    let sent = std::process::Command::new("kill")
+        .args(["-INT", &pid])
+        .status();
+    assert!(sent.unwrap().success());
+    assert_eq!(watch.wait().unwrap().code(), Some(0));
+}
+
+#[test]
+fn status_and_the_new_session_options() {
+    let server = Server::start("options");
+    let id = udp_session(&server);
+    assert_eq!(server.json(&["status"])["active_sessions"], 1);
+    assert!(server.ok(&["status"]).contains("DDS backend: "));
+
+    server.ok(&["record", "start", &id]);
+    server.ok(&["send", &id, "--text", "one"]);
+    server.ok(&["record", "stop", &id]);
+    server.ok(&["record", "start", &id, "--mode", "append"]);
+    server.ok(&["send", &id, "--text", "two"]);
+    let recorded = server.ok(&["record", "stop", &id]);
+    assert!(
+        recorded.contains("one") && recorded.contains("two"),
+        "{recorded}"
+    );
+    server.ok(&["record", "start", &id, "--mode", "new"]);
+    let recorded = server.ok(&["record", "stop", &id]);
+    assert!(!recorded.contains("one"), "{recorded}");
+
+    let udp = [
+        "session",
+        "create",
+        "--transport",
+        "udp",
+        "--target",
+        "127.0.0.1:9",
+    ];
+    let groups = [
+        "--bind",
+        "0.0.0.0:0",
+        "--multicast",
+        "239.255.1.2,239.255.1.3",
+    ];
+    let info = server.json(&[&udp[..], &groups[..]].concat());
+    assert_eq!(
+        info["profile"]["multicast"],
+        json!(["239.255.1.2", "239.255.1.3"])
+    );
+
+    let xml = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../legacy/samples/dds/DDSSim.xml"
+    );
+    let dds = [
+        "session",
+        "create",
+        "--transport",
+        "dds",
+        "--participant",
+        "P",
+    ];
+    let ends = [
+        "--writer",
+        "W",
+        "--reader",
+        "",
+        "--xml-file",
+        xml,
+        "--qos",
+        "Lib::None",
+    ];
+    // The file arrived: what is refused is the profile, which it does not have.
+    let refused = server.run(&[&dds[..], &ends[..]].concat());
+    assert_eq!(refused.status.code(), Some(1));
+    let error = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        error.contains("no single QoS profile 'Lib::None'"),
+        "{error}"
+    );
 }

@@ -19,6 +19,7 @@ fn open(manager: &SessionManager, peer: &UdpSocket) -> SessionHandle {
         .open(Profile::Udp {
             bind: "127.0.0.1:0".parse().unwrap(),
             target: peer.local_addr().unwrap(),
+            multicast: vec![],
         })
         .unwrap()
 }

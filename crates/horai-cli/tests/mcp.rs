@@ -138,6 +138,17 @@ fn an_agent_tests_an_echo_service() {
     let again = agent.ok("get_run", json!({"run_id":run["run_id"]}));
     assert_eq!(again["steps"], run["steps"]);
 
+    let runs = agent.ok("list_runs", json!({"session":id}));
+    assert_eq!(runs["runs"][0]["run_id"], run["run_id"]);
+    assert_eq!(runs["runs"].as_array().unwrap().len(), 3);
+    assert_eq!(agent.ok("get_status", json!({}))["active_sessions"], 1);
+    agent.ok("start_recording", json!({"session_id":id,"mode":"append"}));
+    let repeated = json!({"session_id":id,"text":"R","repeat":3,"interval_ms":1});
+    assert_eq!(agent.ok("send", repeated)["sent"], 3);
+    let more = agent.ok("stop_recording", json!({"session_id":id}));
+    assert_eq!(more["steps"][0], taped["steps"][0]);
+    assert!(more["steps"].as_array().unwrap().len() > taped["steps"].as_array().unwrap().len());
+
     let csv = agent.ok("export_log", json!({"session_id":id,"format":"csv"}));
     assert!(csv.as_str().unwrap().contains("PING"));
     let (failed, error) = agent.tool("get_frames", json!({"session_id":id,"filter":"rx &&"}));

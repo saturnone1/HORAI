@@ -175,6 +175,8 @@ pub struct SessionInfo {
     pub error: Option<String>,
     pub created_millis: u64,
     pub stats: Stats,
+    /// Who is connected. Only TCP knows; a server can send to one of them with `to`.
+    pub peers: Vec<String>,
     /// Oldest record still readable; 0 when nothing was recorded yet.
     pub first_seq: u64,
     pub last_seq: u64,
@@ -353,6 +355,7 @@ struct Log {
     in_flight: HashSet<String>,
     closed: bool,
     error: Option<String>,
+    peers: Vec<String>,
 }
 
 struct Shared {
@@ -405,11 +408,17 @@ impl Shared {
             }
             RecordBody::Status { status } => {
                 log.stats.warnings += u64::from(matches!(status, Status::Warning(_)));
+                match status {
+                    Status::Connected { peer } => log.peers.push(peer.clone()),
+                    Status::Disconnected { peer } => log.peers.retain(|known| known != peer),
+                    Status::Matched { .. } | Status::Warning(_) => {}
+                }
             }
             RecordBody::Closed { reason } => {
                 log.closed = true;
                 log.error.clone_from(reason);
                 log.in_flight.clear();
+                log.peers.clear();
             }
         }
         log.last_seq += 1;
@@ -600,6 +609,7 @@ impl SessionHandle {
             error: log.error.clone(),
             created_millis: self.shared.created_millis,
             stats: log.stats,
+            peers: log.peers.clone(),
             first_seq: log.records.front().map_or(0, |r| r.seq),
             last_seq: log.last_seq,
         }
@@ -806,9 +816,13 @@ impl SessionManager {
     }
 
     /// Opens the transport and starts the session. Blocks while connecting.
-    pub fn open(&self, profile: Profile) -> Result<SessionHandle> {
+    pub fn open(&self, mut profile: Profile) -> Result<SessionHandle> {
         self.make_room(&mut self.sessions())?;
         let session = profile.clone().open()?;
+        if let Profile::Dds { xml_content, .. } = &mut profile {
+            // Read by now, and not worth keeping for as long as the session is listed.
+            *xml_content = None;
+        }
         // Connecting may take seconds, so the list is not locked meanwhile and is checked again.
         let mut sessions = self.sessions();
         self.make_room(&mut sessions)?;

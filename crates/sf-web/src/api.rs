@@ -28,14 +28,14 @@ use sf_app::{
         SessionManager, SessionState, Stats,
     },
     packet::{self, Checksum, NetInterface, Packet},
-    scenario::{Recorder, Recording, RunReport, Scenario, ScenarioRun, Step},
+    scenario::{Recorder, Recording, RunReport, RunStatus, Scenario, ScenarioRun, Step},
     store::ScenarioStore,
     Profile,
 };
 use std::{
     collections::{HashMap, VecDeque},
     convert::Infallible,
-    net::SocketAddr,
+    net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -53,6 +53,23 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_RUN_WAIT: Duration = Duration::from_secs(30);
 /// Runs kept, finished ones first to go.
 const MAX_RUNS: usize = 100;
+/// What a client may rely on, for those that have to work with several versions.
+const CAPABILITIES: [&str; 14] = [
+    "tcp.client",
+    "tcp.server",
+    "udp.unicast",
+    "udp.multicast",
+    "dds.xml_file",
+    "dds.xml_content",
+    "dds.qos_override",
+    "frames.filter",
+    "frames.dissection",
+    "events.sse",
+    "export.csv",
+    "export.json",
+    "scenarios.run",
+    "recording.append",
+];
 
 /// The state behind the API. Cheap to clone.
 #[derive(Clone)]
@@ -63,6 +80,9 @@ struct Inner {
     scenarios: ScenarioStore,
     /// By session. Every client of a session shares its recording.
     recorders: Mutex<HashMap<String, Recorder>>,
+    /// The last finished recording by session, to be continued on request.
+    recorded: Mutex<HashMap<String, Recording>>,
+    started_millis: u64,
     runs: Mutex<VecDeque<(String, Run)>>,
     run_prefix: String,
     started_runs: AtomicU64,
@@ -95,11 +115,13 @@ impl Api {
         let started = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
-            .as_millis();
+            .as_millis() as u64;
         Self(Arc::new(Inner {
             manager,
             scenarios: ScenarioStore::new(scenarios),
             recorders: Mutex::default(),
+            recorded: Mutex::default(),
+            started_millis: started,
             runs: Mutex::default(),
             run_prefix: format!("r{started:x}"),
             started_runs: AtomicU64::new(0),
@@ -124,6 +146,7 @@ impl Api {
             }
         }
         lock(&self.0.recorders).retain(|id, _| self.0.manager.get(id).is_some());
+        lock(&self.0.recorded).retain(|id, _| self.0.manager.get(id).is_some());
     }
 
     fn start_run(&self, session: SessionHandle, scenario: Scenario) -> ApiResult<RunView> {
@@ -169,6 +192,7 @@ impl Api {
 
 pub fn router(api: Api) -> Router {
     Router::new()
+        .route("/status", get(status))
         .route("/interfaces", get(interfaces))
         .route("/sessions", get(list_sessions).post(open_session))
         .route("/sessions/{id}", get(get_session).delete(close_session))
@@ -182,6 +206,7 @@ pub fn router(api: Api) -> Router {
         .route("/sessions/{id}/record/start", post(record_start))
         .route("/sessions/{id}/record/stop", post(record_stop))
         .route("/sessions/{id}/scenarios/run", post(run_scenario))
+        .route("/runs", get(list_runs))
         .route("/runs/{id}", get(get_run))
         .route("/runs/{id}/{action}", post(control_run))
         .route("/filters/check", get(check_filter))
@@ -233,7 +258,10 @@ async fn open_session(
             None => error,
         }
     })?;
-    if let Profile::Dds { xml, .. } = &profile {
+    profile
+        .check()
+        .map_err(|e| ApiError::bad("invalid_profile", e.message).field(e.field))?;
+    if let Profile::Dds { xml: Some(xml), .. } = &profile {
         // Only local, operator-provisioned files. No URLs, absolute paths or traversal.
         check_xml_name(xml).map_err(|e| e.field("xml"))?;
     }
@@ -244,14 +272,41 @@ async fn open_session(
     Ok((StatusCode::CREATED, Json(session.info())))
 }
 
+/// What this server is and can do.
+async fn status(State(api): State<Api>) -> Json<Value> {
+    let sessions = api.0.manager.list();
+    let active = sessions
+        .iter()
+        .filter(|s| s.state == SessionState::Active)
+        .count();
+    Json(json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "started_millis": api.0.started_millis,
+        "dds_backend": sf_app::dds_backend(),
+        "active_sessions": active,
+        "transports": ["tcp", "udp", "dds"],
+        "capabilities": CAPABILITIES,
+    }))
+}
+
 /// Tagged enums report no path, so the usual suspects are looked at one by one.
 fn profile_field(request: &Value, message: &str) -> Option<String> {
     if message.contains("missing field") {
         return message.split('`').nth(1).map(str::to_owned);
     }
     if message.contains("variant") {
-        let framing = message.contains("crlf");
-        return Some(if framing { "framing" } else { "transport" }.to_owned());
+        let field = if message.contains("crlf") {
+            "framing"
+        } else if message.contains("server") {
+            "role"
+        } else {
+            "transport"
+        };
+        return Some(field.to_owned());
+    }
+    let groups = request.get("multicast");
+    if groups.is_some_and(|v| Vec::<Ipv4Addr>::deserialize(v).is_err()) {
+        return Some("multicast".to_owned());
     }
     ["target", "bind"]
         .into_iter()
@@ -767,6 +822,59 @@ async fn run_scenario(
 }
 
 #[derive(Deserialize)]
+struct RunsQuery {
+    /// Only runs on this session.
+    session: Option<String>,
+}
+
+/// A run without its steps.
+#[derive(Serialize)]
+struct RunSummary {
+    run_id: String,
+    name: String,
+    session: String,
+    status: RunStatus,
+    started_millis: u64,
+    elapsed_ms: u64,
+    steps: usize,
+    passed: usize,
+    failed: usize,
+    /// What the failed step reported.
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+struct Runs {
+    runs: Vec<RunSummary>,
+}
+
+/// Newest first. Runs are kept in memory, up to [`MAX_RUNS`].
+async fn list_runs(State(api): State<Api>, Params(query): Params<RunsQuery>) -> Json<Runs> {
+    let runs = lock(&api.0.runs);
+    let reports = runs.iter().rev().map(|(id, run)| match run {
+        Run::Live(run) => (id, run.report()),
+        Run::Done(report) => (id, report.clone()),
+    });
+    let wanted =
+        reports.filter(|(_, r)| [None, Some(&r.session)].contains(&query.session.as_ref()));
+    let runs = wanted.map(|(id, report)| RunSummary {
+        run_id: id.clone(),
+        status: report.status,
+        started_millis: report.started_millis,
+        elapsed_ms: report.elapsed_ms,
+        steps: report.steps.len(),
+        passed: report.passed,
+        failed: report.failed,
+        error: report.steps.into_iter().find_map(|step| step.error),
+        name: report.name,
+        session: report.session,
+    });
+    Json(Runs {
+        runs: runs.collect(),
+    })
+}
+
+#[derive(Deserialize)]
 struct RunQuery {
     /// Answer once the run has finished, or after this time.
     #[serde(default)]
@@ -819,22 +927,30 @@ async fn record_state(
     api.session(&id)?;
     let recorder = lock(&api.0.recorders).get(&id).cloned();
     let recording = recorder.is_some();
-    let content = blocking(move || {
-        recorder.map_or(
-            Recording {
-                steps: vec![],
-                missed: 0,
-            },
-            |r| r.recording(),
-        )
-    })
-    .await?;
+    let content =
+        blocking(move || recorder.map_or_else(Recording::default, |r| r.recording())).await?;
     Ok(Json(RecordView { recording, content }))
+}
+
+#[derive(Deserialize, Default, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum RecordMode {
+    #[default]
+    New,
+    /// Continue the last recording of the session, if there is one.
+    Append,
+}
+
+#[derive(Deserialize)]
+struct RecordQuery {
+    #[serde(default)]
+    mode: RecordMode,
 }
 
 async fn record_start(
     State(api): State<Api>,
     Route(id): Route<String>,
+    Params(query): Params<RecordQuery>,
 ) -> ApiResult<Json<RecordView>> {
     let session = api.session(&id)?;
     if session.is_closed() {
@@ -846,13 +962,13 @@ async fn record_start(
         let message = "this session is already being recorded";
         return Err(ApiError::conflict("already_recording", message));
     }
-    recorders.insert(id, Recorder::start(session));
+    let before = lock(&api.0.recorded).remove(&id);
+    let before = before.filter(|_| query.mode == RecordMode::Append);
+    let content = before.unwrap_or_default();
+    recorders.insert(id, Recorder::resume(session, content.clone()));
     Ok(Json(RecordView {
         recording: true,
-        content: Recording {
-            steps: vec![],
-            missed: 0,
-        },
+        content,
     }))
 }
 
@@ -865,6 +981,7 @@ async fn record_stop(
         .remove(&id)
         .ok_or_else(|| ApiError::conflict("not_recording", "this session is not being recorded"))?;
     let content = blocking(move || recorder.recording()).await?;
+    lock(&api.0.recorded).insert(id, content.clone());
     Ok(Json(RecordView {
         recording: false,
         content,

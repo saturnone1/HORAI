@@ -53,6 +53,7 @@ curl -H "$AUTH" -N "$API/sessions/<id>/events?filter=rx"
 
 | 경로 | 기능 |
 |---|---|
+| `GET /status` | 버전, DDS 백엔드, 지원 기능, 활성 세션 수 |
 | `GET /interfaces` | 네트워크 어댑터 |
 | `GET·POST /sessions`, `GET·DELETE /sessions/{id}` | 세션. `DELETE ?keep_log=true`는 로그를 남깁니다 |
 | `POST /sessions/{id}/send` | `text`·`json`·`hex`·`blocks` 중 하나, 선택: `checksum`, `to`, `req_id` |
@@ -62,8 +63,8 @@ curl -H "$AUTH" -N "$API/sessions/<id>/events?filter=rx"
 | `POST /packets/build`, `/packets/checksum`, `GET /filters/check?filter=` | 조립, 체크섬, 필터 검사 |
 | `GET /dds/schema?file=`, `POST /dds/schema` | 서버의 XML 파일 또는 본문의 XML |
 | `GET·POST /scenarios`, `GET·DELETE /scenarios/{name}` | 저장된 시나리오 |
-| `POST /sessions/{id}/scenarios/run`, `GET /runs/{id}?wait_ms=`, `POST /runs/{id}/stop\|pause\|resume` | 시나리오 실행 |
-| `GET /sessions/{id}/record`, `POST …/record/start\|stop` | 녹화 |
+| `POST /sessions/{id}/scenarios/run`, `GET /runs?session=`, `GET /runs/{id}?wait_ms=`, `POST /runs/{id}/stop\|pause\|resume` | 시나리오 실행과 이력(최근 100개, 서버 재시작 전까지) |
+| `GET /sessions/{id}/record`, `POST …/record/start?mode=new\|append`, `…/record/stop` | 녹화 |
 
 오류는 항상 `{"code","message","field","retryable"}`이며 일부에는 `details`가 붙습니다.
 
@@ -85,15 +86,29 @@ horai serve                             # http://127.0.0.1:3210 에서 화면과
 ID=$(horai session create --transport udp --bind 127.0.0.1:0 --target 127.0.0.1:9001)
 horai send $ID --text PING              # 또는 --hex "02 03", --json '{"id":7}', --blocks '[...]'
 horai frames $ID --filter 'rx && payload contains "PONG"' --wait-ms 2000
+horai watch $ID --filter rx             # 메시지를 실시간으로 출력, Ctrl+C로 종료
+horai send $ID --text PING --repeat 10 --interval-ms 200
 horai dissect $ID 1
 horai scenario run $ID test.json        # 파일 또는 저장된 이름. 통과하지 못하면 종료 코드 1
-horai record start $ID                  # ... 통신 ...
+horai scenario runs                     # 진행 중이거나 끝난 실행 이력
+horai record start $ID                  # ... 통신 ...; --mode append는 이전 녹화에 이어서
 horai record stop $ID --save smoke
 horai export $ID --format csv -o log.csv
 horai session close $ID
 ```
 
-이 밖에 `interfaces`, `session list|get`, `filter`, `packet build|checksum`, `dds schema`, `scenario list|get|save|delete`, `stats`가 있습니다. `horai <명령> --help`를 참고하세요.
+다른 형태의 세션:
+
+```sh
+horai session create --transport tcp --role server --bind 0.0.0.0:9000        # 클라이언트를 받는 서버
+horai session create --transport udp --bind 0.0.0.0:5000 --target 239.1.2.3:5000 --multicast 239.1.2.3
+horai session create --transport dds --xml-file app.xml --qos Lib::Reliable \
+  --participant Lib::Node --writer Pub::W --reader ""
+```
+
+TCP 서버가 보내는 메시지는 모든 클라이언트에 가며, `--to`에 `session get`의 `peers` 중 하나를 적으면 그 클라이언트에만 갑니다. `--qos`는 라이터와 리더의 QoS를 XML에 있는 프로파일로 바꿉니다. `--xml-file`에는 `.idl` 파일도, `--xml`에는 서버에 있는 모든 스키마 파일을 쓸 수 있습니다.
+
+이 밖에 `status`, `interfaces`, `session list|get`, `filter`, `packet build|checksum`, `dds schema`, `scenario list|get|save|delete`, `stats`가 있습니다. `horai <명령> --help`를 참고하세요. `--blocks`와 시나리오 파일 예시도 들어 있습니다.
 
 - `--url`(`HORAI_URL`)로 서버를 고릅니다. `--token`(`HORAI_API_TOKEN`)은 서버가 이 PC의 같은 사용자로 실행 중이 아닐 때만 필요하며, 그 외에는 저장된 토큰을 씁니다.
 - `--json`은 서버의 응답을 JSON으로 출력합니다. `send`에서는 `--json`이 보낼 내용이므로 `horai --json send ...`처럼 앞에 붙입니다.

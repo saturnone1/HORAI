@@ -19,8 +19,12 @@ use sf_core::{
 };
 
 pub mod cdr;
+pub mod idl_schema;
+pub mod msg_schema;
 pub mod rtps;
 pub mod xml_schema;
+
+pub use xml_schema::{DdsSchema, SchemaFormat};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DdsConfig {
@@ -36,13 +40,18 @@ pub struct DdsConfig {
     pub readers: Vec<String>,
 }
 
-/// Finds the XML file for a configured path: as given, else among the bundled samples. Every
-/// reader of the file uses this, so what is shown is what a session opens.
+/// Finds the DDS schema file (`.xml`, `.idl`, `.msg`) for a configured path: as given, else
+/// among the bundled samples (`legacy/samples/dds`, `docs/samples`). Every reader of the file
+/// uses this, so what is shown is what a session opens.
 pub fn resolve_xml_path(path: &Path) -> Result<PathBuf> {
-    [path.to_owned(), Path::new("legacy/samples/dds").join(path)]
-        .into_iter()
-        .find(|candidate| candidate.is_file())
-        .ok_or_else(|| Error::Config(format!("DDS XML file not found: '{}'", path.display())))
+    [
+        path.to_owned(),
+        Path::new("legacy/samples/dds").join(path),
+        Path::new("docs/samples").join(path),
+    ]
+    .into_iter()
+    .find(|candidate| candidate.is_file())
+    .ok_or_else(|| Error::Config(format!("DDS schema file not found: '{}'", path.display())))
 }
 
 pub fn capabilities() -> Capabilities {
@@ -309,5 +318,184 @@ mod tests {
             let schema = DdsXmlSchema::parse_file(&path).expect("parse DDSSim.xml");
             assert!(!schema.structs.is_empty(), "expected structs in DDSSim.xml");
         }
+    }
+
+    #[test]
+    fn idl_schema_parses_modules_nested_types_annotations_and_cdr() {
+        let idl = r#"
+        // Complex OMG IDL test
+        /* block comment */
+        module nav {
+            const unsigned long DIM = 3;
+            typedef string<32> Callsign;
+            typedef sequence<octet, 16> RawBuf;
+
+            enum Mode {
+                IDLE,
+                ACTIVE = 5,
+                FAULT
+            };
+
+            struct Vec3 {
+                double x, y, z;
+            };
+
+            @appendable
+            struct State {
+                @key unsigned long id;
+                Callsign name;
+                Mode mode;
+                Vec3 pos;
+                boolean armed;
+                float vel[DIM];
+                RawBuf payload;
+            };
+        };
+        "#;
+
+        let schema = DdsXmlSchema::parse_schema("state.idl", idl).unwrap();
+        assert_eq!(schema.format, SchemaFormat::Idl);
+        assert_eq!(schema.domain_id, 0);
+        assert!(schema.resolve_struct("nav::State").is_some());
+        assert!(schema.resolve_enum("nav::Mode").is_some());
+        assert!(
+            schema.warnings.iter().any(|w| w.contains("@key")),
+            "expected @key warning, got {:?}",
+            schema.warnings
+        );
+        assert!(
+            schema.warnings.iter().any(|w| w.contains("@appendable")),
+            "expected @appendable warning, got {:?}",
+            schema.warnings
+        );
+
+        let st = schema.resolve_struct("nav::State").unwrap();
+        assert_eq!(st.members.len(), 7);
+        assert_eq!(st.members[5].array_len, Some(3));
+        assert!(st.members[6].is_sequence);
+
+        let sample = serde_json::json!({
+            "id": 99,
+            "name": "HORAI-1",
+            "mode": "ACTIVE",
+            "pos": { "x": 1.25, "y": -2.5, "z": 100.0 },
+            "armed": true,
+            "vel": [0.5, 1.0, -0.5],
+            "payload": [1, 2, 3, 255]
+        });
+        let encoded = cdr::encode_cdr_le(&schema, "nav::State", &sample).unwrap();
+        let decoded = cdr::decode_cdr(&schema, "nav::State", &encoded, true).unwrap();
+        assert_eq!(decoded, sample);
+    }
+
+    #[test]
+    fn msg_schema_parses_ros2_fields_arrays_and_comments() {
+        let msg = r#"
+        # ROS 2 Twist-like sample
+        uint8 MODE_AUTO=1
+        uint32 seq
+        string<=32 frame_id
+        bool active
+        float64[3] linear
+        uint16[] sensor_ids
+        int32[<=8] scores
+        geometry_msgs/Point origin
+        "#;
+
+        let schema = DdsXmlSchema::parse_schema("RobotCmd.msg", msg).unwrap();
+        assert_eq!(schema.format, SchemaFormat::Msg);
+        let st = schema.resolve_struct("RobotCmd").expect("RobotCmd struct");
+        assert_eq!(st.members.len(), 7);
+        assert_eq!(st.members[0].kind, "uint32");
+        assert_eq!(st.members[1].kind, "string");
+        assert_eq!(st.members[2].kind, "boolean");
+        assert_eq!(st.members[3].array_len, Some(3));
+        assert!(st.members[4].is_sequence);
+        assert!(st.members[5].is_sequence);
+        assert_eq!(
+            st.members[6].non_basic.as_deref(),
+            Some("geometry_msgs::Point")
+        );
+        assert!(!schema.warnings.is_empty());
+    }
+
+    #[test]
+    fn parses_repo_sample_horai_idl() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/samples/horai_sample.idl");
+        let schema = DdsXmlSchema::parse_file(&path).expect("parse horai_sample.idl");
+        assert_eq!(schema.format, SchemaFormat::Idl);
+        assert!(schema.resolve_struct("horai::TrackTelemetry").is_some());
+        assert!(schema.resolve_enum("horai::ForceKind").is_some());
+    }
+
+    #[test]
+    fn rtps_udpv4_roundtrip_using_idl_schema() {
+        let dir = std::env::temp_dir().join(format!("horai-rtps-idl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let idl_path = dir.join("track.idl");
+        let idl = r#"
+        module demo {
+            enum Level { LOW = 0, HIGH = 2 };
+            struct PingIdl {
+                unsigned long seq;
+                string<64> tag;
+                Level level;
+                double value;
+                sequence<unsigned short, 8> ids;
+            };
+        };
+        "#;
+        std::fs::write(&idl_path, idl).unwrap();
+
+        let mut writer = rtps::RtpsTransport::open(DdsConfig {
+            xml_path: idl_path.clone(),
+            participant: "App::Pub".into(),
+            writers: vec!["demo::PingIdl".into()],
+            readers: vec![],
+        })
+        .expect("open IDL writer");
+
+        let mut reader = rtps::RtpsTransport::open(DdsConfig {
+            xml_path: idl_path.clone(),
+            participant: "App::Sub".into(),
+            writers: vec![],
+            readers: vec!["demo::PingIdl".into()],
+        })
+        .expect("open IDL reader");
+
+        let sample = serde_json::json!({
+            "seq": 42,
+            "tag": "idl-over-rtps",
+            "level": "HIGH",
+            "value": 98.5,
+            "ids": [10, 20, 30]
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(12);
+        let mut received = None;
+        let mut last_send = Instant::now() - Duration::from_secs(1);
+
+        while Instant::now() < deadline {
+            if last_send.elapsed() >= Duration::from_millis(250) {
+                writer
+                    .send("demo::PingIdl", &Payload::Structured(sample.clone()), None)
+                    .expect("rtps idl send");
+                last_send = Instant::now();
+            }
+            if let Some(Event::Message(msg)) = reader
+                .poll(Duration::from_millis(50))
+                .expect("rtps idl poll")
+            {
+                if let Payload::Structured(val) = msg.payload {
+                    received = Some(val);
+                    break;
+                }
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let got = received.expect("expected IDL RTPS UDPv4 sample within 12s");
+        assert_eq!(got, sample);
     }
 }

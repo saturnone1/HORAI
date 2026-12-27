@@ -148,8 +148,8 @@ pub fn page() -> String {
 
                         <fieldset id="dds" class="transport-drawer" hidden disabled>
                             <DrawerField name="xml" label=t("xmlLabel") value="DDSSim.xml"/>
-                            <button type="button" id="dds-load-xml" class="btn-soft compact">"XML 읽기"</button>
-                            <label class="btn-soft compact file-btn">"로컬 미리보기"<input type="file" id="dds-xml-file" accept=".xml" hidden/></label>
+                            <button type="button" id="dds-load-xml" class="btn-soft compact">"스키마 읽기"</button>
+                            <label class="btn-soft compact file-btn">"로컬 미리보기"<input type="file" id="dds-xml-file" accept=".xml,.idl,.msg" hidden/></label>
                             <button type="button" id="dds-sample-xml" class="btn-soft compact">"샘플"</button>
                             <label class="tf"><span>"타입"</span><select id="dds-type-select" class="sel"></select></label>
                             <output id="dds-binding" class="drawer-note"></output>

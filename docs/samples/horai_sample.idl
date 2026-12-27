@@ -1,0 +1,30 @@
+// HORAI Standard OMG IDL Sample (compatible with dust_dds / OMG XCDR1)
+module horai {
+    const unsigned long MAX_TAGS = 8;
+
+    enum ForceKind {
+        UNKNOWN = 0,
+        FRIENDLY = 1,
+        HOSTILE = 2,
+        NEUTRAL = 3
+    };
+
+    typedef string<64> LabelText;
+
+    struct Position3D {
+        double lat;
+        double lon;
+        float alt_m;
+    };
+
+    @final
+    struct TrackTelemetry {
+        unsigned long seq;
+        LabelText callsign;
+        ForceKind force;
+        Position3D pos;
+        boolean active;
+        float velocity_xyz[3];
+        sequence<unsigned short, MAX_TAGS> sensor_ids;
+    };
+};

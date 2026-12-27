@@ -73,8 +73,30 @@ pub struct EndpointBinding {
     pub qos: QosSpec,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SchemaFormat {
+    #[default]
+    Xml,
+    Idl,
+    Msg,
+}
+
+impl SchemaFormat {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Xml => "xml",
+            Self::Idl => "idl",
+            Self::Msg => "msg",
+        }
+    }
+}
+
+/// Unified DDS schema IR (XML, OMG IDL, and ROS 2 / DDS `.msg`).
+pub type DdsSchema = DdsXmlSchema;
+
 #[derive(Debug, Clone, Default)]
 pub struct DdsXmlSchema {
+    pub format: SchemaFormat,
     pub domain_id: u16,
     pub enums: HashMap<String, EnumDef>,
     pub structs: HashMap<String, StructDef>,
@@ -82,13 +104,26 @@ pub struct DdsXmlSchema {
     pub topics: HashMap<String, String>, // topic_name -> type_name
     pub writers: HashMap<String, EndpointBinding>,
     pub readers: HashMap<String, EndpointBinding>,
+    /// Honest diagnostics for unsupported or approximated constructs/annotations (e.g. `@key`, `@mutable`).
+    pub warnings: Vec<String>,
 }
 
 impl DdsXmlSchema {
     pub fn parse_file(path: &Path) -> Result<Self> {
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| Error::Config(format!("cannot read DDS XML '{}': {e}", path.display())))?;
-        Self::parse_str(&text)
+        let text = std::fs::read_to_string(path).map_err(|e| {
+            Error::Config(format!("cannot read DDS schema '{}': {e}", path.display()))
+        })?;
+        Self::parse_schema(&path.to_string_lossy(), &text)
+    }
+
+    /// Auto-detects schema format from file extension (`.xml`, `.idl`, `.msg`) and content,
+    /// returning a unified [`DdsXmlSchema`].
+    pub fn parse_schema(source_name: &str, content: &str) -> Result<Self> {
+        match detect_format(source_name, content) {
+            SchemaFormat::Xml => Self::parse_str(content),
+            SchemaFormat::Idl => crate::idl_schema::parse_idl_str(source_name, content),
+            SchemaFormat::Msg => crate::msg_schema::parse_msg_str(source_name, content),
+        }
     }
 
     pub fn parse_str(xml: &str) -> Result<Self> {
@@ -292,6 +327,7 @@ impl DdsXmlSchema {
             .topics
             .get(&topic)
             .cloned()
+            .or_else(|| self.resolve_struct(name).map(|s| s.name.clone()))
             .or_else(|| self.resolve_struct(&topic).map(|s| s.name.clone()))
             .unwrap_or_else(|| topic.clone());
         // The schema preview and transport parse independently. Use the same fallback
@@ -319,6 +355,35 @@ impl DdsXmlSchema {
             return b.clone();
         }
         self.resolve_writer(name)
+    }
+}
+
+fn detect_format(source_name: &str, content: &str) -> SchemaFormat {
+    let lower = source_name.trim().to_ascii_lowercase();
+    if lower.ends_with(".idl") {
+        return SchemaFormat::Idl;
+    }
+    if lower.ends_with(".msg") {
+        return SchemaFormat::Msg;
+    }
+    if lower.ends_with(".xml") {
+        return SchemaFormat::Xml;
+    }
+    let trimmed = content.trim_start_matches('\u{feff}').trim_start();
+    if trimmed.starts_with('<') {
+        return SchemaFormat::Xml;
+    }
+    // Check for IDL keywords + braces/semicolons
+    let looks_idl = trimmed.contains('{')
+        && trimmed.contains(';')
+        && (trimmed.contains("struct ")
+            || trimmed.contains("module ")
+            || trimmed.contains("enum ")
+            || trimmed.contains("typedef "));
+    if looks_idl {
+        SchemaFormat::Idl
+    } else {
+        SchemaFormat::Msg
     }
 }
 

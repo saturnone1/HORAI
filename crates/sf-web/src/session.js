@@ -542,21 +542,25 @@ async function loadServerSchema(xml, writer) {
 
 function applyDdsSchema(schema) {
     ddsSchema = schema;
-    byId("dds-schema-badge").textContent = `${schema.source} (${schema.types.length}개 타입)`;
+    const fmt = (schema.format || "xml").toUpperCase();
+    const warnCount = schema.warnings?.length || 0;
+    const warnSuffix = warnCount ? ` · 주의 ${warnCount}건` : "";
+    byId("dds-schema-badge").textContent = `${schema.source} [${fmt}] (${schema.types.length}개 타입${warnSuffix})`;
     const option = item => new Option(item.name, item.name);
     byId("dds-type-select").replaceChildren(...schema.types.map(option));
     const binding = schema.resolved_writer;
     const select = byId("dds-type-select");
     select.disabled = !!binding;
     if (binding) select.value = binding.type;
-    showBinding(binding);
+    showBinding(binding, schema.warnings);
     renderDdsFields();
 }
 
-function showBinding(binding) {
+function showBinding(binding, warnings = ddsSchema.warnings) {
+    const warnText = warnings?.length ? ` · 참고: ${warnings[0]}` : "";
     byId("dds-binding").textContent = binding
-        ? `서버 XML · ${binding.name} → ${binding.topic} (${binding.type}) · QoS ${binding.qos.reliability} / ${binding.qos.durability}`
-        : "미리보기 전용 · 연결할 때 서버 XML과 Writer 설정을 적용합니다.";
+        ? `서버 스키마 · ${binding.name} → ${binding.topic} (${binding.type}) · QoS ${binding.qos.reliability} / ${binding.qos.durability}${warnText}`
+        : `미리보기 전용 · 연결할 때 서버 스키마(.xml/.idl/.msg)와 Writer 설정을 적용합니다.${warnText}`;
 }
 
 /// Shows the selected type with the sample values of the server.
@@ -648,12 +652,12 @@ byId("dds-sample-xml").onclick = loadSampleSchema;
 byId("dds-load-xml").onclick = async () => {
     const file = setup.elements.xml.value.trim();
     try { await loadServerSchema(file, setup.elements.writer.value); showError(""); }
-    catch (e) { showError(`XML 불러오기 실패 (${e.message})`, "서버 폴더에 파일이 없으면 [로컬 미리보기] 또는 [샘플]을 사용하세요."); }
+    catch (e) { showError(`스키마 불러오기 실패 (${e.message})`, "서버 폴더에 .xml/.idl/.msg 파일이 없으면 [로컬 미리보기] 또는 [샘플]을 사용하세요."); }
 };
 byId("dds-xml-file").onchange = async e => {
     const file = e.target.files?.[0]; if (!file) return;
     try { await previewSchema(await file.text(), "로컬 미리보기 · " + file.name); showError(""); }
-    catch (error) { showError(`XML 파싱 오류 (${error.message})`, "올바른 RTI Connext DDS XML 파일인지 확인하세요."); }
+    catch (error) { showError(`스키마 파싱 오류 (${error.message})`, "올바른 DDS XML, OMG IDL(.idl) 또는 ROS .msg 파일인지 확인하세요."); }
     e.target.value = "";
 };
 

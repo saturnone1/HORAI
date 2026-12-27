@@ -110,7 +110,7 @@ enum Cmd {
     /// Build packets and compute checksums without sending
     #[command(subcommand)]
     Packet(PacketCmd),
-    /// Inspect DDS XML
+    /// Inspect DDS schemas (.xml, .idl, .msg)
     #[command(subcommand)]
     Dds(DdsCmd),
     /// Save, run and delete scenarios
@@ -223,10 +223,10 @@ enum SessionCmd {
         /// tcp: how messages are separated [default: lf]
         #[arg(long, value_parser = ["lf", "crlf", "raw", "len2be", "len4be"])]
         framing: Option<String>,
-        /// dds: name of an XML file on the server
+        /// dds: name of an .xml, .idl or .msg file on the server
         #[arg(long)]
         xml: Option<String>,
-        /// dds: local XML file, whose content is sent to the server
+        /// dds: local XML or IDL file, whose content is sent to the server
         #[arg(long, value_name = "FILE", conflicts_with = "xml")]
         xml_file: Option<PathBuf>,
         /// dds: QoS profile of the XML, as Library::Profile, for the writer and the reader
@@ -274,7 +274,7 @@ enum PacketCmd {
 
 #[derive(Subcommand)]
 enum DdsCmd {
-    /// Describe a local XML file, or one on the server when there is no such local file
+    /// Describe a local schema file, or one on the server when there is no such local file
     Schema { xml: String },
 }
 

@@ -94,7 +94,7 @@ pub enum Profile {
         /// Name of a file. Without one, `xml_content` is the document.
         #[serde(default)]
         xml: Option<String>,
-        /// Never reported back: it can be large.
+        /// DDS XML or IDL. Never reported back: it can be large.
         #[serde(default, skip_serializing)]
         xml_content: Option<String>,
         participant: String,

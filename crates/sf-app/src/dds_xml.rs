@@ -1,7 +1,7 @@
-//! Turns what a DDS profile asks for into the one XML file that `sf-dds` opens.
+//! Turns what a DDS profile asks for into the one schema file that `sf-dds` opens.
 
 use sf_core::{Error, Result};
-use sf_dds::xml_schema::{DdsXmlSchema, EndpointBinding};
+use sf_dds::xml_schema::{DdsXmlSchema, EndpointBinding, SchemaFormat};
 use std::{
     fs,
     io::Write,
@@ -32,33 +32,44 @@ impl Source {
         endpoints: Endpoints<'_>,
     ) -> Result<Self> {
         let file = file.unwrap_or_default();
-        let mut xml = match (content, qos) {
+        let mut text = match (content, qos) {
             (None, None) => return Ok(Self::Existing(file.into())),
             (Some(content), _) => content,
             (None, Some(_)) => fs::read_to_string(sf_dds::resolve_xml_path(Path::new(file))?)?,
         };
         // Refused here with a message, rather than by the backend from a file nobody knows.
-        DdsXmlSchema::parse_str(&xml)?;
+        let format = DdsXmlSchema::parse_schema(file, &text)?.format;
+        if format == SchemaFormat::Msg && file.is_empty() {
+            // Its type is named after the file. Anything unknown is taken for this format too.
+            return Err(Error::Config(
+                "xml_content must be DDS XML or IDL; a .msg needs a file on the server".into(),
+            ));
+        }
         if let Some(qos) = qos {
-            xml = if crate::dds_backend() == "connext" {
-                replace_qos(&xml, endpoints, qos)?
+            if format != SchemaFormat::Xml {
+                return Err(Error::Config(
+                    "a QoS override needs DDS XML, the only format with QoS profiles".into(),
+                ));
+            }
+            text = if crate::dds_backend() == "connext" {
+                replace_qos(&text, endpoints, qos)?
             } else {
-                declare_with_qos(&xml, endpoints, qos)?
+                declare_with_qos(&text, endpoints, qos)?
             };
         }
-        Self::generate(&xml)
+        Self::generate(&text, format)
     }
 
-    fn generate(xml: &str) -> Result<Self> {
+    fn generate(text: &str, format: SchemaFormat) -> Result<Self> {
         static COUNT: AtomicU64 = AtomicU64::new(0);
         let n = COUNT.fetch_add(1, Ordering::Relaxed);
-        let name = format!("horai-dds-{}-{n}.xml", std::process::id());
+        let name = format!("horai-dds-{}-{n}.{}", std::process::id(), format.as_str());
         let path = std::env::temp_dir().join(name);
         // Left behind by a process that crashed and had the same id.
         let _ = fs::remove_file(&path);
         let mut file = fs::File::create_new(&path)?;
         let source = Self::Generated(path);
-        file.write_all(xml.as_bytes())?;
+        file.write_all(text.as_bytes())?;
         Ok(source)
     }
 
@@ -335,5 +346,18 @@ mod tests {
         drop(source);
         assert!(!path.exists());
         assert!(Source::prepare(None, Some("<dds".into()), None, endpoints("", "")).is_err());
+    }
+
+    #[test]
+    fn other_formats() {
+        let prepare =
+            |text: &str, qos| Source::prepare(None, Some(text.into()), qos, endpoints("T", ""));
+        let idl = "module M { struct T { long id; }; };";
+        let source = prepare(idl, None).unwrap();
+        let schema = DdsXmlSchema::parse_file(source.path()).unwrap();
+        assert_eq!(schema.format, SchemaFormat::Idl);
+        assert_eq!(schema.resolve_writer("T").type_name, "M::T");
+        assert!(prepare(idl, Some("Q::Fast")).is_err());
+        assert!(prepare("int32 id\n", None).is_err());
     }
 }

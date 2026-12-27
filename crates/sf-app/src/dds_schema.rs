@@ -91,6 +91,7 @@ pub struct EndpointInfo {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SchemaInfo {
     pub source: String,
+    pub format: &'static str,
     pub domain_id: u16,
     pub types: Vec<TypeInfo>,
     pub enums: Vec<EnumInfo>,
@@ -100,11 +101,14 @@ pub struct SchemaInfo {
     pub resolved_writer: Option<EndpointInfo>,
     pub readers: Vec<EndpointInfo>,
     pub qos_profiles: Vec<QosProfileInfo>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// Clients may only name operator-provisioned files: no directories, URLs or traversal.
 pub fn valid_file_name(name: &str) -> bool {
-    name.ends_with(".xml")
+    let lower = name.to_ascii_lowercase();
+    (lower.ends_with(".xml") || lower.ends_with(".idl") || lower.ends_with(".msg"))
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
@@ -113,7 +117,7 @@ pub fn valid_file_name(name: &str) -> bool {
 /// Reads the file a DDS session with the same `xml` would use.
 pub fn read_file(name: &str) -> Result<String> {
     if !valid_file_name(name) {
-        return Err(Error::Config("invalid xml filename".into()));
+        return Err(Error::Config("invalid DDS schema filename".into()));
     }
     Ok(std::fs::read_to_string(sf_dds::resolve_xml_path(
         Path::new(name),
@@ -124,13 +128,13 @@ pub fn load(name: &str) -> Result<SchemaInfo> {
     parse(&read_file(name)?, name)
 }
 
-/// Describes XML text; `source` is only a label.
-pub fn parse(xml: &str, source: &str) -> Result<SchemaInfo> {
-    parse_for_writer(xml, source, None)
+/// Describes DDS schema text (`.xml`, `.idl`, or `.msg`); `source` is used for format detection and display.
+pub fn parse(text: &str, source: &str) -> Result<SchemaInfo> {
+    parse_for_writer(text, source, None)
 }
 
-pub fn parse_for_writer(xml: &str, source: &str, writer: Option<&str>) -> Result<SchemaInfo> {
-    let schema = DdsXmlSchema::parse_str(xml)?;
+pub fn parse_for_writer(text: &str, source: &str, writer: Option<&str>) -> Result<SchemaInfo> {
+    let schema = DdsXmlSchema::parse_schema(source, text)?;
     // The maps also hold short aliases of scoped names; the definition knows its full name.
     let mut types: Vec<_> = schema
         .structs
@@ -180,6 +184,7 @@ pub fn parse_for_writer(xml: &str, source: &str, writer: Option<&str>) -> Result
     qos_profiles.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(SchemaInfo {
         source: source.to_owned(),
+        format: schema.format.as_str(),
         domain_id: schema.domain_id,
         types,
         enums,
@@ -196,6 +201,7 @@ pub fn parse_for_writer(xml: &str, source: &str, writer: Option<&str>) -> Result
         }),
         readers: endpoints(schema.readers.iter()),
         qos_profiles,
+        warnings: schema.warnings,
     })
 }
 
@@ -302,5 +308,52 @@ fn scalar(schema: &DdsXmlSchema, member: &MemberDef, depth: usize, left: &mut us
             }
         }
         _ => json!(0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_xml_idl_and_msg_filenames_only() {
+        assert!(valid_file_name("DDSSim.xml"));
+        assert!(valid_file_name("horai_sample.idl"));
+        assert!(valid_file_name("RobotCmd.msg"));
+        assert!(!valid_file_name("../secret.idl"));
+        assert!(!valid_file_name("dir/file.idl"));
+        assert!(!valid_file_name("notes.txt"));
+    }
+
+    #[test]
+    fn parses_idl_and_msg_into_schema_info_with_samples_and_warnings() {
+        let idl = r#"
+        module demo {
+            enum Kind { A = 0, B = 1 };
+            struct Telemetry {
+                @key unsigned long id;
+                Kind kind;
+                string<32> label;
+                float vec[2];
+            };
+        };
+        "#;
+        let info = parse_for_writer(idl, "demo.idl", Some("demo::Telemetry")).unwrap();
+        assert_eq!(info.format, "idl");
+        assert_eq!(info.domain_id, 0);
+        assert_eq!(info.types.len(), 1);
+        assert_eq!(info.types[0].name, "demo::Telemetry");
+        assert_eq!(info.types[0].sample["kind"], "A");
+        assert_eq!(info.types[0].sample["vec"], json!([0.0, 0.0]));
+        assert!(info.warnings.iter().any(|w| w.contains("@key")));
+        let bound = info.resolved_writer.expect("resolved writer");
+        assert_eq!(bound.topic, "Telemetry");
+        assert_eq!(bound.type_name, "demo::Telemetry");
+
+        let msg = "uint32 seq\nstring text\nfloat64[2] coords\n";
+        let minfo = parse(msg, "Ping.msg").unwrap();
+        assert_eq!(minfo.format, "msg");
+        assert_eq!(minfo.types[0].name, "Ping");
+        assert_eq!(minfo.types[0].sample["coords"], json!([0.0, 0.0]));
     }
 }

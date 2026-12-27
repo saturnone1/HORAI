@@ -664,7 +664,7 @@ fn check_xml_name(name: &str) -> ApiResult<()> {
     }
     Err(ApiError::bad(
         "invalid_file_name",
-        "expected the name of an .xml file, without directories",
+        "expected the name of an .xml, .idl or .msg file, without directories",
     ))
 }
 
@@ -679,7 +679,7 @@ async fn read_schema(Params(query): Params<FileQuery>) -> ApiResult<Json<SchemaI
     check_xml_name(&file).map_err(|e| e.field("file"))?;
     blocking(move || {
         let xml = dds_schema::read_file(&file)
-            .map_err(|_| ApiError::not_found("DDS XML file", &file).field("file"))?;
+            .map_err(|_| ApiError::not_found("DDS schema file", &file).field("file"))?;
         parse_xml(&xml, &file, query.writer.as_deref())
     })
     .await?

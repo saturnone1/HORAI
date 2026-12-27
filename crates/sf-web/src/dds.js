@@ -837,6 +837,26 @@ window.HORAI_DDS = (function () {
         return state.sessionTopics?.topics || [];
     }
 
+    function subscribableTopics() {
+        return allSessionTopics().filter(tp => tp.subscribe != null);
+    }
+
+    // A starting JSON sample for a topic of the connected session, from its type.
+    function topicSampleJson(topic) {
+        const tp = allSessionTopics().find(x => x.topic === topic);
+        const info = tp ? findType(tp.type) : null;
+        return JSON.stringify(info ? info.sample : {}, null, 2);
+    }
+
+    // "Reliable · Transient local · Keep last 10": the QoS a topic side runs with, on one line.
+    function qosBrief(qos) {
+        if (!qos) return "";
+        const rel = qos.reliability === "reliable" ? t("qosReliable") : t("qosBestEffort");
+        const dur = { volatile: t("qosVolatile"), transient_local: t("qosTransientLocal"), transient: t("qosTransient"), persistent: t("qosPersistent") }[qos.durability] || qos.durability;
+        const hist = qos.history_depth == null ? t("qosKeepAll") : t("qosKeepLast", { n: qos.history_depth });
+        return [rel, dur, hist].join(" · ");
+    }
+
     function renderLiveBar() {
         const bar = byId("dds-live-bar");
         if (!bar) return;
@@ -1506,6 +1526,9 @@ window.HORAI_DDS = (function () {
         buildConnectProfile,
         canConnect,
         publishableTopics,
+        subscribableTopics,
+        topicSampleJson,
+        qosBrief,
         currentPublishRequest,
         onSessionOpened,
         onSessionClosed,

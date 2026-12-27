@@ -537,7 +537,7 @@ impl Worker {
 }
 
 /// Removes whitespace between tokens and keeps everything else, including key order.
-fn compact_json(text: &str) -> serde_json::Result<String> {
+pub(crate) fn compact_json(text: &str) -> serde_json::Result<String> {
     serde_json::from_str::<serde::de::IgnoredAny>(text)?;
     let (mut quoted, mut escaped) = (false, false);
     Ok(text

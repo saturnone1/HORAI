@@ -122,6 +122,11 @@ pub fn page() -> String {
                         <button type="button" id="error-close" title=t("dismiss") aria-label=t("dismiss") inner_html=CLOSE></button>
                     </div>
 
+                    <div id="sessions-box" class="sessions-strip" hidden>
+                        <span class="strip-lbl">{t("openSessions")}</span>
+                        <div id="sessions" class="saved-chips"></div>
+                    </div>
+
                     <div id="opts-drawer" class="opts-drawer" hidden>
                         <fieldset id="tcp-drawer" class="transport-drawer">
                             <span class="strip-lbl">"프레이밍"</span>
@@ -225,7 +230,7 @@ pub fn page() -> String {
                         </div>
 
                         <div class="stream-acts">
-                            <span class="count-num" id="total" title="총 프레임 수">"0"</span>
+                            <span class="count-num" id="total" title=t("totalHint")>"0"</span>
                             <button type="button" id="rec-quick" class="btn-soft rec-btn" title="수동 송수신을 시나리오 스텝으로 자동 기록" aria-pressed="false">"● 녹화"</button>
                             <button type="button" id="pause" class="btn-soft" title=t("pauseHint") aria-pressed="false">
                                 <span class="ico" inner_html=PAUSE></span><span id="pause-text">{t("pause")}</span>

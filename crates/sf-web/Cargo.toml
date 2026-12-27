@@ -9,16 +9,15 @@ connext = ["sf-app/connext"]
 
 [dependencies]
 sf-app = { path = "../sf-app" }
+sf-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-axum = { version = "0.8", features = ["ws"] }
+serde_path_to_error = "0.1"
+axum = "0.8"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+getrandom = "0.3"
 leptos = { version = "0.8", features = ["ssr"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
-
-[dev-dependencies]
-futures-util = { version = "0.3", features = ["sink"] }
-tokio = { version = "1", features = ["time"] }
-tokio-tungstenite = "0.29"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 
 [lints]
 workspace = true

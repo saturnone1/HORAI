@@ -38,6 +38,27 @@ $env:PATH = "$env:NDDSHOME\lib\x64Win64VS2017;$env:PATH"
 cargo test -p sf-dds --features connext
 ```
 
+### HTTP API (`/api/v1`)
+
+Everything the browser UI does is available over HTTP. The UI, scripts and AI agents watch and drive the same sessions.
+
+```sh
+cargo run -p sf-web        # http://127.0.0.1:3210, prints where the token file is
+AUTH="Authorization: Bearer $(cat <token file>)"; API=http://127.0.0.1:3210/api/v1
+curl -H "$AUTH" $API/sessions -d '{"transport":"udp","bind":"127.0.0.1:0","target":"127.0.0.1:9001"}'
+curl -H "$AUTH" $API/sessions/<id>/send -d '{"req_id":"a1","text":"PING"}'
+curl -H "$AUTH" -N "$API/sessions/<id>/events?filter=rx"
+```
+
+The endpoints are listed in [`README.ko.md`](README.ko.md) and in `crates/sf-web/src/api.rs`. Errors are always `{"code","message","field","retryable"}`, some with `details`.
+
+| Variable | Meaning |
+|---|---|
+| `HORAI_ADDR` | Address and port, `127.0.0.1:3210` by default; loopback only |
+| `HORAI_API_TOKEN` | Sets the token. Otherwise the file `api-token` is created in the data directory |
+| `HORAI_NO_AUTH=1` | Turns the token check off. Host and Origin are still checked |
+| `HORAI_DATA_DIR` | Where the token and the scenarios are kept |
+
 ## Legacy application (.NET)
 
 The full guide, including Docker, Kubernetes and integration tests, is in [`legacy/README.md`](legacy/README.md).

@@ -38,6 +38,41 @@ $env:PATH = "$env:NDDSHOME\lib\x64Win64VS2017;$env:PATH"
 cargo test -p sf-dds --features connext
 ```
 
+### HTTP API (`/api/v1`)
+
+브라우저 화면이 쓰는 기능은 모두 HTTP로도 쓸 수 있습니다. 같은 세션을 화면과 스크립트·AI 에이전트가 함께 보고 조작합니다.
+
+```sh
+cargo run -p sf-web        # http://127.0.0.1:3210, 토큰 파일의 위치를 출력합니다
+AUTH="Authorization: Bearer $(cat <토큰 파일>)"; API=http://127.0.0.1:3210/api/v1
+curl -H "$AUTH" $API/sessions -d '{"transport":"udp","bind":"127.0.0.1:0","target":"127.0.0.1:9001"}'
+curl -H "$AUTH" $API/sessions/<id>/send -d '{"req_id":"a1","text":"PING"}'
+curl -H "$AUTH" -N "$API/sessions/<id>/events?filter=rx"
+```
+
+| 경로 | 기능 |
+|---|---|
+| `GET /interfaces` | 네트워크 어댑터 |
+| `GET·POST /sessions`, `GET·DELETE /sessions/{id}` | 세션. `DELETE ?keep_log=true`는 로그를 남깁니다 |
+| `POST /sessions/{id}/send` | `text`·`json`·`hex`·`blocks` 중 하나, 선택: `checksum`, `to`, `req_id` |
+| `GET /sessions/{id}/frames?after=&filter=&limit=`, `…/frames/{seq}/dissection` | 프레임과 디섹션 |
+| `GET /sessions/{id}/events?after=&filter=` | SSE. `Last-Event-ID`로 이어받습니다 |
+| `GET /sessions/{id}/stats`, `…/export?format=csv\|json` | 통계, 내보내기 |
+| `POST /packets/build`, `/packets/checksum`, `GET /filters/check?filter=` | 조립, 체크섬, 필터 검사 |
+| `GET /dds/schema?file=`, `POST /dds/schema` | 서버의 XML 파일 또는 본문의 XML |
+| `GET·POST /scenarios`, `GET·DELETE /scenarios/{name}` | 저장된 시나리오 |
+| `POST /sessions/{id}/scenarios/run`, `GET /runs/{id}?wait_ms=`, `POST /runs/{id}/stop\|pause\|resume` | 시나리오 실행 |
+| `GET /sessions/{id}/record`, `POST …/record/start\|stop` | 녹화 |
+
+오류는 항상 `{"code","message","field","retryable"}`이며 일부에는 `details`가 붙습니다.
+
+| 환경 변수 | 뜻 |
+|---|---|
+| `HORAI_ADDR` | 주소와 포트. 기본 `127.0.0.1:3210`, 루프백만 가능 |
+| `HORAI_API_TOKEN` | 토큰을 직접 지정. 없으면 데이터 폴더의 `api-token` 파일을 만들어 씁니다 |
+| `HORAI_NO_AUTH=1` | 토큰 검사를 끕니다. Host·Origin 검사는 유지됩니다 |
+| `HORAI_DATA_DIR` | 토큰과 시나리오를 두는 폴더 |
+
 ## 레거시 앱 (.NET)
 
 Docker, Kubernetes, 통합 검사를 포함한 전체 안내는 [`legacy/README.ko.md`](legacy/README.ko.md)에 있습니다.

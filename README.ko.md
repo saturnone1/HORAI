@@ -1,8 +1,8 @@
-# Signal Forge
+# HORAI
 
 **한국어** · [English](README.md)
 
-> 메시지를 발행·구독하고 들여다보는 작업 도구입니다. DDS, MAK RTI(HLA), TCP, UDP를 지원하도록 Rust로 다시 작성하는 중이며, 현재 쓸 수 있는 웹 앱은 [`legacy/`](legacy/README.ko.md)의 .NET 버전입니다.
+> **HORAI**(호라이, 구 *Signal Forge*) — 계절의 규칙적 변화와 시간의 흐름, 질서를 맡은 그리스 신화의 여신들(에우노미아·디케·에이레네)에서 이름을 딴 통신 테스트 워크벤치입니다. TCP, UDP, RTI Connext DDS 및 향후 MAK RTI(HLA) 메시지를 발행·구독·분석·자동화할 수 있으며, 기존 .NET 버전은 [`legacy/`](legacy/README.ko.md)에 유지되어 있습니다.
 
 ![Rust](https://img.shields.io/badge/Rust-rewrite%20in%20progress-B7410E)
 ![RTI Connext DDS](https://img.shields.io/badge/RTI%20Connext%20DDS-7.3.1-0F6CBD)
@@ -17,7 +17,7 @@
 | `crates/sf-udp` | 유니캐스트·멀티캐스트, 루프백 테스트 |
 | `crates/sf-dds` | DDSClient 없이 Connext C API를 직접 사용. 타입·토픽·QoS는 XML로 정의하며 코드 생성이 없음. Windows에서 발행/구독 왕복 1건 확인. `connext` feature 필요 |
 | MAK RTI(HLA) | 설치본을 확보할 때까지 보류, 설계만 있음 |
-| UI, 프로필, 트리거 | 첫 수직 흐름만 구현: `cargo run -p sf-web`(Leptos 화면, TCP/UDP/DDS 송수신 로그). 프로필·트리거는 미이식이며 [`legacy/`](legacy/README.ko.md) 사용 |
+| 웹 UI (`crates/sf-web`) | `cargo run -p sf-web` — NIC 어댑터 선택, TCP 프레이밍·UDP MTU·DDS XML 필드 폼, ComAnalyzer HEX↔ASCII·패킷 빌더·체크섬, Wireshark 3-Pane 디섹터·디스플레이 필터, 시나리오 빌더·실행기·레코더 및 인터랙티브 튜토리얼 투어 지원 |
 
 설계: [`docs/02-design.md`](docs/02-design.md) · 동등성 체크리스트: [`docs/01-legacy-analysis.md`](docs/01-legacy-analysis.md)
 

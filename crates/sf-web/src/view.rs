@@ -2,8 +2,7 @@ use leptos::prelude::*;
 
 const KO: &str = include_str!("ko.json");
 
-const LOGO: &str =
-    r#"<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h4l3-7 5 14 3-7h5"/></svg>"#;
+const LOGO: &str = r#"<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 5.5 A10.5 10.5 0 0 1 25.1 10.75" stroke="currentColor" stroke-width="2.5"/><path d="M25.1 21.25 A10.5 10.5 0 0 1 16 26.5" stroke="currentColor" stroke-width="2.5"/><path d="M6.9 21.25 A10.5 10.5 0 0 1 6.9 10.75" stroke="var(--rx)" stroke-width="2.5"/><path d="M9.5 16 H13 L15 11.5 L17.5 20.5 L19.5 16 H22.5" stroke="var(--ink)" stroke-width="2.2"/></svg>"#;
 const SUN: &str = r#"<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4"/></svg>"#;
 const CLOSE: &str =
     r#"<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>"#;
@@ -48,7 +47,8 @@ pub fn page() -> String {
         <head>
             <meta charset="utf-8"/>
             <meta name="viewport" content="width=device-width, initial-scale=1"/>
-            <title>{format!("Signal Forge — {}", t("workspace"))}</title>
+            <title>{format!("HORAI — {}", t("workspace"))}</title>
+            <link rel="icon" type="image/svg+xml" href="/favicon.svg"/>
             <meta name="color-scheme" content="dark light"/>
             <meta name="theme-color" content="#0d0f12"/>
             <script src="/theme.js"></script>
@@ -63,7 +63,7 @@ pub fn page() -> String {
                 <header class="bezel">
                     <div class="brand">
                         <span class="brand-mark" inner_html=LOGO></span>
-                        <strong translate="no">"Signal Forge"</strong>
+                        <strong translate="no">"HORAI"</strong>
                     </div>
 
                     <fieldset id="profile" class="bezel-controls">

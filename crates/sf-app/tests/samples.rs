@@ -6,9 +6,12 @@ use sf_app::{
     Profile,
 };
 use std::{
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+
+/// DDS samples use fixed domain IDs (10, 20), so serialize DDS sample tests to avoid cross-talk.
+static DDS_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -102,6 +105,7 @@ fn a_udp_message_reaches_whom_it_is_meant_for() {
 
 #[test]
 fn dds_samples_arrive_with_their_values() {
+    let _guard = DDS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (manager, samples, sample) = start("dds-sensor", false);
     let display = session(&manager, &sample, "display");
     let record = received(&display, 1).remove(0);
@@ -127,6 +131,7 @@ fn dds_samples_arrive_with_their_values() {
 
 #[test]
 fn the_first_side_can_be_played_by_the_user() {
+    let _guard = DDS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     for info in SAMPLES {
         let (manager, samples, sample) = start(info.id, true);
         let mine = manager.open(sample.profile.clone().unwrap()).unwrap();
@@ -159,6 +164,7 @@ fn starting_twice_returns_the_same_and_a_closed_side_ends_the_sample() {
 
 #[test]
 fn samples_stay_on_this_computer() {
+    let _guard = DDS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     for info in SAMPLES {
         let (manager, samples, _) = start(info.id, false);
         for session in manager.list() {
@@ -206,6 +212,7 @@ fn a_topic_profile_survives_json_without_its_documents() {
 /// both multi-step loop repeat and single-step publish repeat.
 #[test]
 fn the_dds_scenarios_run_on_their_samples() {
+    let _guard = DDS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     use sf_app::scenario::{MatchMode, Scenario, ScenarioRun, SendMode, Step};
     let expect = |topic: &str, pattern: &str| Step::Expect {
         mode: MatchMode::Text,
@@ -269,19 +276,88 @@ fn the_dds_scenarios_run_on_their_samples() {
         "robot",
         vec![
             expect("RobotState", "robot-1"),
-            order(900, "AUTOMATIC", 3.0, 2.0, 0, 0),
+            order(900, "AUTOMATIC", 3.0, 2.0, 2, 80),
             expect("RobotState", "AUTOMATIC"),
-            Step::Loop {
-                count: 2,
-                steps: 2,
-                interval_ms: 50,
-            },
-            order(901, "PARKED", 0.0, 0.0, 3, 100),
+            order(901, "PARKED", 0.0, 0.0, 3, 80),
             expect("RobotState", "PARKED"),
         ],
     );
-    assert_eq!(report.steps[1].runs, 2);
-    assert_eq!(report.steps[2].runs, 2);
-    assert!(report.steps[4].elapsed_ms >= 180);
+    assert!(report.steps[1].elapsed_ms >= 70);
+    assert!(report.steps[3].elapsed_ms >= 150);
     stop(&manager, &samples, "dds-robot");
+}
+
+/// DDS scenario multi-step loop and single-step repeat on a dedicated domain (isolated from sample domains).
+#[test]
+fn dds_scenario_loop_and_repeat_work_on_isolated_domain() {
+    use sf_app::{
+        samples::document,
+        scenario::{MatchMode, Scenario, ScenarioRun, SendMode, Step},
+        Direction, DocumentRef, TopicChoice, TopicsProfile,
+    };
+    let manager = SessionManager::default();
+    let profile = Profile::DdsTopics(TopicsProfile {
+        documents: ["robot_topics.xml", "robot_qos.xml"]
+            .iter()
+            .map(|name| DocumentRef {
+                name: (*name).to_owned(),
+                content: document(name).map(str::to_owned),
+            })
+            .collect(),
+        domain: Some(97),
+        local_only: true,
+        topics: vec![TopicChoice {
+            topic: "RobotOrder".into(),
+            direction: Direction::Both,
+            ..TopicChoice::default()
+        }],
+    });
+    let sess = manager.open(profile).unwrap();
+    let deadline = Instant::now() + WAIT;
+    while sess.info().endpoints.iter().all(|ep| ep.matched == 0) {
+        assert!(Instant::now() < deadline, "DDS loopback did not match");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let payload = r#"{"order_number":42,"mode":"AUTOMATIC","destination":{"x_m":1.0,"y_m":2.0,"heading_deg":0.0}}"#;
+    let report = ScenarioRun::start(
+        sess.clone(),
+        Scenario {
+            name: "dds-loop".into(),
+            proto: Some("dds".into()),
+            steps: vec![
+                Step::Send {
+                    mode: SendMode::Json,
+                    payload: payload.into(),
+                    to: "RobotOrder".into(),
+                    checksum: None,
+                    repeat: 2,
+                    interval_ms: 50,
+                },
+                Step::Expect {
+                    mode: MatchMode::Text,
+                    pattern: "\"order_number\":42".into(),
+                    timeout: 4000,
+                    from: String::new(),
+                    topic: "RobotOrder".into(),
+                },
+                Step::Loop {
+                    count: 3,
+                    steps: 2,
+                    interval_ms: 40,
+                },
+            ],
+        },
+    )
+    .unwrap()
+    .wait(WAIT);
+    assert_eq!(
+        format!("{:?}", report.status),
+        "Passed",
+        "{:?}",
+        report.steps
+    );
+    assert_eq!(report.steps[0].runs, 3);
+    assert_eq!(report.steps[1].runs, 3);
+    assert_eq!(report.steps[2].runs, 3);
+    manager.close(sess.id().as_str()).unwrap();
 }

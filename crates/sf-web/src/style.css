@@ -548,24 +548,42 @@ svg { width: 1.05em; height: 1.05em; fill: none; stroke: currentColor; stroke-wi
 .link-btn { margin-left: auto; color: var(--ink-3); font-size: 11px; flex: none }
 .link-btn:hover { color: var(--ink) }
 
-/* Scenario Builder / Runner / Recorder (Borderless Tonal) */
-.sc-body { flex: 1; display: flex; flex-direction: column; gap: 8px; padding: 2px 14px 10px; min-height: 0; overflow: hidden }
-.sc-top, .sc-runbar, .sc-addbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap }
+/* Scenario Builder / Runner / Recorder (Consolidated 1-row bar + 6-dot drag grip) */
+.sc-body { flex: 1; display: flex; flex-direction: column; gap: 7px; padding: 2px 14px 10px; min-height: 0; overflow: hidden }
+.sc-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap }
+.sc-identity { display: flex; align-items: center; gap: 4px; flex: 1 1 170px; min-width: 0 }
+.sc-identity .sel { max-width: 112px; flex: none }
 .sc-name {
-    flex: 1; min-width: 110px; background: var(--bg-2); border: 0; border-radius: 6px;
-    padding: 4px 9px; font: 600 12px var(--sans); color: var(--ink);
+    flex: 1; min-width: 80px; background: var(--bg-2); border: 0; border-radius: 6px;
+    padding: 4px 8px; font: 600 11.5px var(--sans); color: var(--ink);
 }
 .sc-name:focus { background: var(--bg-3); outline: none }
-.sc-summary { margin-left: auto; font: 600 11px var(--mono); color: var(--ink-2); font-variant-numeric: tabular-nums }
+.sc-controls { display: inline-flex; align-items: center; gap: 4px }
+.sc-menu-anchor { position: relative }
+.sc-menu {
+    position: absolute; top: calc(100% + 6px); right: 0; min-width: 136px; z-index: 30;
+    background: var(--bg-2); border-radius: 8px; padding: 4px;
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45), 0 0 0 1px var(--divider);
+    display: flex; flex-direction: column; gap: 2px;
+    transform-origin: top right; animation: popIn 160ms var(--ease);
+}
+.sc-menu button, .sc-menu-file {
+    display: flex; align-items: center; width: 100%; text-align: left;
+    padding: 5px 9px; border-radius: 5px; font: 500 11.5px var(--sans); color: var(--ink-2);
+    cursor: pointer; transition: background-color 120ms, color 120ms;
+}
+.sc-menu button:hover, .sc-menu-file:hover { background: var(--bg-3); color: var(--ink) }
+.sc-summary { font: 600 11px var(--mono); color: var(--ink-3); font-variant-numeric: tabular-nums; white-space: nowrap }
 .sc-summary.pass { color: var(--rx) }
 .sc-summary.fail { color: var(--err-ink) }
 
-.sc-steps { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 6px }
+.sc-steps { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 5px; padding: 2px 0 }
 .sc-step {
-    display: flex; flex-direction: column; gap: 6px;
-    padding: 8px 10px; background: var(--bg-2); border-radius: 8px;
-    transition: background-color 160ms var(--ease);
+    position: relative; display: flex; align-items: flex-start; gap: 6px;
+    padding: 7px 9px 7px 5px; background: var(--bg-2); border-radius: 8px;
+    transition: background-color 150ms var(--ease), opacity 150ms var(--ease);
 }
+.sc-step-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px }
 .sc-step[data-st=running] { background: var(--tx-tint) }
 .sc-step[data-st=fail] { background: var(--err-tint) }
 .sc-step-head { display: flex; align-items: center; gap: 6px; font: 600 11px var(--mono) }
@@ -575,14 +593,53 @@ svg { width: 1.05em; height: 1.05em; fill: none; stroke: currentColor; stroke-wi
 .sc-badge.running { background: var(--tx-tint); color: var(--tx) }
 .sc-badge.pass { background: var(--rx-tint); color: var(--rx) }
 .sc-badge.fail { background: var(--err-tint); color: var(--err-ink) }
-.sc-acts { display: inline-flex; gap: 2px }
-.sc-acts button { background: var(--bg-1); color: var(--ink-2); width: 22px; height: 20px; border-radius: 4px; font-size: 11px }
-.sc-acts button:hover { background: var(--bg-3); color: var(--ink) }
 .sc-step-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap }
 .sc-step-row input, .sc-step-row select { background: var(--bg-1); border: 0; border-radius: 5px; padding: 4px 8px; font: 11.5px var(--mono); color: var(--ink) }
 .sc-step-row input.grow { flex: 1; min-width: 110px }
 .sc-step-row input.num { width: 66px; text-align: right }
 .sc-step-row span { font-size: 11px; color: var(--ink-3) }
+
+/* Compact Segmented Add-Step Bar at bottom of scenario list */
+.sc-addbar {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px;
+    padding: 3px; border-radius: 7px; background: var(--bg-2);
+}
+.sc-add-btn {
+    padding: 4px 6px; border-radius: 5px; font: 600 11px var(--sans); color: var(--ink-2);
+    transition: background-color 140ms var(--ease), color 140ms, transform 120ms;
+}
+.sc-add-btn:hover { background: var(--bg-3); color: var(--ink) }
+.sc-add-btn:active { transform: scale(0.97) }
+
+/* Translucent 6-dot Drag Grip & Drop Insertion Line (shared by Scenario Steps & Packet Builder) */
+.drag-grip {
+    display: grid; place-items: center; width: 18px; min-height: 22px; flex: none;
+    color: var(--ink-2); opacity: 0.36; cursor: grab; border-radius: 4px; padding: 2px 0;
+    transition: opacity 150ms var(--ease), color 150ms var(--ease), background-color 150ms;
+}
+.drag-grip svg { width: 12px; height: 14px; fill: currentColor; stroke: none }
+.sc-step:hover .drag-grip, .b-row:hover .drag-grip, .drag-grip:hover, .drag-grip:focus-visible {
+    opacity: 0.95; color: var(--tx); background: var(--bg-hover);
+}
+.drag-grip:active, .dragging .drag-grip { cursor: grabbing }
+.dragging { opacity: 0.42 }
+.drop-before::before, .drop-after::after {
+    content: ""; position: absolute; left: 6px; right: 6px; height: 2px; border-radius: 2px;
+    background: var(--tx); pointer-events: none; z-index: 5;
+}
+.drop-before::before { top: -3px }
+.drop-after::after { bottom: -3px }
+.b-row { position: relative }
+
+/* Subtle Ghost Delete Button */
+.btn-del {
+    display: grid; place-items: center; width: 22px; height: 22px; border-radius: 5px;
+    color: var(--ink-3); opacity: 0.55; font-size: 13px; line-height: 1; flex: none;
+    transition: opacity 140ms, background-color 140ms, color 140ms, transform 120ms;
+}
+.sc-step:hover .btn-del, .b-row:hover .btn-del, .btn-del:hover, .btn-del:focus-visible { opacity: 1 }
+.btn-del:hover { background: var(--err-tint); color: var(--err-ink) }
+.btn-del:active { transform: scale(0.94) }
 
 /* Right Bottom: Wireshark Dissector & Soft Continuous HEX Range Highlight */
 .insp-pane { flex: 1 1 0; min-height: 180px; display: flex; flex-direction: column; background: var(--bg-1) }

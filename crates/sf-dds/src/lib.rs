@@ -498,4 +498,60 @@ mod tests {
         let got = received.expect("expected IDL RTPS UDPv4 sample within 12s");
         assert_eq!(got, sample);
     }
+
+    #[test]
+    fn rtps_single_session_shares_topic_between_writer_and_reader() {
+        let dir = std::env::temp_dir().join(format!("horai-rtps-shared-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let idl_path = dir.join("loopback.idl");
+        let idl = r#"
+        module shared {
+            struct Echo {
+                unsigned long seq;
+                string<64> msg;
+            };
+        };
+        "#;
+        std::fs::write(&idl_path, idl).unwrap();
+
+        let mut session = rtps::RtpsTransport::open(DdsConfig {
+            xml_path: idl_path,
+            participant: "App::Loopback".into(),
+            writers: vec!["shared::Echo".into()],
+            readers: vec!["shared::Echo".into()],
+        })
+        .expect("single session with writer and reader on same topic must open");
+
+        let sample = serde_json::json!({
+            "seq": 101,
+            "msg": "shared-topic-ok"
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(12);
+        let mut received = None;
+        let mut last_send = Instant::now() - Duration::from_secs(1);
+
+        while Instant::now() < deadline {
+            if last_send.elapsed() >= Duration::from_millis(200) {
+                session
+                    .send("shared::Echo", &Payload::Structured(sample.clone()), None)
+                    .expect("shared-topic send");
+                last_send = Instant::now();
+            }
+            if let Some(Event::Message(msg)) = session
+                .poll(Duration::from_millis(50))
+                .expect("shared-topic poll")
+            {
+                if let Payload::Structured(val) = msg.payload {
+                    received = Some(val);
+                    break;
+                }
+            }
+        }
+
+        session.close().expect("clean close");
+        let _ = std::fs::remove_dir_all(&dir);
+        let got = received.expect("expected loopback sample on shared topic within 12s");
+        assert_eq!(got, sample);
+    }
 }

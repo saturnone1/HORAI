@@ -25,6 +25,7 @@ use dust_dds::listener::NO_LISTENER;
 use dust_dds::publication::data_writer::DataWriter;
 use dust_dds::std_runtime::StdRuntime;
 use dust_dds::subscription::data_reader::DataReader;
+use dust_dds::topic_definition::topic_description::TopicDescription;
 use dust_dds::xtypes::dynamic_type::{
     DynamicType, DynamicTypeMember, ExtensibilityKind, ObjectName, TypeDescriptor,
 };
@@ -151,18 +152,17 @@ impl RtpsTransport {
             )
             .map_err(|e| Error::Backend(format!("RTPS create_participant failed: {e:?}")))?;
 
+        let mut topics: HashMap<String, (String, TopicDescription<StdRuntime>)> = HashMap::new();
+
         let mut writers = HashMap::new();
         for wname in &cfg.writers {
             let binding = schema.resolve_writer(wname);
-            let topic = participant
-                .create_topic::<RawCdr>(
-                    &binding.topic,
-                    &binding.type_name,
-                    QosKind::Default,
-                    NO_LISTENER,
-                    NO_STATUS,
-                )
-                .map_err(|e| Error::Backend(format!("RTPS create_topic failed: {e:?}")))?;
+            let topic = get_or_create_topic(
+                &participant,
+                &mut topics,
+                &binding.topic,
+                &binding.type_name,
+            )?;
 
             let pub_qos = build_publisher_qos(&binding.qos);
             let publisher = participant
@@ -184,15 +184,12 @@ impl RtpsTransport {
         let mut readers = Vec::new();
         for rname in &cfg.readers {
             let binding = schema.resolve_reader(rname);
-            let topic = participant
-                .create_topic::<RawCdr>(
-                    &binding.topic,
-                    &binding.type_name,
-                    QosKind::Default,
-                    NO_LISTENER,
-                    NO_STATUS,
-                )
-                .map_err(|e| Error::Backend(format!("RTPS create_topic failed: {e:?}")))?;
+            let topic = get_or_create_topic(
+                &participant,
+                &mut topics,
+                &binding.topic,
+                &binding.type_name,
+            )?;
 
             let sub_qos = build_subscriber_qos(&binding.qos);
             let subscriber = participant
@@ -235,6 +232,33 @@ impl Drop for RtpsTransport {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+fn get_or_create_topic(
+    participant: &DomainParticipant<StdRuntime>,
+    topics: &mut HashMap<String, (String, TopicDescription<StdRuntime>)>,
+    topic_name: &str,
+    type_name: &str,
+) -> Result<TopicDescription<StdRuntime>> {
+    if let Some((existing_type, existing_topic)) = topics.get(topic_name) {
+        if existing_type != type_name {
+            return Err(Error::Config(format!(
+                "RTPS topic '{topic_name}' already registered with type '{existing_type}', cannot reuse for '{type_name}'"
+            )));
+        }
+        return Ok(existing_topic.clone());
+    }
+    let topic = participant
+        .create_topic::<RawCdr>(
+            topic_name,
+            type_name,
+            QosKind::Default,
+            NO_LISTENER,
+            NO_STATUS,
+        )
+        .map_err(|e| Error::Backend(format!("RTPS create_topic failed: {e:?}")))?;
+    topics.insert(topic_name.to_owned(), (type_name.to_owned(), topic.clone()));
+    Ok(topic)
 }
 
 fn build_publisher_qos(spec: &QosSpec) -> PublisherQos {

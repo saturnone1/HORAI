@@ -41,17 +41,13 @@ pub struct DdsConfig {
 }
 
 /// Finds the DDS schema file (`.xml`, `.idl`, `.msg`) for a configured path: as given, else
-/// among the bundled samples (`legacy/samples/dds`, `docs/samples`). Every reader of the file
-/// uses this, so what is shown is what a session opens.
+/// among the bundled samples (`docs/samples`). Every reader of the file uses this, so what is
+/// shown is what a session opens.
 pub fn resolve_xml_path(path: &Path) -> Result<PathBuf> {
-    [
-        path.to_owned(),
-        Path::new("legacy/samples/dds").join(path),
-        Path::new("docs/samples").join(path),
-    ]
-    .into_iter()
-    .find(|candidate| candidate.is_file())
-    .ok_or_else(|| Error::Config(format!("DDS schema file not found: '{}'", path.display())))
+    [path.to_owned(), Path::new("docs/samples").join(path)]
+        .into_iter()
+        .find(|candidate| candidate.is_file())
+        .ok_or_else(|| Error::Config(format!("DDS schema file not found: '{}'", path.display())))
 }
 
 pub fn capabilities() -> Capabilities {
@@ -312,8 +308,8 @@ mod tests {
 
     #[test]
     fn parses_repo_sample_ddssim_xml() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../legacy/samples/dds/DDSSim.xml");
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/samples/DDSSim.xml");
         if path.is_file() {
             let schema = DdsXmlSchema::parse_file(&path).expect("parse DDSSim.xml");
             assert!(!schema.structs.is_empty(), "expected structs in DDSSim.xml");

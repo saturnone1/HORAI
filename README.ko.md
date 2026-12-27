@@ -2,11 +2,12 @@
 
 **한국어** · [English](README.md)
 
-> **HORAI**(호라이, 구 *Signal Forge*) — 계절의 규칙적 변화와 시간의 흐름, 질서를 맡은 그리스 신화의 여신들(에우노미아·디케·에이레네)에서 이름을 딴 통신 테스트 워크벤치입니다. TCP, UDP, RTI Connext DDS 및 향후 MAK RTI(HLA) 메시지를 발행·구독·분석·자동화할 수 있으며, 기존 .NET 버전은 [`legacy/`](legacy/README.ko.md)에 유지되어 있습니다.
+> **HORAI**(호라이, 구 *Signal Forge*) — 계절의 규칙적 변화와 시간의 흐름, 질서를 맡은 그리스 신화의 여신들(에우노미아·디케·에이레네)에서 이름을 딴 통신 테스트 워크벤치입니다. TCP, UDP, DDS 및 향후 MAK RTI(HLA) 메시지를 발행·구독·분석·자동화할 수 있습니다. DDS는 오픈소스 순수 Rust 구현인 [`dust_dds`](https://crates.io/crates/dust_dds)(DDSI-RTPS)로 동작하므로 상용 SDK가 필요 없으며, RTI Connext DDS는 선택 빌드 기능입니다.
+>
+> 이전 .NET 앱은 [`archive/old-ui`](https://github.com/saturnone1/HORAI/tree/archive/old-ui) 브랜치에 보관되어 있습니다.
 
 ![Rust](https://img.shields.io/badge/Rust-rewrite%20in%20progress-B7410E)
-![RTI Connext DDS](https://img.shields.io/badge/RTI%20Connext%20DDS-7.3.1-0F6CBD)
-![Legacy](https://img.shields.io/badge/legacy-.NET%209%20%2B%20Blazor-512BD4)
+![DDS](https://img.shields.io/badge/DDS-dust__dds%200.13%20%28DDSI--RTPS%29-0F6CBD)
 
 ## 현재 상태
 
@@ -15,23 +16,40 @@
 | `crates/sf-core` | 전송 trait, 기능 표시(capabilities), 메시지 봉투, 프레이밍·코덱 |
 | `crates/sf-tcp` | 클라이언트·서버, 루프백 테스트 |
 | `crates/sf-udp` | 유니캐스트·멀티캐스트, 루프백 테스트 |
-| `crates/sf-dds` | DDSClient 없이 Connext C API를 직접 사용. 타입·토픽·QoS는 XML로 정의하며 코드 생성이 없음. Windows에서 발행/구독 왕복 1건 확인. `connext` feature 필요 |
+| `crates/sf-dds` | 오픈소스 순수 Rust 구현 `dust_dds`로 UDPv4 위에서 DDSI-RTPS 통신. SDK나 네이티브 라이브러리 불필요. 타입·토픽·QoS는 XML로 정의하며 코드 생성이 없고, 타입은 OMG IDL과 ROS `.msg` 파일도 지원. Windows에서 `horai` 프로세스 두 개 사이의 발행/구독 왕복 확인, 다른 DDS 제품과는 시험하지 않음. 선택 사항인 `connext` feature를 켜면 RTI Connext C API를 대신 사용 |
 | MAK RTI(HLA) | 설치본을 확보할 때까지 보류, 설계만 있음 |
 | 웹 UI (`crates/sf-web`) | `cargo run -p sf-web` — NIC 어댑터 선택, TCP 프레이밍·UDP MTU·DDS XML 필드 폼, ComAnalyzer HEX↔ASCII·패킷 빌더·체크섬, Wireshark 3-Pane 디섹터·디스플레이 필터, 시나리오 빌더·실행기·레코더 및 인터랙티브 튜토리얼 투어 지원 |
 | CLI·MCP 서버 (`crates/horai-cli`) | `horai` — 서버 시작, 명령줄, AI 에이전트용 MCP 서버. 모두 `/api/v1` 위에서 동작 |
+
+```mermaid
+flowchart LR
+  browser[브라우저] --> api
+  cli[horai CLI / MCP] --> api
+  api[sf-web<br/>/api/v1] --> app[sf-app]
+  app --> tcp[sf-tcp]
+  app --> udp[sf-udp]
+  app --> dds[sf-dds]
+  dds --> dust[(dust_dds<br/>DDSI-RTPS)]
+  dds -. 선택: connext feature .-> rti[(RTI Connext DDS)]
+```
 
 설계: [`docs/02-design.md`](docs/02-design.md) · 동등성 체크리스트: [`docs/01-legacy-analysis.md`](docs/01-legacy-analysis.md)
 
 ## 빠른 시작 (Rust)
 
-기본 빌드에는 상용 SDK가 필요 없습니다.
+기본 빌드는 DDS에 `dust_dds`를 쓰며 상용 SDK, `NDDSHOME`, 라이선스 파일이 필요 없습니다.
 
 ```sh
 cargo test --workspace
 cargo test -p sf-udp -- --ignored   # 멀티캐스트, 네트워크 환경에 따라 다름
+cargo build --release --workspace   # target/release/horai, sf-web
 ```
 
-RTI Connext DDS와 C 컴파일러(Windows는 MSVC)가 설치되어 있으면 현재 셸에만 경로를 지정해 실행합니다.
+`horai status`는 실행 중인 서버의 DDS 백엔드를 보여 줍니다. `rtps`는 `dust_dds`, `connext`는 RTI Connext입니다.
+
+#### 선택: RTI Connext DDS
+
+`connext` feature는 `dust_dds` 대신 RTI Connext DDS를 사용합니다. 직접 설치한 RTI Connext DDS와 C 컴파일러(Windows는 MSVC)가 필요하며, 경로는 현재 셸에만 지정합니다.
 
 ```powershell
 $env:NDDSHOME = 'C:\path\to\rti_connext_dds-7.3.1'
@@ -137,36 +155,6 @@ OpenCode(`opencode.json`):
 
 `horai`가 `PATH`에 없으면 실행 파일의 전체 경로를 적습니다. 다른 주소의 서버를 쓰려면 `"env": { "HORAI_URL": "..." }`를 추가합니다(OpenCode는 `environment`).
 
-## 레거시 앱 (.NET)
-
-Docker, Kubernetes, 통합 검사를 포함한 전체 안내는 [`legacy/README.ko.md`](legacy/README.ko.md)에 있습니다.
-
-- **메시지 모듈** — 빌드된 C# 모듈을 선택하며, 모듈 DLL과 정확히 대응하는 계약 XML을 `modules/`에 넣고 재시작하면 Signal Forge 재빌드 없이 추가·교체됩니다. DLL/XML 불일치나 모듈 이름 중복은 시작 실패로 처리됩니다.
-- **토픽·QoS** — UI에서 이름, 메시지 타입, 발행/구독 방향, QoS 프로파일을 선택하고 외부 `qos_profiles.xml`을 재빌드 없이 수정합니다. 기존 세션은 생성 당시 설정을 유지하고 저장한 변경은 새 세션에 적용됩니다.
-- **프로필** — `connection.json` 가져오기·내보내기, 버전별 프로필 저장(`data/dds-profiles.json`과 버전별 연결·QoS·계약 스냅샷), 여러 브라우저 동시 편집은 리비전으로 충돌을 감지합니다.
-- **정직한 지연 표시** — RTI가 원본 발행 시각을 제공할 때만 지연을 표시하며, UI 이력은 세션당 최근 50건이지만 누적 개수는 모든 수신 이벤트를 반영합니다.
-- **폐쇄망 배포** — Docker Compose(`legacy/deploy/compose.yaml`)와 오프라인 설치 스크립트가 있는 Kubernetes 번들(`legacy/k8s/`).
-
-```mermaid
-flowchart LR
-  browser[브라우저] --> ui[Blazor + MudBlazor UI]
-  ui --> svc[세션 / 프로필 서비스]
-  svc --> core[DDSClient Core]
-  mods[modules/<br/>DLL + 계약 XML] --> core
-  qos[qos_profiles.xml] --> core
-  core --> rti[(RTI Connext DDS 7.3.1)]
-  svc --> store[(data/ 프로필)]
-```
-
-.NET 9 SDK, 이 저장소와 나란히 놓인 [DDSClient](https://github.com/saturnone1/DDSClient) 저장소와 빌드된 모듈, RTI Connext DDS 7.3.1이 필요합니다. RTI NuGet 패키지는 저장소에 없으므로 설치본에서 먼저 복사하십시오.
-
-```powershell
-cd legacy
-Copy-Item "C:\Program Files\rti_connext_dds-7.3.1\lib\dotnet\Rti.ConnextDds*.nupkg" rti\nupkg\
-dotnet build .\ASAP.csproj --configuration Release
-dotnet run --project .\ASAP.csproj
-```
-
 ## 라이선스
 
-저장소에 라이선스 파일이 없어 기본적으로 모든 권리가 소유자에게 있습니다. RTI Connext DDS, MudBlazor 등 패키지는 각자의 라이선스를 따르며, 라이선스 파일·개인 키·실제 사용자 데이터는 소스 번들에 포함하지 않습니다.
+저장소에 라이선스 파일이 없어 기본적으로 모든 권리가 소유자에게 있습니다. `dust_dds`, RTI Connext DDS 등 패키지는 각자의 라이선스를 따르며, 라이선스 파일·개인 키·실제 사용자 데이터는 소스 번들에 포함하지 않습니다.

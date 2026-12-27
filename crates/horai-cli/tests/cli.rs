@@ -152,10 +152,7 @@ fn commands_without_a_session() {
     assert_eq!(server.ok(&["filter", "rx && frame.len > 3"]), "valid");
     assert_eq!(server.run(&["filter", "rx &&"]).status.code(), Some(1));
 
-    let xml = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../legacy/samples/dds/DDSSim.xml"
-    );
+    let xml = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/samples/DDSSim.xml");
     let schema = server.json(&["dds", "schema", xml]);
     assert!(!schema["types"].as_array().unwrap().is_empty());
     let missing = server.run(&["dds", "schema", "no-such-file.xml"]);
@@ -438,10 +435,7 @@ fn status_and_the_new_session_options() {
         json!(["239.255.1.2", "239.255.1.3"])
     );
 
-    let xml = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../legacy/samples/dds/DDSSim.xml"
-    );
+    let xml = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/samples/DDSSim.xml");
     let dds = [
         "session",
         "create",

@@ -26,12 +26,11 @@ jobs:
           from pathlib import Path
           from xml.etree import ElementTree
           paths = subprocess.check_output(['git','ls-files','-z']).decode().split('\0')
-          xml = [path for path in paths if Path(path).suffix.lower() in {'.csproj','.props','.targets','.xml','.config'} and Path(path).is_file()]
-          assert xml, 'No tracked XML project inputs'
+          xml = [path for path in paths if Path(path).suffix.lower() == '.xml' and Path(path).is_file()]
+          assert xml, 'No tracked XML inputs'
           for path in xml: ElementTree.parse(path)
           print(f'Parsed {len(xml)} XML inputs')
           PYCODE
-          python -m json.tool legacy/appsettings.json >/dev/null
 
   rust:
     name: Rust (${{ matrix.os }})

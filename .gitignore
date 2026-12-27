@@ -31,27 +31,16 @@ README.md
 !.git/packed-refs
 !.git/refs/heads/**
 
-# This repo ships a hand-authored Dockerfile/.dockerignore (offline build) — keep tracked
-!/legacy/Dockerfile
-!/legacy/.dockerignore
-!/legacy/Dockerfile.dockerignore
-
 # A repo should track its own README/LICENSE (VS template wrongly ignores them)
 !/README.md
 !/LICENSE
 
-# RTI Connext (상용) — nupkg와 라이선스는 추적하지 않음. 각자 RTI 설치본에서 복사.
-# 놓는 위치와 방법: legacy/rti/nupkg/PLACE_NUPKG_HERE.txt
-# (packages/의 공개 패키지는 air-gapped offline build를 위해 vendored — 추적 유지)
+# RTI Connext (상용) — 패키지와 라이선스는 추적하지 않음.
 [Rr][Tt][Ii].*.nupkg
 **/rti/nupkg/*.nupkg
 **/rti/license/
 *.rtipkg
 *.run
-
-# legacy app build output and runtime user data
-/legacy/artifacts/
-/legacy/data/
 
 # Rust workspace build output
 /target/

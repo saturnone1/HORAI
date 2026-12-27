@@ -1,6 +1,6 @@
 # 01. 현행(legacy) Signal Forge 분석 — Rust 동등성 체크리스트
 
-기준: `main`(a54a72c) 전체를 `legacy/`로 이동한 상태. 코드 위치는 `legacy/` 기준.
+기준: `main`(a54a72c) 전체를 `legacy/`로 이동한 상태. 코드 위치는 `legacy/` 기준. `legacy/`는 이후 `main`에서 제거했고 `archive/old-ui` 브랜치에 보관한다. 샘플 XML 두 개는 `docs/samples/`로 옮겼다.
 
 ## 1. 한눈에
 

@@ -2,12 +2,43 @@
 
 **한국어** · [English](README.md)
 
-> **HORAI**(호라이, 구 *Signal Forge*) — 계절의 규칙적 변화와 시간의 흐름, 질서를 맡은 그리스 신화의 여신들(에우노미아·디케·에이레네)에서 이름을 딴 통신 테스트 워크벤치입니다. TCP, UDP, DDS 및 향후 MAK RTI(HLA) 메시지를 발행·구독·분석·자동화할 수 있습니다. DDS는 오픈소스 순수 Rust 구현인 [`dust_dds`](https://crates.io/crates/dust_dds)(DDSI-RTPS)로 동작하므로 상용 SDK가 필요 없으며, RTI Connext DDS는 선택 빌드 기능입니다.
+> **HORAI**(호라이, 구 *Signal Forge*) — 계절의 규칙적 변화와 시간의 흐름, 질서를 맡은 그리스 신화의 여신들(에우노미아·디케·에이레네)에서 이름을 딴 **웹 기반 DDS/RTPS·TCP·UDP 통신 테스트 워크벤치**입니다. 브라우저에서 메시지를 발행·구독하고, 단계별 시나리오를 실행하며, 통신 기록과 패킷을 검사할 수 있습니다. CLI와 AI 에이전트용 MCP 서버도 같은 백엔드를 사용합니다.
 >
-> 이전 .NET 앱은 [`archive/old-ui`](https://github.com/saturnone1/HORAI/tree/archive/old-ui) 브랜치에 보관되어 있습니다.
+> DDS는 오픈소스 순수 Rust 구현인 [`dust_dds`](https://crates.io/crates/dust_dds)(DDSI-RTPS)로 동작하므로 상용 SDK가 필요 없으며, RTI Connext DDS는 선택 빌드 기능입니다. 이전 .NET 앱은 [`archive/old-ui`](https://github.com/saturnone1/HORAI/tree/archive/old-ui) 브랜치에 보관되어 있습니다.
 
 ![Rust](https://img.shields.io/badge/Rust-rewrite%20in%20progress-B7410E)
 ![DDS](https://img.shields.io/badge/DDS-dust__dds%200.13%20%28DDSI--RTPS%29-0F6CBD)
+
+[![HORAI 메인 워크벤치 — 실행 중인 DDS/RTPS 샘플과 시나리오](docs/screens/10-main-dds-workbench.png)](docs/screens/10-main-dds-workbench.png)
+<sub>메인 화면: 도메인 20의 `dds-robot/robot` 샘플(`RobotState` 발행 · `RobotOrder` 구독), 6단계 시나리오 통과 결과, 발행 시각·Writer GUID·인스턴스 상태를 포함한 중첩 샘플 상세.</sub>
+
+## 한눈에 보기
+
+- **하나의 브라우저 워크벤치에서 세 가지 프로토콜** — DDS/RTPS 발행·구독, TCP 클라이언트/서버·프레이밍, UDP 유니캐스트/브로드캐스트/멀티캐스트·MTU 확인
+- **코드 생성·상용 SDK 없는 DDS** — QoS 및 토픽·타입 XML 문서(타입은 OMG IDL·ROS `.msg`도 지원)를 읽어 적용 QoS를 미리 보고, 스키마 기반 폼으로 발행하며 매칭 수·QoS 불일치를 확인
+- **프로토콜별 단계 시나리오** — 송신/기대/대기/반복(DDS는 샘플 발행/대기/샘플 수신 대기), 저장·가져오기/내보내기, 실행·일시정지·재개 및 단계별 통과/실패 표시
+- **기록·필터·검사** — 실시간 메시지 로그, 표현식 필터, CSV/JSON 내보내기, 패킷 디섹션(IPV4/UDP 헤더·HEX 페이로드) 및 연결 오류 진단
+- **바로 시도 가능** — 프로토콜별 원클릭 루프백 샘플과 인터랙티브 가이드, 한국어/영어 UI 전환
+- **자동화 친화적** — 브라우저 UI, `horai` CLI, AI 에이전트용 MCP가 모두 동일한 `/api/v1`을 사용
+
+## 화면 캡처
+
+| **DDS / RTPS — 문서, 토픽, 시나리오** | **TCP — 클라이언트/서버와 시나리오** |
+| :---: | :---: |
+| [![HORAI DDS 구성 화면](docs/screens/11-dds-setup-scenario.png)](docs/screens/11-dds-setup-scenario.png) | [![HORAI TCP 시나리오](docs/screens/12-tcp-scenario.png)](docs/screens/12-tcp-scenario.png) |
+| <sub>`robot_topics.xml`·`robot_qos.xml`을 읽어 `RobotState`/`RobotOrder`를 발행+구독으로 선택하고 저장된 DDS 단계 시나리오를 표시합니다(이 캡처에서는 아직 미연결 상태).</sub> | <sub>TCP 클라이언트 모드의 저장된 루프백 시나리오: TEXT/JSON 송신, 응답 기대, 지연 단계(실행 전 대기 상태).</sub> |
+
+| **UDP — 데이터그램 시나리오와 패킷 인스펙터** |
+| :---: |
+| [![HORAI UDP 인스펙터](docs/screens/13-udp-inspector.png)](docs/screens/13-udp-inspector.png) |
+| <sub>UDP 시나리오 실행에서 `hello all`을 송신했으나 기대한 응답이 시간 초과됨(`1 passed / 1 failed`). 연결 오류 진단과 재구성된 IPv4/UDP 프레임·HEX 페이로드를 인스펙터에서 확인할 수 있습니다.</sub> |
+
+## 특징
+
+- **로컬 우선**: 기본 빌드는 상용 DDS SDK, `NDDSHOME`, 라이선스 파일이 필요 없고 웹 서버는 루프백(`127.0.0.1:3210`)에만 바인딩합니다. 이전 .NET 배포 맥락에는 에어갭 Kubernetes와 오프라인 NuGet이 포함되었습니다([`docs/01-legacy-analysis.md`](docs/01-legacy-analysis.md) 참고).
+- **한국어 UI + 영어 전환**: 화면 문자열은 `ko.json` / `en.json`으로 관리하며 상단에서 전환합니다.
+- **사람과 에이전트가 쓰는 하나의 백엔드**: 브라우저·CLI·MCP가 같은 `/api/v1`을 호출하므로 한 곳에서 연 세션을 다른 곳에서도 볼 수 있습니다.
+- **Rust 워크스페이스**: 전송 비종속 코어(`sf-core`)와 TCP·UDP·DDS 어댑터로 분리되어 있습니다. WASM 번들은 쓰지 않고 `sf-web`이 Leptos SSR 화면과 정적 JS로 동작합니다.
 
 ## 현재 상태
 
@@ -21,6 +52,8 @@
 | 웹 UI (`crates/sf-web`) | `cargo run -p sf-web` — 한국어/영어 전환을 지원하는 워크벤치. DDS 전용 화면(QoS·토픽 문서 즉시 읽기, 적용 QoS 확인, 중첩 구조체·열거형·시퀀스 발행 폼, 발행 시각·Writer GUID·인스턴스 상태·매칭 수·QoS 불일치 표시, 바이트 도구 제외), TCP 클라이언트/서버·프레이밍, UDP 유니캐스트/브로드캐스트/멀티캐스트·MTU 및 실제 네트워크 전송 확인, 프로토콜별 원클릭 루프백 샘플, 프로토콜별 인터랙티브 튜토리얼 지원 |
 | CLI·MCP 서버 (`crates/horai-cli`) | `horai` — 서버 시작, 명령줄, AI 에이전트용 MCP 서버. 모두 `/api/v1` 위에서 동작 |
 
+### 아키텍처와 기술 스택
+
 ```mermaid
 flowchart LR
   browser[브라우저] --> api
@@ -33,7 +66,7 @@ flowchart LR
   dds -. 선택: connext feature .-> rti[(RTI Connext DDS)]
 ```
 
-설계: [`docs/02-design.md`](docs/02-design.md) · 동등성 체크리스트: [`docs/01-legacy-analysis.md`](docs/01-legacy-analysis.md)
+Rust 1.80+(edition 2021), `axum` HTTP/SSE + Leptos SSR 웹 화면, 기본 DDS 백엔드 `dust_dds` 0.13, 메시지·시나리오 형식은 `serde` / `serde_json`. 설계: [`docs/02-design.md`](docs/02-design.md) · 동등성 체크리스트: [`docs/01-legacy-analysis.md`](docs/01-legacy-analysis.md)
 
 ## 빠른 시작 (Rust)
 
@@ -46,6 +79,17 @@ cargo build --release --workspace   # target/release/horai, sf-web
 ```
 
 `horai status`는 실행 중인 서버의 DDS 백엔드를 보여 줍니다. `rtps`는 `dust_dds`, `connext`는 RTI Connext입니다.
+
+### 첫 사용 예 (브라우저)
+
+```sh
+cargo run -p sf-web        # http://127.0.0.1:3210, 토큰 파일의 위치를 출력합니다
+```
+
+1. 브라우저에서 `http://127.0.0.1:3210`을 열고 **샘플** → 루프백 샘플(예: `robot_topics.xml`·`robot_qos.xml`을 불러오는 *배달 로봇 제어*)을 선택하거나, DDS 화면에서 직접 XML 문서를 불러옵니다.
+2. 토픽과 방향을 고른 뒤 발행·구독하거나, **시나리오** 탭에서 프로토콜별 예제 단계를 불러와 **실행**으로 단계별 통과/실패를 확인합니다.
+3. 로그를 필터링·일시정지하고, 프레임을 선택해 인스펙터에서 보거나 CSV/JSON으로 내보냅니다.
+4. 처음에는 **가이드**의 프로토콜별 튜토리얼을 따라 해 볼 수 있습니다.
 
 #### 선택: RTI Connext DDS
 
@@ -88,7 +132,7 @@ curl -H "$AUTH" -N "$API/sessions/<id>/events?filter=rx"
 | `POST /sessions/{id}/scenarios/run`, `GET /runs?session=`, `GET /runs/{id}?wait_ms=`, `POST /runs/{id}/stop\|pause\|resume` | 시나리오 실행과 이력(최근 100개, 서버 재시작 전까지) |
 | `GET /sessions/{id}/record`, `POST …/record/start?mode=new\|append`, `…/record/stop` | 녹화 |
 
-오류는 항상 `{"code","message","field","retryable"}`이며 일부에는 `details`가 붙습니다.
+오류는 항상 `{"code","message","field","retryable"}`이며 일부에는 `details`가 붙습니다. 전체 엔드포인트는 `crates/sf-web/src/api.rs`에도 정의되어 있습니다.
 
 | 환경 변수 | 뜻 |
 |---|---|
@@ -164,6 +208,22 @@ OpenCode(`opencode.json`):
 
 `horai`가 `PATH`에 없으면 실행 파일의 전체 경로를 적습니다. 다른 주소의 서버를 쓰려면 `"env": { "HORAI_URL": "..." }`를 추가합니다(OpenCode는 `environment`).
 
+## 호환성과 검증 상태
+
+| 항목 | 상태 |
+|---|---|
+| Rust 툴체인 | 1.80+(edition 2021), 기본 feature 빌드에 DDS SDK 불필요 |
+| CI(`.github/workflows/ci.yml`) | Ubuntu·Windows에서 `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` 및 추적 XML 파싱 검사 |
+| TCP / UDP | 루프백에서 클라이언트/서버·유니캐스트/브로드캐스트/멀티캐스트 테스트. `--ignored` 멀티캐스트 테스트는 네트워크 환경에 따라 다름 |
+| DDS / RTPS | `dust_dds` 0.13, UDPv4. Windows에서 `horai` 프로세스 두 개 사이의 발행/구독 왕복 확인. 다른 DDS 제품과는 **미검증**이며, `dust_dds`가 지원하지 않는 일부 QoS 정책·`@key` 정의는 화면에 보고합니다 |
+| 선택 `connext` | 로컬 RTI Connext DDS 설치와 C 컴파일러 필요, 공개 CI에서는 실행하지 않음 |
+| MAK RTI(HLA) | 설계만 있음, 설치본 확보 후 진행 예정 |
+| 이전 .NET UI | [`archive/old-ui`](https://github.com/saturnone1/HORAI/tree/archive/old-ui) 브랜치 보관, Rust 워크스페이스 빌드에는 포함되지 않음 |
+
 ## 라이선스
 
 저장소에 라이선스 파일이 없어 기본적으로 모든 권리가 소유자에게 있습니다. `dust_dds`, RTI Connext DDS 등 패키지는 각자의 라이선스를 따르며, 라이선스 파일·개인 키·실제 사용자 데이터는 소스 번들에 포함하지 않습니다.
+
+## 기여 안내
+
+이슈와 PR을 환영합니다. PR을 열기 전에 CI와 같은 `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`를 실행하고, 사용자에게 보이는 변경은 `README.md`와 `README.ko.md`를 함께 갱신해 주세요. 자격 증명·개인 키·실제 사용자 데이터·SDK 라이선스 파일은 커밋하지 마세요.

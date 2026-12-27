@@ -51,7 +51,7 @@ fn default_connect_timeout_ms() -> u64 {
 
 /// A peer that takes nothing for this long is dropped. Otherwise one that stopped reading would
 /// hold up all others, and `close`, forever.
-const WRITE_TIMEOUT: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 5000 });
+const WRITE_TIMEOUT: Duration = Duration::from_millis(if cfg!(test) { 1000 } else { 5000 });
 
 type Peers = Arc<Mutex<HashMap<String, TcpStream>>>;
 
@@ -180,6 +180,9 @@ fn resolve(addr: &str) -> Result<SocketAddr> {
 
 fn spawn_reader(sh: &Arc<Shared>, stream: TcpStream) -> Result<()> {
     let peer = stream.peer_addr()?.to_string();
+    // On Windows an accepted socket inherits this from the listener. The timeouts below would
+    // have no effect: reads would spin and writes fail as soon as a buffer is full.
+    stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_millis(50)))?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
     stream.set_nodelay(true).ok();
@@ -553,6 +556,27 @@ mod tests {
         .unwrap();
         assert_eq!(c.connect_timeout_ms, 3000);
         assert!(matches!(c.mode, TcpMode::Client { .. }));
+    }
+
+    #[test]
+    fn a_client_that_reads_late_is_not_dropped() {
+        let mut s = server(Framing::newline_delimited(), Codec::Raw);
+        let mut late = TcpStream::connect(s.local_addr().unwrap()).unwrap();
+        while s.peers().is_empty() {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let reader = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(200));
+            std::io::copy(&mut late, &mut std::io::sink()).unwrap()
+        });
+        const SIZE: usize = 1 << 19;
+        // More than the buffers of a connection hold.
+        for _ in 0..40 {
+            s.send("link", &Payload::Bytes(vec![b'x'; SIZE]), None)
+                .unwrap();
+        }
+        s.close().unwrap();
+        assert_eq!(reader.join().unwrap(), 40 * (SIZE as u64 + 1));
     }
 
     #[test]

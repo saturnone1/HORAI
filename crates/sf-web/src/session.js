@@ -560,7 +560,7 @@ function clearInspector() {
     for (const id of ["insp-copy-text", "insp-copy-hex", "insp-load"]) byId(id).disabled = true;
     byId("insp-meta").textContent = "";
     showInspectorText(t("inspectorEmpty"));
-    byId("sb-field").textContent = transportName() === "dds" ? "" : t("sbFieldHint");
+    byId("sb-field").textContent = "";
     window.HORAI_DDS?.renderSampleDetail(null);
 }
 function showInspectorText(text) {
@@ -708,7 +708,7 @@ function switchDraft(protocol) {
     });
     composerProtocol = protocol;
     const draft = drafts.get(protocol);
-    const mode = draft?.mode ?? (protocol === "dds" ? "form" : "text");
+    const mode = draft?.mode ?? (protocol === "dds" ? "json" : "text");
     const radio = document.querySelector(`input[name=mode][value=${mode}]`);
     if (radio) radio.checked = true;
     input.value = draft?.text ?? "";
@@ -725,17 +725,17 @@ function updateSendAvailability() {
     const dds = transportName() === "dds";
     const hint = byId("send-hint");
     if (dds) {
-        const pubs = window.HORAI_DDS?.publishableTopics() || [];
-        const hasPub = live && pubs.length > 0;
-        const badNum = sendMode() === "form" && [...byId("dds-fields").querySelectorAll("input")].some(i => !i.checkValidity());
-        send.disabled = !hasPub || badNum;
-        hint.hidden = !send.disabled;
-        hint.textContent = !live ? t("sendHintConnect") : !pubs.length ? t("sendHintNoPublish") : t("sendHintBadNumber");
-        byId("repeat-go").disabled = !hasPub && !repeatTimer;
+        const topic = (byId("dds-pub-topic")?.value || window.HORAI_DDS?.state.pubTopic || "").trim();
+        const isForm = sendMode() === "form";
+        const hasTarget = live && topic.length > 0 && (!isForm || !!window.HORAI_DDS?.state.pubValue);
+        const badNum = isForm && [...byId("dds-fields").querySelectorAll("input")].some(i => !i.checkValidity());
+        send.disabled = !hasTarget || badNum;
+        hint.hidden = !badNum;
+        hint.textContent = badNum ? t("sendHintBadNumber") : "";
+        byId("repeat-go").disabled = !hasTarget && !repeatTimer;
     } else {
         send.disabled = !live;
-        hint.hidden = live;
-        hint.textContent = t("sendHintConnect");
+        hint.hidden = true;
         byId("repeat-go").disabled = !live && !repeatTimer;
     }
 }
@@ -753,6 +753,7 @@ function render(state, local) {
     byId("tcp-role-seg").hidden = !tcp;
     byId("udp-mode-seg").hidden = !udp;
     byId("settings-net").hidden = dds;
+    byId("settings-dds").hidden = !dds;
     byId("profile").disabled = locked;
     byId("locked").hidden = !locked;
 
@@ -804,7 +805,7 @@ function render(state, local) {
     byId("mode-hex-wrap").hidden = dds;
     byId("mode-builder-wrap").hidden = dds;
     if (dds && !["form", "json"].includes(sendMode())) {
-        document.querySelector("input[name=mode][value=form]").checked = true;
+        document.querySelector("input[name=mode][value=json]").checked = true;
     } else if (!dds && sendMode() === "form") {
         document.querySelector("input[name=mode][value=text]").checked = true;
     }
@@ -818,19 +819,20 @@ function render(state, local) {
     if (isScenario && !running && !recording) renderScenarioSteps();
 
     byId("udp-override-bar").hidden = !udp;
-    byId("dds-pub-topic-bar").hidden = !dds || !(window.HORAI_DDS?.publishableTopics().length);
+    byId("dds-pub-topic-bar").hidden = !dds;
     byId("dds-form-wrap").hidden = !(dds && activeMode === "form");
     byId("hex-dual-wrap").hidden = !(!dds && activeMode === "hex");
     byId("builder-wrap").hidden = !(!dds && activeMode === "builder");
     byId("checksum-bar").hidden = !(!dds && (activeMode === "hex" || activeMode === "builder"));
     byId("json-tools").hidden = activeMode !== "json";
-    byId("recent-strip").hidden = dds;
+    byId("recent-strip").hidden = dds || store.get("horai-sent", []).length === 0;
     input.hidden = (dds && activeMode === "form") || activeMode === "hex" || activeMode === "builder";
 
     if (dds) {
-        const pubTopic = window.HORAI_DDS?.publishableTopics().find(x => x.topic === window.HORAI_DDS.state.pubTopic);
+        const enteredTopic = (byId("dds-pub-topic")?.value || window.HORAI_DDS?.state.pubTopic || "").trim();
+        const pubTopic = window.HORAI_DDS?.publishableTopics().find(x => x.topic === enteredTopic);
         byId("bytes").textContent = pubTopic ? pubTopic.type : "";
-        byId("codec").textContent = pubTopic ? pubTopic.topic : "DDS";
+        byId("codec").textContent = enteredTopic || "DDS";
         byId("send-label").textContent = t("ddsPublishOnce");
         byId("repeat-go").textContent = repeatTimer ? t("ddsPublishRepeatStop") : t("ddsPublishRepeatStart");
     } else {
@@ -844,13 +846,13 @@ function render(state, local) {
     byId("insp-bytes-wrap").hidden = dds;
     byId("insp-dds-wrap").hidden = !dds;
 
-    // Statusbar
+    // Statusbar (minimal status only; shortcuts live in Tutorial/Help modal)
     byId("sb-proto").textContent = dds
-        ? "DDS · dust_dds (DDSI-RTPS)"
-        : udp ? `${t("udpHelp")} · ${t(uMode === "broadcast" ? "udpBroadcast" : uMode === "multicast" ? "udpMulticast" : "udpUnicast")}`
+        ? "DDS · RTPS"
+        : udp ? `UDP · ${t(uMode === "broadcast" ? "udpBroadcast" : uMode === "multicast" ? "udpMulticast" : "udpUnicast")}`
         : `${tcpRole() === "server" ? t("tcpServerHelp") : t("tcpHelp")} · ${framingName().toUpperCase()}`;
     byId("sb-field").hidden = dds;
-    byId("sb-shortcuts").textContent = dds ? t("sbDdsShortcuts") : t("sbShortcuts");
+    byId("sb-shortcuts").textContent = "";
 
     // Connect button
     const connectText = locked && !own && !busy
@@ -863,15 +865,9 @@ function render(state, local) {
     connect.disabled = busy || (dds && !locked && !window.HORAI_DDS?.canConnect());
     connect.classList.toggle("stop", locked);
     byId("connect-label").textContent = connectText;
-    const ddsConnectBtn = byId("dds-connect-btn");
-    if (ddsConnectBtn) {
-        ddsConnectBtn.disabled = connect.disabled;
-        ddsConnectBtn.classList.toggle("stop", locked);
-        ddsConnectBtn.textContent = connectText;
-    }
 
     updateSendAvailability();
-    byId("run-hint").hidden = live;
+    byId("run-hint").hidden = true;
     byId("sc-run").disabled = !live || running || recording;
     byId("status").dataset.state = state;
     if (dds && live && window.HORAI_DDS?.state.sessionTopics) {
@@ -896,13 +892,12 @@ function renderEmpty() {
     const visible = [...rows.children].some(row => !row.hidden);
     const dds = transportName() === "dds";
     byId("empty").hidden = visible;
-    if (total > 0) { byId("empty-title").textContent = t("noMatch"); byId("empty-body").textContent = t("noMatchBody"); }
+    byId("empty-body").hidden = true;
+    if (total > 0) { byId("empty-title").textContent = t("noMatch"); }
     else if (live) {
         byId("empty-title").textContent = dds ? t("emptyDdsWaitTitle") : t("emptyWaitTitle");
-        byId("empty-body").textContent = dds ? t("emptyDdsWaitBody") : t("emptyWaitBody");
     } else {
         byId("empty-title").textContent = dds ? t("emptyDdsIdleTitle") : t("emptyIdleTitle");
-        byId("empty-body").textContent = dds ? t("emptyDdsIdleBody") : t("emptyIdleBody");
     }
     byId("clear").disabled = byId("export").disabled = total === 0;
 }
@@ -1172,7 +1167,8 @@ function remember(p) {
 }
 function renderRecent() {
     const list = store.get("horai-sent", []);
-    byId("recent-empty").hidden = list.length > 0; byId("recent-clear").hidden = list.length === 0;
+    byId("recent-strip").hidden = list.length === 0 || transportName() === "dds";
+    byId("recent-empty").hidden = true; byId("recent-clear").hidden = list.length === 0;
     byId("recent-list").replaceChildren(...list.map(item => {
         const li = document.createElement("li");
         const load = document.createElement("button"); load.type = "button"; load.className = "chip";
@@ -1609,6 +1605,16 @@ function scTopicInput(value, placeholder, topics, apply) {
     return [el, list];
 }
 
+function scJsonTextarea(step) {
+    const json = document.createElement("textarea");
+    json.className = "sc-json"; json.rows = 3; json.spellcheck = false; json.value = step.payload || "";
+    json.placeholder = "{ }";
+    const check = () => { json.classList.toggle("bad", !!json.value.trim() && !tryParseJson(json.value).ok); };
+    json.oninput = () => { step.payload = json.value; check(); };
+    check();
+    return json;
+}
+
 function scSendRows(step, proto) {
     const rows = [];
     const main = document.createElement("div"); main.className = "sc-step-row";
@@ -1623,21 +1629,24 @@ function scSendRows(step, proto) {
         }
         const fill = document.createElement("button");
         fill.type = "button"; fill.className = "btn-soft compact"; fill.textContent = t("scFillSample");
-        fill.onclick = () => { step.payload = window.HORAI_DDS.topicSampleJson(step.to); renderScenarioSteps(); };
+        fill.onclick = () => {
+            const sample = window.HORAI_DDS.topicSampleJson(step.to);
+            if (sample !== "{}" || !step.payload?.trim()) step.payload = sample;
+            renderScenarioSteps();
+        };
         main.append(fill);
         rows.push(main);
-        const json = document.createElement("textarea");
-        json.className = "sc-json"; json.rows = 3; json.spellcheck = false; json.value = step.payload || "";
-        json.placeholder = "{ }";
-        const check = () => { json.classList.toggle("bad", !!json.value.trim() && !tryParseJson(json.value).ok); };
-        json.oninput = () => { step.payload = json.value; check(); };
-        check();
-        const jrow = document.createElement("div"); jrow.className = "sc-step-row"; jrow.append(json);
+        const jrow = document.createElement("div"); jrow.className = "sc-step-row"; jrow.append(scJsonTextarea(step));
         rows.push(jrow);
     } else {
-        main.append(scSelect(["text", "json", "hex"].map(m => [m, m.toUpperCase()]), step.mode || "text", v => { step.mode = v; }),
-            scInput(step.payload, t("scPayload"), v => { step.payload = v; }));
+        const mode = step.mode || "text";
+        main.append(scSelect(["text", "json", "hex"].map(m => [m, m.toUpperCase()]), mode, v => { step.mode = v; renderScenarioSteps(); }));
+        if (mode !== "json") main.append(scInput(step.payload, t("scPayload"), v => { step.payload = v; }));
         rows.push(main);
+        if (mode === "json") {
+            const jrow = document.createElement("div"); jrow.className = "sc-step-row"; jrow.append(scJsonTextarea(step));
+            rows.push(jrow);
+        }
         if (proto === "udp") {
             const dest = document.createElement("div"); dest.className = "sc-step-row";
             dest.append(scUnit(t("scTo")), scInput(step.to, t("scToUdp"), v => { step.to = v.trim(); }));
@@ -1646,8 +1655,19 @@ function scSendRows(step, proto) {
     }
     const rep = document.createElement("div"); rep.className = "sc-step-row";
     const n = step.repeat || 1;
-    rep.append(scUnit("×"), scNumber(n, 1, 1, v => { if (v > 1) step.repeat = v; else delete step.repeat; }, t("scRepeatTimes"), () => renderScenarioSteps()), scUnit(t("scRepeatUnit")));
-    if (n > 1) rep.append(scUnit(t("scEvery")), scNumber(step.interval_ms || 0, 0, 0, v => { if (v > 0) step.interval_ms = v; else delete step.interval_ms; }, t("scIntervalMs")), scUnit("ms"));
+    const intervalWrap = document.createElement("span");
+    intervalWrap.className = "sc-rep-interval";
+    intervalWrap.hidden = n <= 1;
+    intervalWrap.append(scUnit(t("scEvery")), scNumber(step.interval_ms || 0, 0, 0, v => { if (v > 0) step.interval_ms = v; else delete step.interval_ms; }, t("scIntervalMs")), scUnit("ms"));
+    rep.append(
+        scUnit("×"),
+        scNumber(n, 1, 1, v => {
+            if (v > 1) step.repeat = v; else delete step.repeat;
+            intervalWrap.hidden = v <= 1;
+        }, t("scRepeatTimes")),
+        scUnit(t("scRepeatUnit")),
+        intervalWrap,
+    );
     rows.push(rep);
     return rows;
 }
@@ -1681,11 +1701,17 @@ function scLoopRows(step, idx) {
         const k = Math.min(step.steps || idx || 1, above);
         range.textContent = idx ? (k === 1 ? `#${idx}` : `#${idx - k + 1}–#${idx}`) : "";
     };
-    row.append(scUnit(t("scLoopPre")),
+    row.append(
+        scUnit(t("scLoopPre")),
         scNumber(covered, 1, 1, v => { step.steps = Math.min(v, above); showRange(); }, t("scLoopSteps")),
         scUnit(t("scLoopMid")),
         scNumber(step.count || 2, 1, 2, v => { step.count = v; }, t("scenarioLoopTimes")),
-        scUnit(t("scLoopPost")), range);
+        scUnit(t("scLoopPost")),
+        scUnit(t("scEvery")),
+        scNumber(step.interval_ms || 0, 0, 0, v => { if (v > 0) step.interval_ms = v; else delete step.interval_ms; }, t("scIntervalMs")),
+        scUnit("ms"),
+        range,
+    );
     showRange();
     return [row];
 }
@@ -1699,7 +1725,7 @@ function renderScenarioSteps() {
     byId("sc-count").textContent = String(scSteps.length);
     for (const btn of document.querySelectorAll(".sc-addbar [data-add]")) {
         btn.textContent = "+ " + t(scKey(btn.dataset.add));
-        btn.hidden = proto === "dds" && btn.dataset.add === "loop";
+        btn.hidden = false;
     }
     const list = byId("sc-steps"); list.replaceChildren();
     scSteps.forEach((step, idx) => {

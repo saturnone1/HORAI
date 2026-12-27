@@ -465,3 +465,25 @@ fn expect_can_require_the_source() {
                   {"kind":"expect","pattern":"b","from":"10.9.9.9","timeout":300}]"#;
     assert_eq!(statuses(&start(&session, bad)), [Passed, Failed]);
 }
+
+/// A loop waits `interval_ms` between iterations (not after the final pass).
+#[test]
+fn loop_waits_interval_between_iterations() {
+    let (peer, received) = echo();
+    let manager = SessionManager::default();
+    let session = open(&manager, &peer);
+    let run = start(
+        &session,
+        r#"[{"kind":"send","payload":"beat"},
+            {"kind":"expect","pattern":"beat","timeout":1500},
+            {"kind":"loop","count":3,"steps":2,"interval_ms":80}]"#,
+    );
+    assert_eq!(statuses(&run), [Passed; 3]);
+    let report = run.report();
+    assert_eq!(report.steps[0].runs, 3);
+    assert_eq!(report.steps[2].runs, 3);
+    assert!(report.elapsed_ms >= 150, "elapsed {}", report.elapsed_ms);
+    for _ in 0..3 {
+        assert_eq!(received.recv().unwrap(), b"beat");
+    }
+}

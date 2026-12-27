@@ -97,6 +97,9 @@ pub enum Step {
         /// How many of the steps right above are repeated; 0 means all of them.
         #[serde(default, skip_serializing_if = "is_zero_u32")]
         steps: u32,
+        /// Pause before starting the next iteration in milliseconds.
+        #[serde(default, skip_serializing_if = "is_zero_u64")]
+        interval_ms: u64,
     },
 }
 
@@ -383,10 +386,17 @@ impl Worker {
                     from,
                     topic,
                 } => self.expect(*mode, pattern, from, topic, Duration::from_millis(*timeout)),
-                Step::Loop { count, steps } => {
+                Step::Loop {
+                    count,
+                    steps,
+                    interval_ms,
+                } => {
                     let left = repeats[index].get_or_insert(count.saturating_sub(1));
                     if *left > 0 {
                         *left -= 1;
+                        if *interval_ms > 0 {
+                            self.hold(Duration::from_millis(*interval_ms))?;
+                        }
                         let span = if *steps == 0 {
                             index
                         } else {

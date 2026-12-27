@@ -79,19 +79,19 @@ window.HORAI_SAMPLES = (function () {
             expect("got \"hello group\"", 2000),
             { kind: "loop", count: 2, steps: 1 },
         ],
-        // display (subscriber): three RoomClimate samples arrive
+        // display (subscriber): repeat receiving RoomClimate + delay 3 times
         "dds-sensor": [
             expect("temperature_c", 4000, { topic: "RoomClimate" }),
-            { kind: "delay", ms: 500 },
-            expect("humidity_percent", 4000, { topic: "RoomClimate" }),
-            expect("window_open", 4000, { topic: "RoomClimate" }),
+            { kind: "delay", ms: 300 },
+            { kind: "loop", count: 3, steps: 2, interval_ms: 100 },
         ],
-        // control room: robot state arrives, an order is published, the state follows; a second order is published 3 times
+        // control room: repeat publish RobotOrder + expect RobotState, then repeat-publish PARKED 3 times
         "dds-robot": [
             expect("robot-1", 4000, { topic: "RobotState" }),
             order(900, "AUTOMATIC", 3.0, 2.0),
             expect("AUTOMATIC", 4000, { topic: "RobotState" }),
-            order(901, "PARKED", 0.0, 0.0, { repeat: 3, interval_ms: 500 }),
+            { kind: "loop", count: 2, steps: 2, interval_ms: 200 },
+            order(901, "PARKED", 0.0, 0.0, { repeat: 3, interval_ms: 400 }),
             expect("PARKED", 4000, { topic: "RobotState" }),
         ],
     };

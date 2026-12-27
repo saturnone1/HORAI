@@ -164,6 +164,7 @@ impl DdsTransport {
                         domain: TimeDomain::SourceWallClock,
                         nanos: i64::from(sec) * 1_000_000_000 + i64::from(nsec),
                     }),
+                    sample: None,
                 }))
             }
             _ => Err(Error::Backend(err_string(&err))),

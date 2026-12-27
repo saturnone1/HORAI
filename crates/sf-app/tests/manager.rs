@@ -25,6 +25,8 @@ fn udp(peer: &UdpSocket) -> Profile {
         bind: "127.0.0.1:0".parse().unwrap(),
         target: peer.local_addr().unwrap(),
         multicast: vec![],
+        interface: None,
+        broadcast: false,
     }
 }
 

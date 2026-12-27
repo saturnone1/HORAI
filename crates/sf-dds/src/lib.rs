@@ -19,8 +19,11 @@ use sf_core::{
 };
 
 pub mod cdr;
+pub mod documents;
 pub mod idl_schema;
+mod loopback;
 pub mod msg_schema;
+pub mod qos;
 pub mod rtps;
 pub mod xml_schema;
 
@@ -307,12 +310,15 @@ mod tests {
     }
 
     #[test]
-    fn parses_repo_sample_ddssim_xml() {
-        let path =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/samples/DDSSim.xml");
+    fn parses_repo_sample_robot_topics_xml() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/samples/robot_topics.xml");
         if path.is_file() {
-            let schema = DdsXmlSchema::parse_file(&path).expect("parse DDSSim.xml");
-            assert!(!schema.structs.is_empty(), "expected structs in DDSSim.xml");
+            let schema = DdsXmlSchema::parse_file(&path).expect("parse robot_topics.xml");
+            assert!(
+                !schema.structs.is_empty(),
+                "expected structs in robot_topics.xml"
+            );
         }
     }
 

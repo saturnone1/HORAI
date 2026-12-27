@@ -188,6 +188,10 @@ impl DdsXmlSchema {
             .map_err(|e| Error::Config(format!("invalid DDS XML: {e}")))?;
         let mut schema = Self::default();
 
+        let consts = constants(&doc);
+        let typedefs = typedefs(&doc);
+        let mut bases = Vec::new();
+
         // 1. Parse <types> (enums & structs, preserving module::Name and short Name)
         for node in doc.descendants().filter(|n| n.is_element()) {
             match node.tag_name().name() {
@@ -215,35 +219,40 @@ impl DdsXmlSchema {
                 }
                 "struct" => {
                     if let Some(name) = attr_trimmed(node, "name") {
-                        let members: Vec<MemberDef> = node
-                            .children()
-                            .filter(|c| c.is_element() && c.tag_name().name() == "member")
+                        let members: Vec<MemberDef> = children(node, "member")
                             .filter_map(|c| {
-                                let mname = attr_trimmed(c, "name")?;
-                                let kind =
-                                    attr_trimmed(c, "type").unwrap_or_else(|| "string".into());
-                                let non_basic = attr_trimmed(c, "nonBasicTypeName");
-                                let array_len = attr_trimmed(c, "arrayDimensions").and_then(|s| {
-                                    s.split(',').next()?.trim().parse::<usize>().ok()
-                                });
-                                let is_sequence = c.attribute("sequenceMaxLength").is_some();
-                                Some(MemberDef {
-                                    name: mname,
-                                    kind,
-                                    non_basic,
-                                    array_len,
-                                    is_sequence,
-                                })
+                                let mut member = member(c, &consts, &mut schema.warnings)?;
+                                let place = (c, name.as_str());
+                                expand(
+                                    &mut member,
+                                    &typedefs,
+                                    &consts,
+                                    place,
+                                    &mut schema.warnings,
+                                );
+                                Some(member)
                             })
                             .collect();
+                        let base = attr_trimmed(node, "baseType");
                         let fq = scoped_name(node, &name);
                         let def = StructDef {
                             name: fq.clone(),
                             members,
                         };
+                        if let Some(base) = base {
+                            bases.push((fq.clone(), name.clone(), base));
+                        }
                         schema.structs.insert(fq, def.clone());
                         schema.structs.entry(name).or_insert(def);
                     }
+                }
+                "union" | "valuetype" | "bitmask" | "bitset" => {
+                    let kind = node.tag_name().name();
+                    let name = attr_trimmed(node, "name").unwrap_or_default();
+                    schema.warnings.push(format!(
+                        "line {}: {kind} '{name}' is not supported and was skipped",
+                        line(node)
+                    ));
                 }
                 "qos_profile" => {
                     if let Some(name) = attr_trimmed(node, "name") {
@@ -280,6 +289,7 @@ impl DdsXmlSchema {
             }
         }
 
+        schema.inherit_members(&bases);
         let domains_id = schema.domain_id;
 
         // 2. Parse XML-App-Creation <domain_participant> -> <publisher>/<data_writer> & <subscriber>/<data_reader>
@@ -306,6 +316,68 @@ impl DdsXmlSchema {
         schema.participants = participants(&doc, &schema, domains_id);
 
         Ok(schema)
+    }
+
+    /// Puts the members of base types first, as they are on the wire.
+    fn inherit_members(&mut self, bases: &[(String, String, String)]) {
+        let base_of = |name: &str| bases.iter().find(|(full, _, _)| full == name);
+        let mut whole = Vec::new();
+        for (full, short, base) in bases {
+            let mut members = Vec::new();
+            let mut next = Some(base.clone());
+            let mut seen = vec![full.clone()];
+            while let Some(name) = next.take() {
+                let Some(def) = self.resolve_struct(&name) else {
+                    self.warnings
+                        .push(format!("base type '{name}' of '{full}' is not defined"));
+                    break;
+                };
+                if seen.contains(&def.name) {
+                    break;
+                }
+                seen.push(def.name.clone());
+                members.splice(0..0, def.members.iter().cloned());
+                next = base_of(&def.name).map(|(_, _, base)| base.clone());
+            }
+            if let Some(own) = self.structs.get(full) {
+                members.extend(own.members.iter().cloned());
+            }
+            whole.push((full, short, members));
+        }
+        for (full, short, members) in whole {
+            for key in [full, short] {
+                if let Some(def) = self.structs.get_mut(key).filter(|def| def.name == *full) {
+                    def.members.clone_from(&members);
+                }
+            }
+        }
+    }
+
+    /// Everything that is needed to encode this type is defined.
+    pub fn check_usable(&self, type_name: &str) -> Result<()> {
+        self.validate_type(type_name)?;
+        let mut open = vec![type_name];
+        let mut seen = std::collections::HashSet::new();
+        while let Some(name) = open.pop() {
+            let Some(def) = self.resolve_struct(name) else {
+                return Err(Error::Config(format!("type '{name}' is not defined")));
+            };
+            if !seen.insert(def.name.as_str()) {
+                continue;
+            }
+            for member in def.members.iter().filter(|m| m.kind == "nonBasic") {
+                let target = member.non_basic.as_deref().unwrap_or_default();
+                if self.resolve_struct(target).is_some() {
+                    open.push(target);
+                } else if self.resolve_enum(target).is_none() {
+                    return Err(Error::Config(format!(
+                        "field '{}.{}' uses type '{target}', which is not defined",
+                        def.name, member.name
+                    )));
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn resolve_struct(&self, name: &str) -> Option<&StructDef> {
@@ -413,7 +485,7 @@ impl ParticipantDef {
     }
 }
 
-fn leaf(name: &str) -> &str {
+pub(crate) fn leaf(name: &str) -> &str {
     name.rsplit("::").next().unwrap_or(name)
 }
 
@@ -456,7 +528,7 @@ type Node<'a> = roxmltree::Node<'a, 'a>;
 const WRITERS: (&str, &str) = ("publisher", "data_writer");
 const READERS: (&str, &str) = ("subscriber", "data_reader");
 
-fn children<'a, 'i>(
+pub(crate) fn children<'a, 'i>(
     node: roxmltree::Node<'a, 'i>,
     tag: &'static str,
 ) -> impl Iterator<Item = roxmltree::Node<'a, 'i>> {
@@ -528,7 +600,7 @@ fn with_bases<'a>(node: Node<'a>, all: &[(String, Node<'a>)], kind: &str) -> Vec
 }
 
 /// The first of these elements that has the attribute says what it is.
-fn first_attr(chain: &[Node<'_>], name: &str) -> Option<String> {
+pub(crate) fn first_attr(chain: &[Node<'_>], name: &str) -> Option<String> {
     chain.iter().find_map(|node| attr_trimmed(*node, name))
 }
 
@@ -603,7 +675,7 @@ fn participants(
         .collect()
 }
 
-fn detect_format(source_name: &str, content: &str) -> SchemaFormat {
+pub(crate) fn detect_format(source_name: &str, content: &str) -> SchemaFormat {
     let lower = source_name.trim().to_ascii_lowercase();
     if lower.ends_with(".idl") {
         return SchemaFormat::Idl;
@@ -632,13 +704,120 @@ fn detect_format(source_name: &str, content: &str) -> SchemaFormat {
     }
 }
 
-fn attr_trimmed(node: roxmltree::Node<'_, '_>, name: &str) -> Option<String> {
+fn line(node: roxmltree::Node<'_, '_>) -> u32 {
+    node.document().text_pos_at(node.range().start).row
+}
+
+/// `<const name="MAX" type="long" value="8"/>`, by short and full name.
+fn constants(doc: &roxmltree::Document<'_>) -> HashMap<String, usize> {
+    let mut out = HashMap::new();
+    for node in doc.descendants().filter(|n| n.has_tag_name("const")) {
+        let value = attr_trimmed(node, "value").and_then(|v| v.parse().ok());
+        if let (Some(name), Some(value)) = (attr_trimmed(node, "name"), value) {
+            out.insert(scoped_name(node, &name), value);
+            out.entry(name).or_insert(value);
+        }
+    }
+    out
+}
+
+fn typedefs<'a>(doc: &'a roxmltree::Document<'a>) -> HashMap<String, Node<'a>> {
+    let mut out = HashMap::new();
+    for node in doc.descendants().filter(|n| n.has_tag_name("typedef")) {
+        if let Some(name) = attr_trimmed(node, "name") {
+            out.insert(scoped_name(node, &name), node);
+            out.entry(name).or_insert(node);
+        }
+    }
+    out
+}
+
+/// Elements of `3`, `2,3`, `MAX` or `(Module::MAX)`.
+fn dimensions(text: &str, consts: &HashMap<String, usize>) -> Option<usize> {
+    text.split(',').try_fold(1usize, |total, part| {
+        let part = part.trim().trim_matches(['(', ')']).trim();
+        let size = part.parse().ok().or_else(|| {
+            let known = consts.get(part).or_else(|| consts.get(leaf(part)));
+            known.copied()
+        })?;
+        total.checked_mul(size)
+    })
+}
+
+/// A `<member>` or `<typedef>`, which describe a type the same way.
+fn member(
+    node: roxmltree::Node<'_, '_>,
+    consts: &HashMap<String, usize>,
+    warnings: &mut Vec<String>,
+) -> Option<MemberDef> {
+    let name = attr_trimmed(node, "name")?;
+    let array = attr_trimmed(node, "arrayDimensions");
+    let array_len = array.as_deref().and_then(|text| {
+        let size = dimensions(text, consts);
+        if size.is_none() {
+            warnings.push(format!(
+                "line {}: the array size '{text}' of '{name}' is not known, so it is read as one value",
+                line(node)
+            ));
+        }
+        size
+    });
+    Some(MemberDef {
+        kind: attr_trimmed(node, "type").unwrap_or_else(|| "string".into()),
+        non_basic: attr_trimmed(node, "nonBasicTypeName"),
+        array_len,
+        is_sequence: node.attribute("sequenceMaxLength").is_some(),
+        name,
+    })
+}
+
+/// Replaces the name of a typedef by what it stands for.
+fn expand(
+    member: &mut MemberDef,
+    typedefs: &HashMap<String, Node<'_>>,
+    consts: &HashMap<String, usize>,
+    (node, owner): (roxmltree::Node<'_, '_>, &str),
+    warnings: &mut Vec<String>,
+) {
+    // A typedef of a typedef ends; one of itself does not.
+    for _ in 0..16 {
+        let Some(target) = member.non_basic.as_deref() else {
+            return;
+        };
+        let alias = typedefs
+            .get(&scoped_name(node, target))
+            .or_else(|| typedefs.get(target))
+            .or_else(|| typedefs.get(leaf(target)));
+        let Some(alias) = alias.and_then(|alias| self::member(*alias, consts, warnings)) else {
+            return;
+        };
+        let nested = (member.is_sequence || member.array_len.is_some())
+            && (alias.is_sequence || alias.array_len.is_some());
+        if nested && (member.is_sequence || alias.is_sequence) {
+            warnings.push(format!(
+                "line {}: '{owner}.{}' is a sequence of sequences or arrays, which is not supported",
+                line(node),
+                member.name
+            ));
+            return;
+        }
+        member.array_len = match (member.array_len, alias.array_len) {
+            (Some(a), Some(b)) => a.checked_mul(b),
+            (a, b) => a.or(b),
+        };
+        member.is_sequence |= alias.is_sequence;
+        member.kind = alias.kind;
+        member.non_basic = alias.non_basic;
+    }
+}
+
+pub(crate) fn attr_trimmed(node: roxmltree::Node<'_, '_>, name: &str) -> Option<String> {
     node.attribute(name)
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
 }
 
-fn scoped_name(node: roxmltree::Node<'_, '_>, leaf: &str) -> String {
+pub(crate) fn scoped_name(node: roxmltree::Node<'_, '_>, leaf: &str) -> String {
     let mut parts = vec![leaf.to_owned()];
     let mut cur = node.parent();
     while let Some(p) = cur {
@@ -746,7 +925,7 @@ fn merge_qos(
     out
 }
 
-fn child_text(node: roxmltree::Node<'_, '_>, tag: &str) -> Option<String> {
+pub(crate) fn child_text(node: roxmltree::Node<'_, '_>, tag: &str) -> Option<String> {
     node.children()
         .find(|c| c.is_element() && c.tag_name().name() == tag)
         .and_then(|c| c.text())

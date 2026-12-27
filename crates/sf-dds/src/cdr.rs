@@ -32,6 +32,127 @@ pub fn encode_cdr_le(schema: &DdsXmlSchema, type_name: &str, value: &Value) -> R
     Ok(buf)
 }
 
+/// Tells which field of `value` does not fit the type, instead of sending something else.
+/// Missing fields are fine: they get zero, an empty string or the first name of an enum.
+pub fn check_value(schema: &DdsXmlSchema, type_name: &str, value: &Value) -> Result<()> {
+    match schema.resolve_struct(type_name) {
+        Some(st) => check_struct(schema, st, value, "", 0),
+        None => Err(Error::Codec(format!("type '{type_name}' is not defined"))),
+    }
+}
+
+fn check_struct(
+    schema: &DdsXmlSchema,
+    st: &StructDef,
+    value: &Value,
+    path: &str,
+    depth: usize,
+) -> Result<()> {
+    if depth >= MAX_DEPTH {
+        return Err(too_deep());
+    }
+    let Some(fields) = value.as_object() else {
+        let what = if path.is_empty() { "the sample" } else { path };
+        return Err(Error::Codec(format!(
+            "{what} must have the fields of '{}'",
+            st.name
+        )));
+    };
+    let at = |name: &str| {
+        if path.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{path}.{name}")
+        }
+    };
+    if let Some(name) = fields
+        .keys()
+        .find(|name| !st.members.iter().any(|m| m.name == **name))
+    {
+        return Err(Error::Codec(format!(
+            "'{}' has no field '{}'",
+            st.name,
+            at(name)
+        )));
+    }
+    for m in &st.members {
+        let Some(value) = fields.get(&m.name) else {
+            continue;
+        };
+        let path = at(&m.name);
+        if !m.is_sequence && m.array_len.is_none() {
+            check_scalar(schema, m, value, &path, depth)?;
+            continue;
+        }
+        let Some(items) = value.as_array() else {
+            return Err(Error::Codec(format!("{path} must be a list")));
+        };
+        if let Some(size) = m.array_len.filter(|size| items.len() > *size) {
+            return Err(Error::Codec(format!("{path} has room for {size} values")));
+        }
+        for (i, item) in items.iter().enumerate() {
+            check_scalar(schema, m, item, &format!("{path}[{i}]"), depth)?;
+        }
+    }
+    Ok(())
+}
+
+fn check_scalar(
+    schema: &DdsXmlSchema,
+    m: &MemberDef,
+    value: &Value,
+    path: &str,
+    depth: usize,
+) -> Result<()> {
+    let expected = |what: &str| Err(Error::Codec(format!("{path} must be {what}")));
+    let (min, max) = match m.kind.as_str() {
+        "boolean" if value.is_boolean() => return Ok(()),
+        "boolean" => return expected("true or false"),
+        "float32" | "float" | "float64" | "double" if value.is_number() => return Ok(()),
+        "float32" | "float" | "float64" | "double" => return expected("a number"),
+        "byte" | "octet" | "uint8" | "char8" | "char" => (0, i128::from(u8::MAX)),
+        "int8" => (i128::from(i8::MIN), i128::from(i8::MAX)),
+        "int16" | "short" => (i128::from(i16::MIN), i128::from(i16::MAX)),
+        "uint16" | "unsigned short" => (0, i128::from(u16::MAX)),
+        "int32" | "long" => (i128::from(i32::MIN), i128::from(i32::MAX)),
+        "uint32" | "unsigned long" => (0, i128::from(u32::MAX)),
+        "int64" | "long long" => (i128::from(i64::MIN), i128::from(i64::MAX)),
+        "uint64" | "unsigned long long" => (0, i128::from(u64::MAX)),
+        "nonBasic" => {
+            let target = m.non_basic.as_deref().unwrap_or_default();
+            if let Some(en) = schema.resolve_enum(target) {
+                let known = match value {
+                    Value::String(name) => en.values.iter().any(|(known, _)| known == name),
+                    _ => value
+                        .as_i64()
+                        .is_some_and(|n| en.values.iter().any(|(_, v)| i64::from(*v) == n)),
+                };
+                if known {
+                    return Ok(());
+                }
+                let names: Vec<&str> = en.values.iter().map(|(name, _)| name.as_str()).collect();
+                return expected(&format!("one of {}", names.join(", ")));
+            }
+            return match schema.resolve_struct(target) {
+                Some(st) => check_struct(schema, st, value, path, depth + 1),
+                None => Err(Error::Codec(format!(
+                    "{path} has type '{target}', which is not defined"
+                ))),
+            };
+        }
+        _ if value.is_string() => return Ok(()),
+        _ => return expected("text"),
+    };
+    let number = value
+        .as_i64()
+        .map(i128::from)
+        .or_else(|| value.as_u64().map(i128::from));
+    match number {
+        Some(n) if (min..=max).contains(&n) => Ok(()),
+        _ => expected(&format!("a whole number from {min} to {max}")),
+    }
+}
+
 /// Decodes OMG CDR payload bytes (WITHOUT the 4-byte encapsulation header) into JSON.
 pub fn decode_cdr(
     schema: &DdsXmlSchema,

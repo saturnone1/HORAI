@@ -103,6 +103,7 @@ mod tests {
             peer: None,
             received_at: std::time::SystemTime::now(),
             source_time: None,
+            sample: None,
         })
     }
 

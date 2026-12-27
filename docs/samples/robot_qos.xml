@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- QoS document of the "delivery robot" sample. -->
+<dds>
+  <qos_library name="RobotQos">
+    <!-- Nothing may be lost. -->
+    <qos_profile name="Reliable">
+      <datawriter_qos>
+        <reliability><kind>RELIABLE_RELIABILITY_QOS</kind></reliability>
+      </datawriter_qos>
+      <datareader_qos>
+        <reliability><kind>RELIABLE_RELIABILITY_QOS</kind></reliability>
+      </datareader_qos>
+    </qos_profile>
+
+    <!-- Who joins late gets the last states at once. -->
+    <qos_profile name="LatestState" base_name="RobotQos::Reliable">
+      <datawriter_qos>
+        <durability><kind>TRANSIENT_LOCAL_DURABILITY_QOS</kind></durability>
+        <history><kind>KEEP_LAST_HISTORY_QOS</kind><depth>3</depth></history>
+      </datawriter_qos>
+      <datareader_qos>
+        <durability><kind>TRANSIENT_LOCAL_DURABILITY_QOS</kind></durability>
+        <history><kind>KEEP_LAST_HISTORY_QOS</kind><depth>10</depth></history>
+      </datareader_qos>
+    </qos_profile>
+
+    <!-- Each order is delivered, and only while it is fresh. -->
+    <qos_profile name="EveryOrder" base_name="RobotQos::Reliable">
+      <datawriter_qos>
+        <history><kind>KEEP_ALL_HISTORY_QOS</kind></history>
+        <lifespan><duration><sec>30</sec><nanosec>0</nanosec></duration></lifespan>
+      </datawriter_qos>
+      <datareader_qos>
+        <history><kind>KEEP_ALL_HISTORY_QOS</kind></history>
+      </datareader_qos>
+    </qos_profile>
+
+    <!-- For comparison: a subscriber with "Reliable" does not match a publisher with this. -->
+    <qos_profile name="BestEffort">
+      <datawriter_qos>
+        <reliability><kind>BEST_EFFORT_RELIABILITY_QOS</kind></reliability>
+      </datawriter_qos>
+      <datareader_qos>
+        <reliability><kind>BEST_EFFORT_RELIABILITY_QOS</kind></reliability>
+      </datareader_qos>
+    </qos_profile>
+  </qos_library>
+</dds>

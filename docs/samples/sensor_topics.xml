@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Topic document of the "room sensor" sample: one flat type and one topic. -->
+<dds>
+  <types>
+    <struct name="RoomSensor">
+      <member name="sequence" type="uint32"/>
+      <member name="room" type="string" stringMaxLength="32"/>
+      <member name="temperature_c" type="float32"/>
+      <member name="humidity_percent" type="float32"/>
+      <member name="window_open" type="boolean"/>
+    </struct>
+  </types>
+
+  <domain_library name="Home">
+    <domain name="Sensors" domain_id="10">
+      <register_type name="RoomSensor" type_ref="RoomSensor"/>
+      <topic name="RoomClimate" register_type_ref="RoomSensor"/>
+    </domain>
+  </domain_library>
+</dds>

@@ -125,6 +125,34 @@ pub struct Message {
     #[serde(skip, default = "SystemTime::now")]
     pub received_at: SystemTime,
     pub source_time: Option<SourceTime>,
+    /// What DDS says about a sample besides its data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample: Option<SampleInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SampleInfo {
+    pub topic: String,
+    /// GUID of the data writer, as hex.
+    pub writer: Option<String>,
+    /// `alive`, `disposed` or `no_writers`.
+    pub instance_state: InstanceState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstanceState {
+    Alive,
+    Disposed,
+    NoWriters,
+}
+
+/// Which side of a topic a DDS status is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    Publish,
+    Subscribe,
 }
 
 /// Serialized as `{"state": "warning", "detail": ...}`.
@@ -140,6 +168,30 @@ pub enum Status {
     /// DDS publication/subscription matched. Not meaningful for TCP/UDP.
     Matched {
         endpoint: String,
+        count: u32,
+    },
+    /// How many data readers (for `publish`) or data writers a topic is matched with now.
+    #[serde(rename = "peers")]
+    Peers {
+        topic: String,
+        side: Side,
+        count: u32,
+    },
+    /// Another participant has this topic with QoS that does not fit, so no data flows.
+    #[serde(rename = "qos_mismatch")]
+    QosMismatch {
+        topic: String,
+        side: Side,
+        /// Names of the policies, such as `reliability`.
+        policies: Vec<String>,
+        /// Endpoints refused so far.
+        count: u32,
+    },
+    /// Nothing was sent or received for longer than the deadline of the QoS.
+    #[serde(rename = "deadline_missed")]
+    DeadlineMissed {
+        topic: String,
+        side: Side,
         count: u32,
     },
     Warning(String),

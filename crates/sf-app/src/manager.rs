@@ -9,7 +9,9 @@ use crate::{
     filter::Filter,
     frame::Frame,
     packet::{self, Block, Checksum, Packet, Span},
-    parse_hex, Data, Profile, Session, SessionEvent,
+    parse_hex,
+    scenario::compact_json,
+    Data, Profile, Session, SessionEvent,
 };
 use serde::{Deserialize, Serialize};
 use sf_core::{Error, Result, Status};
@@ -31,6 +33,8 @@ const COMMAND_QUEUE: usize = 64;
 const BATCH: usize = 64;
 /// Records handed to a subscriber at once.
 const PAGE: usize = 256;
+/// Payload bytes after which a frame page ends early, because JSON multiplies them.
+const FRAME_PAGE_BYTES: usize = 4 << 20;
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Unique across server restarts, so a stale id never reaches an unrelated session.
@@ -52,7 +56,7 @@ impl fmt::Display for SessionId {
 
 #[derive(Debug, Clone, Copy)]
 pub struct ManagerConfig {
-    /// Sessions kept at once, including ended ones nobody has closed yet.
+    /// Sessions kept at once. The oldest ended ones make room for new ones.
     pub max_sessions: usize,
     /// Records kept per session.
     pub max_records: usize,
@@ -173,8 +177,8 @@ pub struct SessionInfo {
     pub last_seq: u64,
 }
 
-/// `{"req_id": "a1", "text": "..."}`, `{"hex": "48 65"}` or `{"blocks": [...]}`, with optional
-/// `"checksum": "crc16m"` and `"to": "ip:port"`.
+/// `{"req_id": "a1", "text": "..."}`, `{"json": ...}`, `{"hex": "48 65"}` or `{"blocks": [...]}`,
+/// with optional `"checksum": "crc16m"` and `"to": "ip:port"`.
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SendRequest {
@@ -182,6 +186,9 @@ pub struct SendRequest {
     /// the ids of commands still in flight in the same session.
     pub req_id: Option<String>,
     pub text: Option<String>,
+    /// JSON text, checked and sent without insignificant whitespace but otherwise unchanged. Any
+    /// value that is not a string is taken as the document itself.
+    pub json: Option<serde_json::Value>,
     pub hex: Option<String>,
     pub blocks: Option<Vec<Block>>,
     /// Computed over the payload and appended to it.
@@ -202,17 +209,22 @@ impl SendRequest {
         self
     }
 
-    fn packet(&self) -> Result<Packet> {
-        let mut bytes = match (&self.text, &self.hex, &self.blocks) {
-            (Some(text), None, None) => text.as_bytes().to_vec(),
-            (None, Some(hex), None) => parse_hex(hex)?,
-            (None, None, Some(blocks)) => {
+    /// The payload this command sends.
+    pub fn packet(&self) -> Result<Packet> {
+        let mut bytes = match (&self.text, &self.json, &self.hex, &self.blocks) {
+            (Some(text), None, None, None) => text.as_bytes().to_vec(),
+            (None, Some(serde_json::Value::String(text)), None, None) => compact_json(text)
+                .map_err(|e| Error::Codec(format!("invalid JSON: {e}")))?
+                .into_bytes(),
+            (None, Some(value), None, None) => value.to_string().into_bytes(),
+            (None, None, Some(hex), None) => parse_hex(hex)?,
+            (None, None, None, Some(blocks)) => {
                 return packet::build(blocks, self.checksum)
                     .map_err(|e| Error::Codec(e.to_string()))
             }
             _ => {
                 return Err(Error::Config(
-                    "command needs exactly one of text, hex or blocks".into(),
+                    "command needs exactly one of text, json, hex or blocks".into(),
                 ))
             }
         };
@@ -319,6 +331,8 @@ pub struct FramePage {
     pub missed: u64,
     /// The session has ended.
     pub closed: bool,
+    /// There is more to read while `cursor` is below this.
+    pub last_seq: u64,
 }
 
 struct Job {
@@ -679,27 +693,30 @@ impl SessionHandle {
         Frame::from_record(self.profile(), self.local_addr(), record)
     }
 
-    /// Up to `limit` messages after `after_seq` that match `filter`.
+    /// Up to `limit` messages after `after_seq` that match `filter`. Large messages end the page
+    /// early; `cursor` tells where to continue.
     pub fn frames(&self, after_seq: u64, limit: usize, filter: &Filter) -> FramePage {
         // Records are shared, so the log is only locked while they are listed.
         let page = self.read(after_seq, usize::MAX);
         let mut frames = Vec::new();
         let mut cursor = after_seq;
+        let mut bytes = 0;
         for record in &page.records {
-            if frames.len() >= limit {
+            if frames.len() >= limit || bytes >= FRAME_PAGE_BYTES {
                 break;
             }
             cursor = record.seq;
-            frames.extend(
-                Frame::from_record(self.profile(), self.local_addr(), record)
-                    .filter(|frame| filter.matches(frame)),
-            );
+            let frame = Frame::from_record(self.profile(), self.local_addr(), record)
+                .filter(|frame| filter.matches(frame));
+            bytes += frame.as_ref().map_or(0, |f| f.data.bytes().len());
+            frames.extend(frame);
         }
         FramePage {
             frames,
             cursor,
             missed: page.missed,
             closed: page.closed,
+            last_seq: page.last_seq,
         }
     }
 
@@ -786,11 +803,11 @@ impl SessionManager {
 
     /// Opens the transport and starts the session. Blocks while connecting.
     pub fn open(&self, profile: Profile) -> Result<SessionHandle> {
-        self.check_capacity(self.sessions().len())?;
+        self.make_room(&mut self.sessions())?;
         let session = profile.clone().open()?;
         // Connecting may take seconds, so the list is not locked meanwhile and is checked again.
         let mut sessions = self.sessions();
-        self.check_capacity(sessions.len())?;
+        self.make_room(&mut sessions)?;
         let n = self.created.fetch_add(1, Ordering::Relaxed) + 1;
         let id = SessionId(format!("{}-{n}", self.prefix));
         let handle = SessionHandle::start(id, profile, session, self.config)?;
@@ -798,14 +815,23 @@ impl SessionManager {
         Ok(handle)
     }
 
-    fn check_capacity(&self, open: usize) -> Result<()> {
-        if open >= self.config.max_sessions {
-            return Err(Error::Config(format!(
-                "session limit of {} reached",
-                self.config.max_sessions
-            )));
+    fn make_room(&self, sessions: &mut Vec<SessionHandle>) -> Result<()> {
+        while sessions.len() >= self.config.max_sessions {
+            let Some(ended) = sessions.iter().position(SessionHandle::is_closed) else {
+                return Err(Error::Config(format!(
+                    "session limit of {} reached",
+                    self.config.max_sessions
+                )));
+            };
+            sessions.remove(ended);
         }
         Ok(())
+    }
+
+    /// No session can be opened until one ends.
+    pub fn is_full(&self) -> bool {
+        let sessions = self.sessions();
+        sessions.iter().filter(|s| !s.is_closed()).count() >= self.config.max_sessions
     }
 
     pub fn get(&self, id: &str) -> Option<SessionHandle> {
@@ -821,10 +847,10 @@ impl SessionManager {
         self.sessions().iter().map(SessionHandle::info).collect()
     }
 
-    /// Stops a session, waits until its transport is released and forgets it. `Ok(None)` means
-    /// there is no such session. If the transport does not let go in time the session stays
-    /// listed and closing can be retried. Blocks.
-    pub fn close(&self, id: &str) -> Result<Option<SessionInfo>> {
+    /// Stops a session and waits until its transport is released, but keeps its log readable.
+    /// `Ok(None)` means there is no such session. If the transport does not let go in time this
+    /// can be retried. Blocks.
+    pub fn stop(&self, id: &str) -> Result<Option<SessionInfo>> {
         let Some(session) = self.get(id) else {
             return Ok(None);
         };
@@ -834,8 +860,14 @@ impl SessionManager {
                 "session {id} is still releasing its transport"
             )));
         }
-        self.sessions().retain(|s| s.id().as_str() != id);
         Ok(Some(session.info()))
+    }
+
+    /// Like [`stop`](Self::stop), then forgets the session.
+    pub fn close(&self, id: &str) -> Result<Option<SessionInfo>> {
+        let info = self.stop(id)?;
+        self.sessions().retain(|s| s.id().as_str() != id);
+        Ok(info)
     }
 }
 

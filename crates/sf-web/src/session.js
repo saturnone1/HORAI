@@ -1,5 +1,8 @@
 "use strict";
 
+// The browser UI. Everything it knows about packets, filters, frames, schemas and scenarios comes
+// from /api/v1; this file only shows it and turns clicks into requests.
+
 const byId = id => document.getElementById(id);
 const labels = JSON.parse(document.body.dataset.labels);
 const setup = byId("setup");
@@ -11,8 +14,8 @@ const scroller = byId("scroll");
 const MAX_ENTRIES = 2000;
 const MAX_HELD = 20000;
 const MAX_IN_FLIGHT = 32;
+const ENDED_SESSIONS_SHOWN = 5;
 const encoder = new TextEncoder();
-const decoder = new TextDecoder("utf-8", { fatal: false });
 const store = {
     get(key, fallback) {
         try {
@@ -28,23 +31,62 @@ function readPref(key) {
     return localStorage.getItem(key) ?? (legacy ? localStorage.getItem(legacy) : null);
 }
 
-let socket;
-let peerLabel = "";
-let localEndpoint = "";
-let pending = [];
+/// The session on screen, or null. It stays there after it ended.
+let view = null;
+/// The session on screen is running.
+let live = false;
+/// This tab opened it, so disconnecting ends it. Otherwise it only stops watching.
+let own = false;
+let busy = false;
+/// We asked for the end that is about to be reported.
+let stopping = false;
+let stream = null;
+/// Everything up to this record was cleared from the screen.
+let clearedAt = 0;
+let lastSeq = 0;
+let warnedSeq = 0;
+let filterText = "";
+let inFlight = 0;
 let unseen = 0;
 let paused = false;
 let held = [];
 let queue = [];
 let frame = 0;
 let connectedAt = 0;
-let seq = 0;
+let localAddress = null;
 let selectedRow = null;
-const totals = { tx: 0, txb: 0, rx: 0, rxb: 0 };
-const arrivals = [];
+let selectedSeq = 0;
 const sparkBuckets = new Array(16).fill(0);
 let repeatTimer = 0;
-let repeatLeft = 0;
+
+// ---- API ----------------------------------------------------------------
+
+/// Resolves to the answer, or throws an Error with the code, field and details of the server.
+async function api(method, path, body) {
+    let res;
+    try {
+        res = await fetch("/api/v1" + path, { method, body: typeof body === "object" ? JSON.stringify(body) : body });
+    } catch { throw Object.assign(new Error(labels.lost), { code: "network" }); }
+    if (res.status === 204) return null;
+    const value = await res.json();
+    if (!res.ok) throw Object.assign(new Error(value.message), value);
+    return value;
+}
+const sessionPath = (rest = "", id = view) => "/sessions/" + encodeURIComponent(id) + rest;
+const pause = ms => new Promise(done => setTimeout(done, ms));
+function debounce(ms, act) {
+    let timer = 0;
+    return () => { clearTimeout(timer); timer = setTimeout(act, ms); };
+}
+/// Runs `ask` and hands the answer to `show` unless a newer question was asked meanwhile.
+function latest(ask, show) {
+    let turn = 0;
+    return async (...args) => {
+        const mine = ++turn;
+        const answer = await ask(...args).catch(error => ({ error }));
+        if (mine === turn) show(answer, ...args);
+    };
+}
 
 // ---- helpers ------------------------------------------------------------
 
@@ -54,10 +96,6 @@ const sendMode = () => document.querySelector("input[name=mode]:checked")?.value
 const viewMode = () => document.querySelector("input[name=view]:checked")?.value || "text";
 const deckTab = () => document.querySelector("input[name=decktab]:checked")?.value || "gen";
 const selectedAdapterIp = () => byId("adapter-select")?.value || "0.0.0.0";
-const selectedAdapterLabel = () => {
-    const sel = byId("adapter-select");
-    return sel?.options[sel.selectedIndex]?.text || "0.0.0.0";
-};
 const kib = n => (n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KiB" : (n / 1048576).toFixed(1) + " MiB");
 const group = n => n.toLocaleString("ko-KR");
 
@@ -80,71 +118,21 @@ function clock(millis) {
     const date = new Date(millis);
     return date.toTimeString().slice(0, 8) + "." + String(date.getMilliseconds()).padStart(3, "0");
 }
-function toHex(bytes) {
-    return Array.from(bytes, b => b.toString(16).padStart(2, "0")).join(" ");
-}
-function parseHex(text) {
-    const digits = text.replace(/0x/gi, " ").replace(/[\s,:-]/g, "");
-    if (!digits || digits.length % 2 || !/^[0-9a-f]+$/i.test(digits)) return null;
-    return Uint8Array.from(digits.match(/../g), pair => parseInt(pair, 16));
-}
+const toHex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, "0")).join(" ");
+/// Bytes of the "48 65" form the server uses.
+const hexBytes = hex => (hex ? hex.split(" ").map(pair => parseInt(pair, 16)) : []);
+const printable = b => (b >= 32 && b < 127 ? String.fromCharCode(b) : ".");
 function tryParseJson(text) {
     try { return { ok: true, value: JSON.parse(text) }; } catch { return { ok: false, value: null }; }
 }
-function prettyText(text) {
-    const p = tryParseJson(text);
-    return p.ok ? JSON.stringify(p.value, null, 2) : text;
-}
-function splitHostPort(addr) {
-    if (!addr) return { ip: "127.0.0.1", port: 0 };
-    const idx = addr.lastIndexOf(":");
-    if (idx < 0) return { ip: addr, port: 0 };
-    return { ip: addr.slice(0, idx).replace(/^\[|\]$/g, ""), port: Number(addr.slice(idx + 1)) || 0 };
-}
-function ipv4Bytes(ip) {
-    const parts = (ip || "127.0.0.1").split(".").map(Number);
-    return parts.length === 4 && parts.every(n => Number.isInteger(n) && n >= 0 && n <= 255) ? parts : [127, 0, 0, 1];
-}
+const portOf = address => Number(address.slice(address.lastIndexOf(":") + 1)) || 0;
+const idleOrActive = () => render(live ? "active" : "idle", live ? localAddress : null);
 
-// ---- Checksum Engine (matches sf_app::packet) ---------------------------
-
-function computeChecksum(bytes, algo) {
-    if (algo === "sum8") {
-        let s = 0; for (const b of bytes) s = (s + b) & 0xff;
-        return [s];
-    }
-    if (algo === "sum16") {
-        let s = 0; for (const b of bytes) s = (s + b) & 0xffff;
-        return [(s >> 8) & 0xff, s & 0xff];
-    }
-    if (algo === "xor") {
-        let x = 0; for (const b of bytes) x ^= b;
-        return [x];
-    }
-    if (algo === "crc16m") {
-        let crc = 0xffff;
-        for (const b of bytes) {
-            crc ^= b;
-            for (let i = 0; i < 8; i++) crc = (crc & 1) ? ((crc >>> 1) ^ 0xa001) : (crc >>> 1);
-        }
-        return [crc & 0xff, (crc >> 8) & 0xff]; // Modbus LE wire order
-    }
-    // crc16c (CCITT-FALSE BE)
-    let crc = 0xffff;
-    for (const b of bytes) {
-        crc ^= (b << 8);
-        for (let i = 0; i < 8; i++) crc = (crc & 0x8000) ? (((crc << 1) ^ 0x1021) & 0xffff) : ((crc << 1) & 0xffff);
-    }
-    return [(crc >> 8) & 0xff, crc & 0xff];
-}
-
-// ---- Network Adapters (GET /api/interfaces) -----------------------------
+// ---- Network adapters ---------------------------------------------------
 
 async function loadInterfaces() {
     try {
-        const res = await fetch("/api/interfaces");
-        if (!res.ok) return;
-        const list = await res.json();
+        const list = await api("GET", "/interfaces");
         const sel = byId("adapter-select");
         sel.replaceChildren();
         for (const iface of list) {
@@ -161,12 +149,11 @@ byId("adapter-select").onchange = () => {
     const ip = selectedAdapterIp();
     const bindInput = setup.elements.bind;
     if (bindInput) {
-        const curPort = splitHostPort(bindInput.value).port;
-        bindInput.value = `${ip === "0.0.0.0" ? "0.0.0.0" : ip}:${curPort}`;
+        bindInput.value = `${ip}:${portOf(bindInput.value)}`;
     }
 };
 
-// ---- ComAnalyzer HEX <-> ASCII Dual Sync & Packet Builder ---------------
+// ---- HEX <-> ASCII and packet builder -----------------------------------
 
 const builderBlocks = [
     { kind: "ctrl", ctrl: "02", label: "STX" },
@@ -180,34 +167,6 @@ const CTRL_OPTS = [
     ["04", "EOT (0x04)"], ["06", "ACK (0x06)"], ["15", "NAK (0x15)"],
     ["0d", "CR (0x0D)"], ["0a", "LF (0x0A)"], ["0d 0a", "CRLF (0D 0A)"],
 ];
-
-function blockToBytes(b) {
-    if (b.kind === "ctrl") return Array.from(parseHex(b.ctrl) || []);
-    if (b.kind === "hex") return Array.from(parseHex(b.val || "") || []);
-    if (b.kind === "str") return Array.from(encoder.encode(b.val || ""));
-    if (b.kind === "int") {
-        const n = Number(b.val) || 0;
-        const buf = new ArrayBuffer(4);
-        const dv = new DataView(buf);
-        if (b.intType === "u8") return [n & 0xff];
-        if (b.intType === "u16be") { dv.setUint16(0, n & 0xffff, false); return [dv.getUint8(0), dv.getUint8(1)]; }
-        if (b.intType === "u16le") { dv.setUint16(0, n & 0xffff, true); return [dv.getUint8(0), dv.getUint8(1)]; }
-        if (b.intType === "u32be") { dv.setUint32(0, n >>> 0, false); return [dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3)]; }
-        dv.setUint32(0, n >>> 0, true); return [dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3)];
-    }
-    return [];
-}
-
-function assembleBuilder() {
-    const out = [];
-    const spans = [];
-    for (const b of builderBlocks) {
-        const bytes = blockToBytes(b);
-        spans.push({ name: b.label || b.kind.toUpperCase(), offset: out.length, len: bytes.length, hex: toHex(bytes) });
-        out.push(...bytes);
-    }
-    return { bytes: new Uint8Array(out), spans };
-}
 
 function renderCtrlPreview(bytes) {
     const box = byId("ctrl-preview");
@@ -233,26 +192,52 @@ function renderCtrlPreview(bytes) {
     }
 }
 
-function activeBinaryBytes() {
-    const m = sendMode();
-    if (m === "hex") return parseHex(byId("hex-in").value) || new Uint8Array();
-    if (m === "builder") return assembleBuilder().bytes;
-    return encoder.encode(input.value);
-}
+/// The HEX or builder input as the server sees it: `{size, hex, spans, checksum}` or `{error}`.
+let preview = { size: 0, hex: "", spans: [], checksum: "" };
 
-function updateChecksumBar() {
-    const m = sendMode();
-    if (m !== "hex" && m !== "builder") return;
-    const bytes = activeBinaryBytes();
-    const algo = byId("ck-algo").value;
-    const ck = computeChecksum(bytes, algo);
-    byId("ck-val").textContent = toHex(ck).toUpperCase();
-    if (m === "builder") {
-        const auto = byId("ck-auto").checked;
-        const full = auto ? new Uint8Array([...bytes, ...ck]) : bytes;
-        byId("builder-preview").innerHTML = `조립 프레임 (${full.length} B): <b>${toHex(full) || "(비어 있음)"}</b>`;
-    }
+function binaryRequest(withChecksum = byId("ck-auto").checked) {
+    const request = sendMode() === "hex" ? { hex: byId("hex-in").value } : { blocks: builderBlocks };
+    if (withChecksum) request.checksum = byId("ck-algo").value;
+    return request;
 }
+const isBinary = () => ["hex", "builder"].includes(sendMode());
+
+const refreshPreview = latest(async () => {
+    if (!isBinary() || (sendMode() === "hex" && !byId("hex-in").value.trim())) {
+        return { size: 0, hex: "", spans: [], checksum: "" };
+    }
+    const request = binaryRequest(false);
+    const [packet, sums] = await Promise.all([
+        api("POST", "/packets/build", request),
+        api("POST", "/packets/checksum", { ...request, algorithm: byId("ck-algo").value }),
+    ]);
+    return { ...packet, checksum: sums.checksums[0].hex };
+}, answer => {
+    const failed = answer.error;
+    preview = failed ? { size: 0, hex: "", spans: [], checksum: "", failed } : answer;
+    const bytes = hexBytes(preview.hex);
+    byId("ck-val").textContent = preview.checksum.toUpperCase() || "–";
+    if (sendMode() === "hex") {
+        // The field being typed in is left alone.
+        if (!failed && document.activeElement !== byId("ascii-in")) byId("ascii-in").value = bytes.map(printable).join("");
+        renderCtrlPreview(bytes);
+    } else if (sendMode() === "builder") {
+        const cells = byId("builder-blocks").querySelectorAll(".b-hex");
+        cells.forEach((cell, i) => {
+            const span = preview.spans[i];
+            cell.textContent = span ? toHex(bytes.slice(span.offset, span.offset + span.len)) : "";
+        });
+        const box = byId("builder-preview");
+        if (failed) box.textContent = `블록 ${(failed.details?.block ?? 0) + 1}: ${failed.message}`;
+        else {
+            const full = byId("ck-auto").checked ? [preview.hex, preview.checksum].filter(Boolean).join(" ") : preview.hex;
+            const hex = document.createElement("b"); hex.textContent = full || "(비어 있음)";
+            box.replaceChildren(`조립 프레임 (${hexBytes(full).length} B): `, hex);
+        }
+    }
+    updateByteAndMtu();
+});
+const previewSoon = debounce(60, refreshPreview);
 
 const GRIP_SVG = '<svg viewBox="0 0 10 14" aria-hidden="true"><circle cx="3" cy="2.5" r="1.2"/><circle cx="7" cy="2.5" r="1.2"/><circle cx="3" cy="7" r="1.2"/><circle cx="7" cy="7" r="1.2"/><circle cx="3" cy="11.5" r="1.2"/><circle cx="7" cy="11.5" r="1.2"/></svg>';
 
@@ -340,22 +325,21 @@ function renderBuilderBlocks() {
             sel.onchange = () => { b.intType = sel.value; renderBuilderBlocks(); };
             const inp = document.createElement("input");
             inp.type = "number"; inp.className = "grow"; inp.value = b.val;
-            inp.oninput = () => { b.val = inp.value; updateBuilderHexCell(li, b); };
+            inp.oninput = () => { b.val = inp.value; previewSoon(); };
             li.append(sel, inp);
         } else if (b.kind === "hex") {
             const inp = document.createElement("input");
             inp.className = "grow"; inp.value = b.val; inp.placeholder = "HEX (예: ff 00)";
-            inp.oninput = () => { b.val = inp.value; updateBuilderHexCell(li, b); };
+            inp.oninput = () => { b.val = inp.value; previewSoon(); };
             li.append(inp);
         } else {
             const inp = document.createElement("input");
             inp.className = "grow"; inp.value = b.val; inp.placeholder = "ASCII/UTF-8 문자열";
-            inp.oninput = () => { b.val = inp.value; updateBuilderHexCell(li, b); };
+            inp.oninput = () => { b.val = inp.value; previewSoon(); };
             li.append(inp);
         }
         const hexSpan = document.createElement("span");
         hexSpan.className = "b-hex";
-        hexSpan.textContent = toHex(blockToBytes(b));
         const del = document.createElement("button");
         del.type = "button"; del.className = "btn-del"; del.textContent = "×"; del.title = "삭제";
         del.onclick = () => { builderBlocks.splice(idx, 1); renderBuilderBlocks(); };
@@ -363,45 +347,21 @@ function renderBuilderBlocks() {
         wireDragRow(li, idx, builderDrag, moveBuilderBlock);
         list.append(li);
     });
-    updateByteAndMtu();
-    updateChecksumBar();
+    refreshPreview();
 }
 
-function updateBuilderHexCell(li, b) {
-    li.querySelector(".b-hex").textContent = toHex(blockToBytes(b));
-    updateByteAndMtu();
-    updateChecksumBar();
-}
-
-byId("hex-in").oninput = () => {
-    const bytes = parseHex(byId("hex-in").value);
-    if (bytes) {
-        byId("ascii-in").value = Array.from(bytes, b => (b >= 32 && b < 127 ? String.fromCharCode(b) : ".")).join("");
-        renderCtrlPreview(bytes);
-    } else {
-        renderCtrlPreview(null);
-    }
-    updateByteAndMtu();
-    updateChecksumBar();
-};
-byId("ascii-in").oninput = () => {
-    const bytes = encoder.encode(byId("ascii-in").value);
-    byId("hex-in").value = toHex(bytes);
-    renderCtrlPreview(bytes);
-    updateByteAndMtu();
-    updateChecksumBar();
-};
-byId("ck-algo").onchange = updateChecksumBar;
-byId("ck-auto").onchange = updateChecksumBar;
-byId("ck-insert").onclick = () => {
-    const bytes = activeBinaryBytes();
-    const ck = computeChecksum(bytes, byId("ck-algo").value);
-    const ckHex = toHex(ck);
+byId("hex-in").oninput = previewSoon;
+byId("ascii-in").oninput = () => { byId("hex-in").value = toHex(encoder.encode(byId("ascii-in").value)); previewSoon(); };
+byId("ck-algo").onchange = refreshPreview;
+byId("ck-auto").onchange = refreshPreview;
+byId("ck-insert").onclick = async () => {
+    await refreshPreview();
+    if (!preview.checksum) return;
     if (sendMode() === "hex") {
-        byId("hex-in").value = (byId("hex-in").value.trim() ? byId("hex-in").value.trim() + " " : "") + ckHex;
-        byId("hex-in").oninput();
-    } else if (sendMode() === "builder") {
-        builderBlocks.push({ kind: "hex", val: ckHex, label: byId("ck-algo").value.toUpperCase() });
+        byId("hex-in").value = preview.hex + " " + preview.checksum;
+        refreshPreview();
+    } else {
+        builderBlocks.push({ kind: "hex", val: preview.checksum, label: byId("ck-algo").value.toUpperCase() });
         renderBuilderBlocks();
     }
 };
@@ -417,169 +377,25 @@ for (const btn of document.querySelectorAll(".builder-add [data-badd]")) {
     };
 }
 
-// ---- Wireshark Display Filter Parser & Evaluator ------------------------
+// ---- Display filter -----------------------------------------------------
 
-function tokenizeFilter(str) {
-    const tokens = [];
-    let i = 0;
-    while (i < str.length) {
-        if (/\s/.test(str[i])) { i++; continue; }
-        if (str.startsWith("&&", i)) { tokens.push({ t: "AND" }); i += 2; continue; }
-        if (str.startsWith("||", i)) { tokens.push({ t: "OR" }); i += 2; continue; }
-        if (str.startsWith("==", i)) { tokens.push({ t: "OP", v: "==" }); i += 2; continue; }
-        if (str.startsWith("!=", i)) { tokens.push({ t: "OP", v: "!=" }); i += 2; continue; }
-        if (str.startsWith(">=", i)) { tokens.push({ t: "OP", v: ">=" }); i += 2; continue; }
-        if (str.startsWith("<=", i)) { tokens.push({ t: "OP", v: "<=" }); i += 2; continue; }
-        if (str[i] === ">" || str[i] === "<") { tokens.push({ t: "OP", v: str[i] }); i++; continue; }
-        if (str[i] === "!") { tokens.push({ t: "NOT" }); i++; continue; }
-        if (str[i] === "(") { tokens.push({ t: "LP" }); i++; continue; }
-        if (str[i] === ")") { tokens.push({ t: "RP" }); i++; continue; }
-        if (str[i] === '"' || str[i] === "'") {
-            const q = str[i++]; let v = "";
-            while (i < str.length && str[i] !== q) {
-                if (str[i] === "\\" && i + 1 < str.length) i++;
-                v += str[i++];
-            }
-            if (i >= str.length) throw new Error("닫히지 않은 문자열 따옴표");
-            i++;
-            tokens.push({ t: "STR", v });
-            continue;
-        }
-        let w = "";
-        while (i < str.length && !/[\s()!&|=<>]/.test(str[i])) w += str[i++];
-        if (!w) throw new Error(`'${str[i]}' 하나만으로는 연산자가 아닙니다`);
-        const low = w.toLowerCase();
-        if (low === "and") tokens.push({ t: "AND" });
-        else if (low === "or") tokens.push({ t: "OR" });
-        else if (low === "not") tokens.push({ t: "NOT" });
-        else if (low === "contains") tokens.push({ t: "OP", v: "contains" });
-        else tokens.push({ t: "WORD", v: w });
-    }
-    return tokens;
-}
-
-const KNOWN_FIELDS = new Set([
-    "tcp", "udp", "dds", "tx", "rx", "err",
-    "ip.addr", "ip.src", "ip.dst", "tcp.port", "udp.port", "port",
-    "frame.len", "frame.number", "payload", "hex", "info", "adapter",
-]);
-
-function compileDisplayFilter(expr) {
-    const raw = expr.trim();
-    if (!raw) return { ok: true, fn: () => true };
-    // Plain keyword fallback when no filter operators/known fields exist
-    const looksLikeExpr = /[()!&|=<>]|(\b(and|or|not|contains|tcp|udp|dds|tx|rx|err|ip\.|tcp\.|udp\.|port|frame\.|payload|hex|info|adapter)\b)/i.test(raw);
-    if (!looksLikeExpr) {
-        const needle = raw.toLowerCase();
-        return { ok: true, fn: e => (e.peer + " " + e.text + " " + e.hex).toLowerCase().includes(needle) };
-    }
-    try {
-        const toks = tokenizeFilter(raw);
-        let pos = 0;
-        const peek = () => toks[pos];
-        const parseOr = () => {
-            let left = parseAnd();
-            while (peek()?.t === "OR") { pos++; const right = parseAnd(); const l = left; left = e => l(e) || right(e); }
-            return left;
-        };
-        const parseAnd = () => {
-            let left = parseNot();
-            while (peek()?.t === "AND") { pos++; const right = parseNot(); const l = left; left = e => l(e) && right(e); }
-            return left;
-        };
-        const parseNot = () => {
-            if (peek()?.t === "NOT") { pos++; const inner = parseNot(); return e => !inner(e); }
-            return parseAtom();
-        };
-        const parseAtom = () => {
-            const tk = peek();
-            if (!tk) throw new Error("표현식이 불완전합니다");
-            if (tk.t === "LP") {
-                pos++;
-                const inner = parseOr();
-                if (peek()?.t !== "RP") throw new Error("닫는 괄호 ) 누락");
-                pos++;
-                return inner;
-            }
-            if (tk.t !== "WORD") throw new Error("예상치 못한 토큰");
-            pos++;
-            const field = tk.v.toLowerCase();
-            if (!KNOWN_FIELDS.has(field)) throw new Error("알 수 없는 필드: " + tk.v);
-            if (peek()?.t === "OP") {
-                const op = toks[pos++].v;
-                const valTk = toks[pos++];
-                if (!valTk || (valTk.t !== "WORD" && valTk.t !== "STR")) throw new Error("비교 값 누락");
-                return makeComparator(field, op, valTk.v);
-            }
-            return makeBareCheck(field);
-        };
-        const fn = parseOr();
-        if (pos < toks.length) throw new Error("불필요한 토큰: " + (toks[pos].v || toks[pos].t));
-        return { ok: true, fn };
-    } catch (err) {
-        return { ok: false, error: err.message, fn: () => true };
-    }
-}
-
-function makeBareCheck(f) {
-    if (f === "tcp" || f === "udp" || f === "dds") return e => e.transport === f;
-    if (f === "rx" || f === "tx" || f === "err") return e => e.dir === f;
-    return e => Boolean(fieldValues(e, f).length);
-}
-
-function fieldValues(e, f) {
-    if (f === "ip.src") return [e.srcIp];
-    if (f === "ip.dst") return [e.dstIp];
-    if (f === "ip.addr") return [e.srcIp, e.dstIp];
-    if (f === "tcp.port") return e.transport === "tcp" ? [e.srcPort, e.dstPort] : [];
-    if (f === "udp.port") return e.transport === "udp" ? [e.srcPort, e.dstPort] : [];
-    if (f === "port") return [e.srcPort, e.dstPort];
-    if (f === "frame.len") return [e.size];
-    if (f === "frame.number") return [e.seq];
-    if (f === "payload" || f === "info") return [e.text];
-    if (f === "hex") return [e.hex];
-    if (f === "adapter") return [e.adapter || ""];
-    return [];
-}
-
-function makeComparator(field, op, rhs) {
-    const rhsLow = rhs.toLowerCase();
-    const rhsNum = Number(rhs);
-    return e => {
-        const vals = fieldValues(e, field);
-        return vals.some(v => {
-            if (op === "contains") return String(v).toLowerCase().includes(rhsLow);
-            if (op === "==") return String(v).toLowerCase() === rhsLow || (!Number.isNaN(rhsNum) && Number(v) === rhsNum);
-            if (op === "!=") return String(v).toLowerCase() !== rhsLow;
-            const n = Number(v);
-            if (Number.isNaN(n) || Number.isNaN(rhsNum)) return false;
-            if (op === ">") return n > rhsNum;
-            if (op === ">=") return n >= rhsNum;
-            if (op === "<") return n < rhsNum;
-            if (op === "<=") return n <= rhsNum;
-            return false;
-        });
-    };
-}
-
-let compiledFilter = { ok: true, fn: () => true };
-
+const checkFilter = latest(text => api("GET", "/filters/check?filter=" + encodeURIComponent(text)), (answer, text) => {
+    const error = answer?.error;
+    const wrap = byId("filter-wrap"), errEl = byId("filter-err");
+    wrap.classList.toggle("valid", !!text && !error);
+    wrap.classList.toggle("invalid", !!error);
+    errEl.hidden = !error;
+    errEl.textContent = error ? error.message : "";
+    errEl.title = error?.details ? `${error.details.position + 1}번째 글자` : "";
+    // While the expression is incomplete the last valid one stays in effect.
+    if (error || text === filterText) return;
+    filterText = text;
+    if (view) openStream();
+});
 function updateDisplayFilter() {
-    const raw = byId("query").value;
-    const wrap = byId("filter-wrap");
-    const errEl = byId("filter-err");
-    compiledFilter = compileDisplayFilter(raw);
-    wrap.classList.remove("valid", "invalid");
-    if (raw.trim()) {
-        wrap.classList.add(compiledFilter.ok ? "valid" : "invalid");
-        errEl.hidden = compiledFilter.ok;
-        errEl.textContent = compiledFilter.ok ? "" : compiledFilter.error;
-        byId("filter-clear").hidden = false;
-    } else {
-        errEl.hidden = true;
-        byId("filter-clear").hidden = true;
-    }
-    applyFilter();
+    const text = byId("query").value.trim();
+    byId("filter-clear").hidden = !text;
+    checkFilter(text);
 }
 
 byId("filter-apply").onclick = updateDisplayFilter;
@@ -595,45 +411,7 @@ byId("expr-pop").onclick = e => {
     q.focus();
 };
 
-// ---- Wireshark 3-Pane Dissector + Byte Range Highlight ------------------
-
-function buildWirePacket(entry) {
-    const payloadBytes = entry.hex ? entry.hex.split(" ").filter(Boolean).map(h => parseInt(h, 16)) : [];
-    const srcIpB = ipv4Bytes(entry.srcIp);
-    const dstIpB = ipv4Bytes(entry.dstIp);
-    const isTcp = entry.transport === "tcp";
-    const isUdp = entry.transport === "udp";
-    const ipHeaderLen = 20;
-    const l4Len = isTcp ? 20 : isUdp ? 8 : 0;
-    const totalLen = ipHeaderLen + l4Len + payloadBytes.length;
-
-    const ipHdr = new Uint8Array(20);
-    ipHdr[0] = 0x45; // IPv4, IHL=5
-    ipHdr[2] = (totalLen >> 8) & 0xff; ipHdr[3] = totalLen & 0xff;
-    ipHdr[8] = 64; // TTL
-    ipHdr[9] = isTcp ? 6 : isUdp ? 17 : 0;
-    ipHdr.set(srcIpB, 12);
-    ipHdr.set(dstIpB, 16);
-
-    const l4Hdr = new Uint8Array(l4Len);
-    if (l4Len >= 8) {
-        l4Hdr[0] = (entry.srcPort >> 8) & 0xff; l4Hdr[1] = entry.srcPort & 0xff;
-        l4Hdr[2] = (entry.dstPort >> 8) & 0xff; l4Hdr[3] = entry.dstPort & 0xff;
-        if (isUdp) {
-            const ulen = 8 + payloadBytes.length;
-            l4Hdr[4] = (ulen >> 8) & 0xff; l4Hdr[5] = ulen & 0xff;
-        } else {
-            l4Hdr[12] = 0x50; // Data offset 20B
-            l4Hdr[13] = 0x18; // PSH, ACK
-        }
-    }
-
-    const full = new Uint8Array(totalLen);
-    full.set(ipHdr, 0);
-    full.set(l4Hdr, ipHeaderLen);
-    full.set(payloadBytes, ipHeaderLen + l4Len);
-    return { full, ipOff: 0, ipLen: ipHeaderLen, l4Off: ipHeaderLen, l4Len, payOff: ipHeaderLen + l4Len, payLen: payloadBytes.length };
-}
+// ---- Dissector and byte highlight ---------------------------------------
 
 function highlightRange(name, start, len, nodeEl) {
     for (const el of byId("insp-body").querySelectorAll(".hl, .hl-node")) el.classList.remove("hl", "hl-node");
@@ -646,99 +424,66 @@ function highlightRange(name, start, len, nodeEl) {
     byId("sb-field").textContent = `선택 필드: ${name} (offset 0x${start.toString(16).padStart(4, "0")}, ${len} B)`;
 }
 
-function renderInspector(entry) {
-    const body = byId("insp-body");
-    const has = !!entry;
-    byId("insp-copy-text").disabled = !has;
-    byId("insp-copy-hex").disabled = !has;
-    byId("insp-load").disabled = !has;
-    byId("insp-meta").textContent = has ? `#${entry.seq} (${entry.size} B payload)` : "";
-    body.replaceChildren();
-    if (!has) {
-        const p = document.createElement("p");
-        p.className = "insp-empty";
-        p.textContent = labels.inspectorEmpty;
-        body.append(p);
-        byId("sb-field").textContent = "트리 필드 클릭 시 HEX 바이트 범위 하이라이트";
-        return;
-    }
+function clearInspector() {
+    selectedSeq = 0;
+    for (const id of ["insp-copy-text", "insp-copy-hex", "insp-load"]) byId(id).disabled = true;
+    byId("insp-meta").textContent = "";
+    showInspectorText(labels.inspectorEmpty);
+    byId("sb-field").textContent = "트리 필드 클릭 시 HEX 바이트 범위 하이라이트";
+}
+function showInspectorText(text) {
+    const p = document.createElement("p");
+    p.className = "insp-empty";
+    p.textContent = text;
+    byId("insp-body").replaceChildren(p);
+}
 
-    const pkt = buildWirePacket(entry);
+function treeNode(node, open) {
+    const title = node.value === null ? node.name : `${node.name}: ${node.value}`;
+    const mark = el => { if (node.range) highlightRange(node.name, node.range.offset, node.range.len, el); };
+    if (!node.children) {
+        const leaf = document.createElement("div");
+        leaf.className = "dt-leaf";
+        const s = document.createElement("span"); s.textContent = node.name;
+        const b = document.createElement("b"); b.textContent = node.value ?? "";
+        leaf.append(s, b);
+        leaf.onclick = () => mark(leaf);
+        return leaf;
+    }
+    const det = document.createElement("details");
+    det.open = open;
+    const sum = document.createElement("summary");
+    sum.textContent = title;
+    if (node.synthetic && node.name !== "Frame") {
+        const tag = document.createElement("i"); tag.className = "synthetic-tag"; tag.textContent = "합성 헤더";
+        sum.append(tag);
+    }
+    sum.onclick = () => mark(sum);
+    const kids = document.createElement("div");
+    kids.className = "dt-children";
+    kids.append(...node.children.map(child => treeNode(child, false)));
+    det.append(sum, kids);
+    return det;
+}
+
+const renderInspector = latest(entry => api("GET", sessionPath(`/frames/${entry.seq}/dissection`)), (packet, entry) => {
+    byId("insp-meta").textContent = `#${entry.seq} (${entry.size} B payload)`;
+    if (packet.error) return showInspectorText(packet.error.message);
+    const body = byId("insp-body");
     const tree = document.createElement("div");
     tree.className = "dissect-tree";
-
-    const addSection = (title, start, len, open, leaves) => {
-        const det = document.createElement("details");
-        det.open = open;
-        const sum = document.createElement("summary");
-        sum.textContent = title;
-        sum.onclick = () => highlightRange(title, start, len, sum);
-        det.append(sum);
-        const kids = document.createElement("div");
-        kids.className = "dt-children";
-        for (const [lbl, val, off, l] of leaves) {
-            const leaf = document.createElement("div");
-            leaf.className = "dt-leaf";
-            const s = document.createElement("span"); s.textContent = lbl;
-            const b = document.createElement("b"); b.textContent = val;
-            leaf.append(s, b);
-            leaf.onclick = () => highlightRange(lbl, off, l, leaf);
-            kids.append(leaf);
-        }
-        det.append(kids);
-        tree.append(det);
-    };
-
-    const dirName = entry.dir === "rx" ? "수신 (RX)" : entry.dir === "tx" ? "송신 (TX)" : "오류";
-    addSection(`Frame #${entry.seq}: ${pkt.full.length} bytes on wire (${entry.size} B payload)`, 0, pkt.full.length, false, [
-        ["Direction", dirName, 0, pkt.full.length],
-        ["Arrival Time", clock(entry.millis), 0, pkt.full.length],
-        ["Adapter (NIC)", entry.adapter || "0.0.0.0", 0, pkt.full.length],
-    ]);
-    addSection(`Internet Protocol v4: ${entry.srcIp} → ${entry.dstIp}`, pkt.ipOff, pkt.ipLen, false, [
-        ["Source IP", entry.srcIp, 12, 4],
-        ["Destination IP", entry.dstIp, 16, 4],
-        ["Protocol", entry.transport.toUpperCase(), 9, 1],
-    ]);
-    if (pkt.l4Len > 0) {
-        const l4Name = entry.transport === "tcp" ? "Transmission Control Protocol (TCP)" : "User Datagram Protocol (UDP)";
-        const extra = entry.transport === "tcp"
-            ? ["Framing", (entry.framing || "LF").toUpperCase(), pkt.l4Off + 12, 2]
-            : ["Datagram Length / MTU", `${8 + entry.size} B (${entry.size <= 1472 ? "MTU 안전" : "단편화 주의"})`, pkt.l4Off + 4, 2];
-        addSection(`${l4Name}: ${entry.srcPort} → ${entry.dstPort}`, pkt.l4Off, pkt.l4Len, true, [
-            ["Source Port", String(entry.srcPort), pkt.l4Off, 2],
-            ["Destination Port", String(entry.dstPort), pkt.l4Off + 2, 2],
-            extra,
-        ]);
-    }
-
-    // Payload leaves (Packet Builder blocks or JSON/DDS fields or raw text)
-    const payLeaves = [];
-    if (entry.spans?.length) {
-        for (const sp of entry.spans) {
-            payLeaves.push([`Block: ${sp.name}`, sp.hex || "(empty)", pkt.payOff + sp.offset, sp.len]);
-        }
-    } else {
-        const parsed = tryParseJson(entry.text);
-        if (parsed.ok && parsed.value && typeof parsed.value === "object" && !Array.isArray(parsed.value)) {
-            for (const [k, v] of Object.entries(parsed.value)) {
-                const needle = `"${k}"`;
-                const pos = Math.max(0, entry.text.indexOf(needle));
-                const segLen = Math.min(pkt.payLen - pos, encoder.encode(`${needle}:${JSON.stringify(v)}`).length);
-                payLeaves.push([`Field: ${k}`, typeof v === "object" ? JSON.stringify(v) : String(v), pkt.payOff + pos, Math.max(1, segLen)]);
-            }
-        } else {
-            payLeaves.push(["Data", entry.text.slice(0, 80), pkt.payOff, pkt.payLen]);
-        }
-    }
-    addSection(`Application Payload (${pkt.payLen} bytes)`, pkt.payOff, pkt.payLen, true, payLeaves);
-    body.append(tree);
+    tree.append(...packet.layers.map((layer, i) => treeNode(layer, i >= 2 || i === packet.layers.length - 1)));
+    const notes = packet.notes.map(text => {
+        const p = document.createElement("p"); p.className = "insp-note"; p.textContent = text;
+        return p;
+    });
 
     // 8-byte HEX + ASCII grid with per-byte offset data attributes
+    const full = hexBytes(packet.hex);
     const grid = document.createElement("div");
     grid.className = "hex-grid";
-    for (let i = 0; i < pkt.full.length; i += 8) {
-        const chunk = pkt.full.slice(i, i + 8);
+    for (let i = 0; i < full.length; i += 8) {
+        const chunk = full.slice(i, i + 8);
         const line = document.createElement("div");
         line.className = "hex-line";
         const off = document.createElement("span");
@@ -756,18 +501,18 @@ function renderInspector(entry) {
             hEl.dataset.bidx = String(bIdx);
             hexSpan.append(hEl);
             const aEl = document.createElement("span");
-            aEl.textContent = b >= 32 && b < 127 ? String.fromCharCode(b) : ".";
+            aEl.textContent = printable(b);
             aEl.dataset.bidx = String(bIdx);
             ascSpan.append(aEl);
         });
         line.append(off, hexSpan, ascSpan);
         grid.append(line);
     }
-    body.append(grid);
-    highlightRange(`Application Payload (${pkt.payLen} bytes)`, pkt.payOff, pkt.payLen, null);
-}
+    body.replaceChildren(tree, ...notes, grid);
+    highlightRange("Payload", packet.payload.offset, packet.payload.len, null);
+});
 
-// ---- DDS XML schema introspection & field form --------------------------
+// ---- DDS schema and field form ------------------------------------------
 
 const SAMPLE_DDS_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <dds><types>
@@ -777,125 +522,86 @@ const SAMPLE_DDS_XML = `<?xml version="1.0" encoding="UTF-8"?>
   <struct name="AirThreatSample"><member name="TrackId" type="uint16"/><member name="Force" type="nonBasic" nonBasicTypeName="ForceIdentifier"/><member name="AltitudeM" type="float64"/><member name="Active" type="boolean"/></struct>
 </types><qos_library name="HoraiQos"><qos_profile name="ReliableTelemetry"/><qos_profile name="BestEffortSensor"/></qos_library></dds>`;
 
-let ddsSchema = { source: "샘플 스키마", enums: {}, structs: {}, qos: [] };
-
-function parseDdsXml(xmlText, sourceName) {
-    const doc = new DOMParser().parseFromString(xmlText, "application/xml");
-    if (doc.querySelector("parsererror")) return null;
-    const enums = {};
-    for (const en of doc.querySelectorAll("enum")) {
-        const name = (en.getAttribute("name") || "").trim();
-        if (name) enums[name] = [...en.querySelectorAll("enumerator")].map(e => ({ name: (e.getAttribute("name") || "").trim(), value: Number(e.getAttribute("value") || 0) }));
-    }
-    const structs = {};
-    for (const st of doc.querySelectorAll("struct")) {
-        const name = (st.getAttribute("name") || "").trim();
-        if (!name) continue;
-        const members = [...st.querySelectorAll(":scope > member")].map(m => ({
-            name: (m.getAttribute("name") || "").trim(),
-            type: (m.getAttribute("type") || "string").trim(),
-            nonBasic: (m.getAttribute("nonBasicTypeName") || "").trim(),
-            isSeq: m.hasAttribute("sequenceMaxLength") || m.hasAttribute("arrayDimensions"),
-        }));
-        if (members.length) structs[name] = members;
-    }
-    const qos = [...doc.querySelectorAll("qos_profile")].map(q => (q.getAttribute("name") || "").trim()).filter(Boolean);
-    return { source: sourceName, enums, structs, qos: qos.length ? qos : ["DefaultQos"] };
-}
-
-function defaultForMember(m) {
-    if (m.isSeq) return [];
-    if (m.type === "boolean") return true;
-    if (/int|uint|byte|short|long|float|double/i.test(m.type)) return 0;
-    if (m.type === "nonBasic") {
-        const shortName = m.nonBasic.split("::").pop();
-        if (ddsSchema.enums[shortName]?.length) return ddsSchema.enums[shortName][0].name;
-        return {};
-    }
-    return "";
-}
+let ddsSchema = { types: [], enums: [] };
+const NUMERIC = /int|byte|octet|short|long|float|double/i;
+const isNumber = f => f.kind === "basic" && NUMERIC.test(f.type) && !f.sequence && f.array_len === null;
+const isPlain = f => !f.sequence && f.array_len === null;
 
 function applyDdsSchema(schema) {
     ddsSchema = schema;
-    byId("dds-schema-badge").textContent = schema.source + " (" + Object.keys(schema.structs).length + "개 타입)";
-    const typeSel = byId("dds-type-select");
-    const names = Object.keys(schema.structs);
-    typeSel.replaceChildren(...names.map(n => new Option(n, n)));
-    byId("dds-qos-select").replaceChildren(...schema.qos.map(q => new Option(q, q)));
-    if (names.length) renderDdsFields(names[0], true);
+    byId("dds-schema-badge").textContent = `${schema.source} (${schema.types.length}개 타입)`;
+    const option = item => new Option(item.name, item.name);
+    byId("dds-type-select").replaceChildren(...schema.types.map(option));
+    byId("dds-qos-select").replaceChildren(...schema.qos_profiles.map(option));
+    renderDdsFields();
 }
 
-function renderDdsFields(structName, resetJson) {
-    const members = ddsSchema.structs[structName] || [];
+/// Shows the selected type with the sample values of the server.
+function renderDdsFields() {
     const wrap = byId("dds-fields");
-    const current = resetJson ? {} : (tryParseJson(input.value).value || {});
-    const obj = {};
     wrap.replaceChildren();
-    for (const m of members) {
-        const val = Object.hasOwn(current, m.name) ? current[m.name] : defaultForMember(m);
-        obj[m.name] = val;
+    const type = ddsSchema.types.find(t => t.name === byId("dds-type-select").value);
+    if (!type) return;
+    for (const f of type.fields) {
+        const val = type.sample[f.name] ?? null;
         const field = document.createElement("div");
         field.className = "dds-field";
         const lbl = document.createElement("label");
-        lbl.textContent = m.name;
+        lbl.textContent = f.name;
         const small = document.createElement("small");
-        small.textContent = m.type === "nonBasic" ? m.nonBasic : m.type;
+        small.textContent = f.type;
         lbl.append(small);
-        const shortNonBasic = m.nonBasic.split("::").pop();
+        const values = isPlain(f) && f.kind === "enum" && ddsSchema.enums.find(e => e.name === f.type)?.values;
         let ctrl;
-        if (m.type === "nonBasic" && ddsSchema.enums[shortNonBasic]) {
+        if (values) {
             ctrl = document.createElement("select");
-            for (const opt of ddsSchema.enums[shortNonBasic]) ctrl.append(new Option(`${opt.name} (${opt.value})`, opt.name));
-            ctrl.value = String(val);
-        } else if (m.type === "boolean") {
+            for (const opt of values) ctrl.append(new Option(`${opt.name} (${opt.value})`, opt.name));
+            ctrl.value = val;
+        } else if (isPlain(f) && f.type === "boolean") {
             ctrl = document.createElement("select");
             ctrl.append(new Option("true", "true"), new Option("false", "false"));
-            ctrl.value = String(Boolean(val));
+            ctrl.value = String(val);
         } else {
             ctrl = document.createElement("input");
-            ctrl.type = /int|uint|byte|short|long|float|double/i.test(m.type) && !m.isSeq ? "number" : "text";
+            ctrl.type = isNumber(f) ? "number" : "text";
             ctrl.value = typeof val === "object" ? JSON.stringify(val) : String(val);
         }
-        ctrl.oninput = ctrl.onchange = () => syncDdsFormToJson();
-        ctrl.dataset.field = m.name; ctrl.dataset.type = m.type; ctrl.dataset.seq = String(m.isSeq);
+        ctrl.oninput = ctrl.onchange = syncDdsFormToJson;
+        ctrl.field = f;
         field.append(lbl, ctrl);
         wrap.append(field);
     }
-    if (transportName() === "dds") { input.value = JSON.stringify(obj, null, 2); updateByteAndMtu(); }
+    if (transportName() === "dds") syncDdsFormToJson();
 }
 
 function syncDdsFormToJson() {
     const obj = {};
-    for (const ctrl of byId("dds-fields").querySelectorAll("[data-field]")) {
-        const { field, type, seq: isSeq } = ctrl.dataset;
-        if (type === "boolean") obj[field] = ctrl.value === "true";
-        else if (isSeq === "true" || (type === "nonBasic" && ctrl.tagName === "INPUT")) {
-            const p = tryParseJson(ctrl.value); obj[field] = p.ok ? p.value : ctrl.value;
-        } else if (/int|uint|byte|short|long|float|double/i.test(type)) obj[field] = Number(ctrl.value || 0);
-        else obj[field] = ctrl.value;
+    for (const ctrl of byId("dds-fields").querySelectorAll("input, select")) {
+        const f = ctrl.field, text = ctrl.value;
+        if (isNumber(f)) obj[f.name] = Number(text || 0);
+        else if (isPlain(f) && f.type === "boolean") obj[f.name] = text === "true";
+        else if (isPlain(f) && f.kind !== "struct" && f.kind !== "unresolved") obj[f.name] = text;
+        else { const p = tryParseJson(text); obj[f.name] = p.ok ? p.value : text; }
     }
     input.value = JSON.stringify(obj, null, 2);
     updateByteAndMtu();
 }
 
-byId("dds-type-select").onchange = e => renderDdsFields(e.target.value, true);
-byId("dds-reset-fields").onclick = () => renderDdsFields(byId("dds-type-select").value, true);
-byId("dds-sample-xml").onclick = () => applyDdsSchema(parseDdsXml(SAMPLE_DDS_XML, "샘플 스키마"));
+const parseDdsXml = (xml, source) => api("POST", "/dds/schema?source=" + encodeURIComponent(source), xml);
+const loadSampleSchema = () => parseDdsXml(SAMPLE_DDS_XML, "샘플 스키마").then(applyDdsSchema, e => showError(e.message));
+byId("dds-type-select").onchange = renderDdsFields;
+byId("dds-reset-fields").onclick = renderDdsFields;
+byId("dds-sample-xml").onclick = loadSampleSchema;
 byId("dds-load-xml").onclick = async () => {
     const file = setup.elements.xml.value.trim();
-    try {
-        const res = await fetch("/api/dds-xml?file=" + encodeURIComponent(file));
-        if (!res.ok) throw new Error("not found");
-        const parsed = parseDdsXml(await res.text(), file);
-        if (!parsed) throw new Error("parse error");
-        applyDdsSchema(parsed); showError("");
-    } catch { showError("XML 불러오기 실패 (" + file + ")", "서버 폴더에 파일이 없으면 [파일 열기] 또는 [샘플 스키마]를 사용하세요."); }
+    try { applyDdsSchema(await api("GET", "/dds/schema?file=" + encodeURIComponent(file))); showError(""); }
+    catch (e) { showError(`XML 불러오기 실패 (${e.message})`, "서버 폴더에 파일이 없으면 [파일 열기] 또는 [샘플]을 사용하세요."); }
 };
 byId("dds-xml-file").onchange = async e => {
     const file = e.target.files?.[0]; if (!file) return;
-    const parsed = parseDdsXml(await file.text(), file.name);
-    if (parsed) { setup.elements.xml.value = file.name; applyDdsSchema(parsed); showError(""); }
-    else showError("XML 파싱 오류", "올바른 RTI Connext DDS XML 파일인지 확인하세요.");
+    try { applyDdsSchema(await parseDdsXml(await file.text(), file.name)); setup.elements.xml.value = file.name; showError(""); }
+    catch (error) { showError(`XML 파싱 오류 (${error.message})`, "올바른 RTI Connext DDS XML 파일인지 확인하세요."); }
+    e.target.value = "";
 };
 
 // ---- state rendering & error helpers ------------------------------------
@@ -925,10 +631,8 @@ function explain(reason) {
 
 function updateByteAndMtu() {
     const mode = sendMode();
-    let len = activeBinaryBytes().length;
-    if ((mode === "hex" || mode === "builder") && byId("ck-auto").checked) {
-        len += computeChecksum(activeBinaryBytes(), byId("ck-algo").value).length;
-    }
+    let len = encoder.encode(input.value).length;
+    if (isBinary()) len = preview.size + (byId("ck-auto").checked ? hexBytes(preview.checksum).length : 0);
     byId("bytes").textContent = group(len) + " B";
     if (mode === "json" || (transportName() === "dds" && mode === "form")) {
         const check = tryParseJson(input.value);
@@ -948,7 +652,7 @@ function updateByteAndMtu() {
 function render(state, local) {
     const mode = transportName();
     const tcp = mode === "tcp", udp = mode === "udp", dds = mode === "dds";
-    const locked = !!socket;
+    const locked = live || busy;
 
     byId("network").hidden = dds; byId("network").disabled = dds || locked;
     byId("adapter-wrap").hidden = dds;
@@ -988,16 +692,16 @@ function render(state, local) {
     byId("codec").textContent = dds ? "DDS·JSON" : activeMode === "hex" ? "HEX" : activeMode === "builder" ? "PKT" : activeMode === "json" ? "JSON" : udp ? "UDP" : framingName().toUpperCase();
     input.placeholder = activeMode === "json" ? labels.jsonPlaceholder : labels.message;
 
-    connect.disabled = false;
+    connect.disabled = busy;
     connect.classList.toggle("stop", locked);
-    byId("connect-label").textContent = udp ? (locked ? labels.stop : labels.start) : (locked ? labels.disconnect : labels.connect);
+    byId("connect-label").textContent = locked && !own && !busy ? labels.leave : udp ? (locked ? labels.stop : labels.start) : (locked ? labels.disconnect : labels.connect);
     send.disabled = state !== "active";
     byId("repeat-go").disabled = state !== "active" && !repeatTimer;
     byId("status").dataset.state = state;
     byId("status-text").textContent = local ? labels.listening + " " + local : labels[state];
     for (const chip of document.querySelectorAll("#saved .chip")) chip.disabled = locked;
     updateByteAndMtu();
-    updateChecksumBar();
+    refreshPreview();
     renderEmpty();
 }
 
@@ -1006,37 +710,52 @@ function renderEmpty() {
     const visible = [...rows.children].some(row => !row.hidden);
     byId("empty").hidden = visible;
     if (total > 0) { byId("empty-title").textContent = labels.noMatch; byId("empty-body").textContent = labels.noMatchBody; }
-    else if (socket) { byId("empty-title").textContent = labels.emptyWaitTitle; byId("empty-body").textContent = labels.emptyWaitBody; }
+    else if (live) { byId("empty-title").textContent = labels.emptyWaitTitle; byId("empty-body").textContent = labels.emptyWaitBody; }
     else { byId("empty-title").textContent = labels.emptyIdleTitle; byId("empty-body").textContent = labels.emptyIdleBody; }
     byId("clear").disabled = byId("export").disabled = total === 0;
 }
 
-function renderStats() {
-    byId("st-tx").textContent = group(totals.tx); byId("st-txb").textContent = kib(totals.txb);
-    byId("st-rx").textContent = group(totals.rx); byId("st-rxb").textContent = kib(totals.rxb);
+let lastStats = null;
+function renderStats(stats) {
     const now = performance.now();
-    while (arrivals.length && now - arrivals[0] > 1000) arrivals.shift();
-    byId("st-rate").textContent = group(arrivals.length);
-    sparkBuckets.shift(); sparkBuckets.push(arrivals.length);
-    const line = byId("spark-line");
-    if (line) {
-        const max = Math.max(4, ...sparkBuckets);
-        line.setAttribute("points", sparkBuckets.map((v, i) => `${((i / (sparkBuckets.length - 1)) * 64).toFixed(1)},${(16 - (v / max) * 14).toFixed(1)}`).join(" "));
-    }
-    if (connectedAt) {
-        const s = Math.floor((Date.now() - connectedAt) / 1000);
-        byId("st-up").textContent = [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map(n => String(n).padStart(2, "0")).join(":");
-    } else byId("st-up").textContent = "–";
+    const rate = lastStats ? Math.max(0, Math.round(((stats.rx - lastStats.rx) * 1000) / (now - lastStats.at))) : 0;
+    lastStats = { rx: stats.rx, at: now };
+    byId("st-tx").textContent = group(stats.tx); byId("st-txb").textContent = kib(stats.tx_bytes);
+    byId("st-rx").textContent = group(stats.rx); byId("st-rxb").textContent = kib(stats.rx_bytes);
+    byId("st-rate").textContent = group(rate);
+    sparkBuckets.shift(); sparkBuckets.push(rate);
+    const max = Math.max(4, ...sparkBuckets);
+    byId("spark-line").setAttribute("points", sparkBuckets.map((v, i) => `${((i / (sparkBuckets.length - 1)) * 64).toFixed(1)},${(16 - (v / max) * 14).toFixed(1)}`).join(" "));
 }
-setInterval(renderStats, 500);
+function renderUptime() {
+    if (!connectedAt) { byId("st-up").textContent = "–"; return; }
+    const s = Math.max(0, Math.floor((Date.now() - connectedAt) / 1000));
+    byId("st-up").textContent = [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map(n => String(n).padStart(2, "0")).join(":");
+}
+
+/// What the event stream does not carry. Failures are left to the stream, which notices them too.
+async function poll() {
+    for (let n = 0; ; n++) {
+        const id = view;
+        try {
+            if (live) { const stats = await api("GET", sessionPath("/stats", id)); if (id === view) renderStats(stats); }
+            if (recording) await takeRecording("GET", "/record");
+            if (n % 3 === 0) await renderSessions();
+        } catch {}
+        renderUptime();
+        await pause(1000);
+    }
+}
 
 // ---- Log & Selection ----------------------------------------------------
 
 function selectRow(row) {
     if (selectedRow) selectedRow.classList.remove("selected");
     selectedRow = row;
-    if (selectedRow) { selectedRow.classList.add("selected"); renderInspector(selectedRow.entry); }
-    else renderInspector(null);
+    row.classList.add("selected");
+    selectedSeq = row.entry.seq;
+    for (const id of ["insp-copy-text", "insp-copy-hex", "insp-load"]) byId(id).disabled = false;
+    renderInspector(row.entry);
 }
 async function copyFeedback(button, text) {
     const orig = button.textContent;
@@ -1052,9 +771,9 @@ byId("insp-load").onclick = () => {
     const useHex = viewMode() === "hex" && transportName() !== "dds";
     const targetMode = transportName() === "dds" ? "json" : useHex ? "hex" : "text";
     document.querySelector(`input[name=mode][value=${targetMode}]`).checked = true;
-    if (useHex) { byId("hex-in").value = entry.hex; byId("hex-in").oninput(); }
+    if (useHex) { byId("hex-in").value = entry.hex; }
     else input.value = entry.text;
-    render(socket ? "active" : "idle");
+    idleOrActive();
 };
 
 const filterValue = () => document.querySelector("input[name=filter]:checked").value;
@@ -1062,7 +781,7 @@ function matches(row) {
     const dir = filterValue();
     if (dir === "rx" && row.dataset.dir !== "rx") return false;
     if (dir === "tx" && row.dataset.dir === "rx") return false;
-    return compiledFilter.fn(row.entry);
+    return true;
 }
 function applyFilter() {
     for (const row of rows.children) row.hidden = !matches(row);
@@ -1077,10 +796,9 @@ function updateCounts() {
     byId("total").textContent = rows.children.length;
 }
 const atBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 40;
-const previewOf = entry => (viewMode() === "hex" ? entry.hex : entry.text.replace(/\s+/g, " "));
+const previewOf = entry => entry.reason ?? (viewMode() === "hex" ? entry.hex : entry.text.replace(/\s+/g, " "));
 
 function buildRow(entry) {
-    entry.seq = ++seq;
     const row = document.createElement("li");
     row.className = "entry";
     row.dataset.dir = entry.dir;
@@ -1100,15 +818,10 @@ function buildRow(entry) {
     return row;
 }
 
-let expectWaiter = null;
 function enqueue(entry) {
-    if (entry.dir === "rx") {
-        totals.rx++; totals.rxb += entry.size; arrivals.push(performance.now());
-        if (expectWaiter) expectWaiter(entry);
-        if (recording && !scRunning) recordRx(entry);
-    }
     (paused ? held : queue).push(entry);
-    if (paused && held.length > MAX_HELD) held.shift();
+    // A background tab does not draw, so what waits is limited there too.
+    if (paused ? held.length > MAX_HELD : queue.length > MAX_HELD) (paused ? held : queue).shift();
     if (paused) return updatePause();
     if (!frame) frame = requestAnimationFrame(flush);
 }
@@ -1125,10 +838,11 @@ function flush() {
         row.hidden = !matches(row);
         fragment.append(row);
         lastRow = row;
+        if (entry.seq === selectedSeq) { selectedRow = row; row.classList.add("selected"); }
     }
     rows.append(fragment);
     while (rows.children.length > MAX_ENTRIES) { if (rows.firstElementChild === selectedRow) selectedRow = null; rows.firstElementChild.remove(); }
-    if (!selectedRow && lastRow) selectRow(lastRow);
+    if (!selectedSeq && lastRow) selectRow(lastRow);
     updateCounts(); renderEmpty();
     if (follow) scroller.scrollTop = scroller.scrollHeight;
     else { unseen += batch.length; byId("jump").hidden = false; byId("jump-text").textContent = labels.newMessages + " " + group(unseen); }
@@ -1141,21 +855,25 @@ function updatePause() {
 byId("pause").onclick = () => { paused = !paused; if (!paused) { queue.push(...held); held = []; if (!frame) frame = requestAnimationFrame(flush); } updatePause(); };
 scroller.onscroll = () => { if (atBottom()) { unseen = 0; byId("jump").hidden = true; } };
 byId("jump").onclick = () => scroller.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" });
-byId("clear").onclick = () => { rows.replaceChildren(); queue = []; held = []; unseen = 0; seq = 0; selectRow(null); byId("jump").hidden = true; updateCounts(); updatePause(); renderEmpty(); };
-byId("query").oninput = updateDisplayFilter;
+function emptyLog() {
+    rows.replaceChildren(); queue = []; held = []; unseen = 0; selectedRow = null;
+    byId("jump").hidden = true;
+    updateCounts(); updatePause(); renderEmpty();
+}
+byId("clear").onclick = async () => {
+    if (!view) return;
+    try { clearedAt = (await api("GET", sessionPath("/stats"))).last_seq; } catch { clearedAt = lastSeq; }
+    clearInspector();
+    openStream();
+};
+byId("query").oninput = debounce(150, updateDisplayFilter);
 for (const radio of document.querySelectorAll("input[name=filter]")) radio.onchange = applyFilter;
 for (const radio of document.querySelectorAll("input[name=view]")) radio.onchange = () => { for (const row of rows.children) row.querySelector(".preview").textContent = previewOf(row.entry); };
 
-const csvCell = v => '"' + String(v).replaceAll('"', '""') + '"';
 byId("export").onclick = () => {
-    const lines = [[labels.colTime, labels.colDir, labels.colPeer, labels.colSize, labels.colBody, "HEX"].map(csvCell).join(",")];
-    for (const row of rows.children) {
-        const e = row.entry;
-        lines.push([new Date(e.millis).toISOString(), e.dir.toUpperCase(), e.peer, e.size, e.text, e.hex].map(csvCell).join(","));
-    }
-    const blob = new Blob(["\ufeff" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
-    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "horai-log-" + new Date().toISOString().replace(/[:.]/g, "-") + ".csv"; a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    const a = document.createElement("a");
+    a.href = "/api/v1" + sessionPath(`/export?format=csv&bom=true&after=${clearedAt}&filter=` + encodeURIComponent(filterText));
+    a.download = ""; a.click();
 };
 
 // ---- Saved Connections & Recent Sends -----------------------------------
@@ -1165,18 +883,20 @@ function renderSaved() {
     const list = store.get("horai-profiles", []);
     byId("saved-box").hidden = list.length === 0;
     byId("saved").replaceChildren(...list.map(p => {
-        const chip = document.createElement("button"); chip.type = "button"; chip.className = "chip"; chip.disabled = !!socket;
+        const chip = document.createElement("button"); chip.type = "button"; chip.className = "chip"; chip.disabled = live || busy;
         const kind = document.createElement("b"); kind.textContent = p.transport.toUpperCase() + (p.framing ? "/" + p.framing.toUpperCase() : "");
         const where = document.createElement("span"); where.textContent = p.transport === "dds" ? p.xml : p.target;
         chip.append(kind, where);
         chip.onclick = () => {
-            document.querySelector(`input[name=transport][value=${p.transport}]`).checked = true;
-            if (p.framing) { const fr = document.querySelector(`input[name=framing][value=${p.framing}]`); if (fr) fr.checked = true; }
-            for (const [k, v] of Object.entries(p)) if (setup.elements[k] && k !== "transport" && k !== "framing") setup.elements[k].value = v;
-            showError(""); render("idle");
+            fillProfile(p); showError(""); render("idle");
         };
         return chip;
     }));
+}
+function fillProfile(p) {
+    document.querySelector(`input[name=transport][value=${p.transport}]`).checked = true;
+    if (p.framing) { const fr = document.querySelector(`input[name=framing][value=${p.framing}]`); if (fr) fr.checked = true; }
+    for (const [k, v] of Object.entries(p)) if (v !== null && setup.elements[k] && k !== "transport" && k !== "framing") setup.elements[k].value = v;
 }
 function remember(p) {
     store.set("horai-profiles", [p, ...store.get("horai-profiles", []).filter(x => profileKey(x) !== profileKey(p))].slice(0, 5));
@@ -1194,11 +914,11 @@ function renderRecent() {
         load.onclick = () => {
             const m = transportName() === "dds" ? "json" : item.mode;
             const r = document.querySelector(`input[name=mode][value=${m}]`); if (r) r.checked = true;
-            if (m === "hex") { byId("hex-in").value = item.text; byId("hex-in").oninput(); } else input.value = item.text;
-            render(socket ? "active" : "idle");
+            if (m === "hex") byId("hex-in").value = item.text; else input.value = item.text;
+            idleOrActive();
         };
-        const again = document.createElement("button"); again.type = "button"; again.className = "chip resend"; again.textContent = "↻"; again.disabled = !socket;
-        again.onclick = () => transmit(item.mode, item.text);
+        const again = document.createElement("button"); again.type = "button"; again.className = "chip resend"; again.textContent = "↻"; again.disabled = !live;
+        again.onclick = () => transmit(textRequest(item.mode, item.text));
         li.append(load, again); return li;
     }));
 }
@@ -1208,131 +928,176 @@ function rememberSent(mode, text) {
 }
 byId("recent-clear").onclick = () => { store.set("horai-sent", []); renderRecent(); };
 
-// ---- Session ------------------------------------------------------------
+// ---- Sessions -----------------------------------------------------------
 
-function stop(reason) {
-    stopRepeat(); stopScenario();
-    if (socket) socket.close();
-    socket = null; connectedAt = 0; pending = []; localEndpoint = "";
-    render("idle"); renderRecent(); renderStats();
-    if (reason) showError(reason.message, reason.cause); else showError("");
+/// Follows the log of the session on screen from where it was cleared, through the filter.
+function openStream() {
+    stream?.close();
+    emptyLog();
+    lastSeq = clearedAt;
+    byId("total").title = labels.totalHint;
+    const mine = stream = new EventSource("/api/v1" + sessionPath(`/events?after=${clearedAt}&filter=` + encodeURIComponent(filterText)));
+    const on = (type, act) => mine.addEventListener(type, e => { if (mine === stream) act(JSON.parse(e.data)); });
+    on("frame", entry => { if (entry.seq > lastSeq) { lastSeq = entry.seq; enqueue(entry); } });
+    on("missed", ({ missed }) => { byId("total").title = `${labels.totalHint} (${group(missed)}${labels.missedHint})`; });
+    on("status", ({ seq, status }) => {
+        if (status.state !== "warning" || seq <= warnedSeq) return;
+        warnedSeq = seq;
+        showError(`${labels.adapterWarning} (${status.detail})`, explain(status.detail));
+    });
+    on("closed", ({ reason }) => {
+        mine.close();
+        if (live) ended(reason ? { message: `${labels.failed} (${reason})`, cause: explain(reason) } : stopping ? null : { message: labels.closedElsewhere });
+    });
+    // The browser reconnects and resumes by itself while the session exists.
+    mine.onerror = async () => {
+        const id = view;
+        try { await api("GET", sessionPath("", id)); }
+        catch { if (mine === stream && live) { mine.close(); ended({ message: labels.lost }); } }
+    };
 }
-setup.onchange = e => { if (e.target.name === "transport" || e.target.name === "framing") { showError(""); render("idle"); } };
-setup.onsubmit = e => {
+
+/// Puts a session on screen: a new one, or one that another client opened.
+function show(info, mine) {
+    if (live) leave();
+    view = info.id; live = info.state === "active"; own = mine; stopping = false;
+    clearedAt = 0; warnedSeq = info.last_seq; connectedAt = live ? info.created_millis : 0; lastStats = null; localAddress = info.local;
+    sessionStorage.setItem("horai-session", JSON.stringify({ id: view, own }));
+    fillProfile(info.profile);
+    clearInspector(); openStream(); renderStats(info.stats); renderUptime();
+    showError(info.error ? `${labels.failed} (${info.error})` : "", explain(info.error ?? ""));
+    idleOrActive(); renderSaved(); renderRecent();
+    renderSessions().catch(() => {});
+}
+
+/// The session on screen is over, or no longer ours to drive. Its log stays.
+function ended(problem) {
+    live = false; connectedAt = 0;
+    stopRepeat(); stopScenario();
+    if (recording) { setRecording(false); takeRecording("POST", "/record/stop").catch(() => {}); }
+    render("idle"); renderSaved(); renderRecent(); renderUptime();
+    if (problem) showError(problem.message, problem.cause); else showError("");
+    renderSessions().catch(() => {});
+}
+function leave() {
+    stream?.close(); stream = null;
+    ended(null);
+}
+
+async function disconnect() {
+    if (!own) return leave();
+    const id = view;
+    if (recording) await toggleRecording();
+    stopping = true;
+    try { await api("DELETE", sessionPath("?keep_log=true", id)); }
+    catch (e) { stopping = false; return showError(e.message); }
+    // The stream delivers the last messages and then the end; this is in case it cannot.
+    setTimeout(() => { if (live && view === id) leave(); }, 1500);
+}
+
+setup.onchange = e => { if (e.target.name === "transport" || e.target.name === "framing") { showError(""); render("idle"); if (sendMode() === "form") syncDdsFormToJson(); } };
+setup.onsubmit = async e => {
     e.preventDefault();
-    if (socket) return stop(null);
+    if (busy) return;
+    if (live) return disconnect();
     showError("");
     const profile = Object.fromEntries(new FormData(setup));
     for (const key of ["framing", "bind", "target", "xml", "participant", "writer", "reader"]) {
         const relevant = key === "framing" ? profile.transport === "tcp" : key === "bind" ? profile.transport === "udp" : key === "target" ? profile.transport !== "dds" : profile.transport === "dds";
         if (!relevant) delete profile[key];
     }
-    if (profile.transport === "tcp" && selectedAdapterIp() !== "0.0.0.0") {
-        profile.bind = `${selectedAdapterIp()}:0`;
+    if (profile.transport === "tcp" && selectedAdapterIp() !== "0.0.0.0") profile.bind = `${selectedAdapterIp()}:0`;
+    busy = true; render("busy");
+    try {
+        const info = await api("POST", "/sessions", profile);
+        busy = false; show(info, true); remember(profile);
+    } catch (error) {
+        busy = false; render("idle"); showError(`${labels.failed} (${error.message})`, explain(error.message));
     }
-    const current = new WebSocket("ws://" + location.host + "/session");
-    socket = current;
-    peerLabel = transportName() === "dds" ? profile.writer : profile.target;
-    render("busy");
-    current.onopen = () => current.send(JSON.stringify(profile));
-    current.onclose = () => { if (current === socket) stop({ message: labels.lost, cause: "" }); };
-    current.onmessage = ev => {
-        if (current !== socket) return;
-        const data = JSON.parse(ev.data);
-        if (data.ready) {
-            connectedAt = Date.now();
-            localEndpoint = data.local || `${selectedAdapterIp()}:0`;
-            Object.assign(totals, { tx: 0, txb: 0, rx: 0, rxb: 0 });
-            remember(profile); render("active", data.local); renderRecent();
-        } else if (data.sample) {
-            const s = data.sample;
-            const src = splitHostPort(s.source);
-            const dst = splitHostPort(localEndpoint);
-            enqueue({
-                dir: "rx", transport: transportName(), framing: framingName(), adapter: selectedAdapterLabel(),
-                srcIp: src.ip, srcPort: src.port, dstIp: dst.ip, dstPort: dst.port,
-                millis: s.millis, peer: s.source, text: s.text, hex: s.hex, size: s.size,
-            });
-        } else if (data.status) {
-            // Notices only: the session is still running and no send is being answered.
-            if (data.status.state === "warning") showError(`${labels.adapterWarning} (${data.status.detail})`, explain(data.status.detail));
-        } else if (data.error) {
-            const raw = Object.hasOwn(labels, data.error) ? labels[data.error] : data.error;
-            stop({ message: `${labels.failed} (${raw})`, cause: explain(data.error) });
-        } else {
-            const item = pending.shift();
-            if (data.sent && item) {
-                totals.tx++; totals.txb += data.size;
-                const src = splitHostPort(localEndpoint);
-                const dst = splitHostPort(item.to || peerLabel);
-                enqueue({
-                    dir: "tx", transport: transportName(), framing: framingName(), adapter: selectedAdapterLabel(),
-                    srcIp: src.ip, srcPort: src.port, dstIp: dst.ip, dstPort: dst.port,
-                    millis: item.at, peer: item.to || peerLabel, text: item.text, hex: toHex(item.bytes), size: data.size, spans: item.spans,
-                });
-            }
-            if (data.rejected) {
-                if (item) enqueue({ dir: "err", transport: transportName(), srcIp: "127.0.0.1", srcPort: 0, dstIp: "127.0.0.1", dstPort: 0, millis: item.at, peer: item.to || peerLabel, text: item.text, hex: toHex(item.bytes), size: item.bytes.length });
-                stopRepeat(); showError(`${labels.sendError} (${data.rejected})`, explain(data.rejected));
-            }
-        }
-    };
 };
+
+/// Sessions of other tabs and agents, and earlier ones whose log is still there.
+let shownSessions = "";
+async function renderSessions() {
+    const all = (await api("GET", "/sessions")).sessions.filter(s => s.id !== view);
+    const list = [...all.filter(s => s.state === "active"), ...all.filter(s => s.state !== "active").slice(-ENDED_SESSIONS_SHOWN)];
+    const key = JSON.stringify(list.map(s => [s.id, s.state, s.last_seq]));
+    if (key === shownSessions) return;
+    shownSessions = key;
+    byId("sessions-box").hidden = list.length === 0;
+    byId("sessions").replaceChildren(...list.map(s => {
+        const item = document.createElement("span"); item.className = "session-item"; item.dataset.state = s.state;
+        const chip = document.createElement("button"); chip.type = "button"; chip.className = "chip"; chip.title = s.id;
+        const kind = document.createElement("b"); kind.textContent = s.profile.transport.toUpperCase();
+        const text = document.createElement("span");
+        text.textContent = `${s.profile.target ?? s.profile.writer} · ${s.state === "active" ? "실행 중" : "종료됨"} · ${group(s.stats.tx + s.stats.rx)}건`;
+        chip.append(kind, text);
+        chip.onclick = async () => {
+            try { show(await api("GET", sessionPath("", s.id)), false); } catch (e) { showError(e.message); }
+        };
+        const close = document.createElement("button"); close.type = "button"; close.className = "btn-del"; close.textContent = "×";
+        close.title = s.state === "active" ? "세션 종료" : "기록 삭제";
+        close.onclick = async () => {
+            try { await api("DELETE", sessionPath("", s.id)); await renderSessions(); } catch (e) { showError(e.message); }
+        };
+        item.append(chip, close);
+        return item;
+    }));
+}
+
+/// After a reload the tab continues with the session it had.
+async function resumeSession() {
+    const last = tryParseJson(sessionStorage.getItem("horai-session")).value;
+    if (!last) return;
+    try { show(await api("GET", sessionPath("", last.id)), last.own); }
+    catch { sessionStorage.removeItem("horai-session"); }
+}
 
 // ---- Compose & Send -----------------------------------------------------
 
 function composeError(msg) {
     const box = byId("compose-error"); box.hidden = !msg; box.textContent = msg || "";
 }
-function transmit(mode, text, toOverride, spans) {
-    if (!socket || pending.length >= MAX_IN_FLIGHT) return false;
-    const effMode = mode === "form" ? "json" : mode;
-    let bytes, command, displayText = text;
-    if (effMode === "hex" || effMode === "builder") {
-        let base = effMode === "builder" ? assembleBuilder().bytes : parseHex(text);
-        if (!base || !base.length) return composeError(labels.hexInvalid), false;
-        if (byId("ck-auto").checked) {
-            const ck = computeChecksum(base, byId("ck-algo").value);
-            base = new Uint8Array([...base, ...ck]);
-        }
-        bytes = base;
-        command = { hex: toHex(bytes) };
-        displayText = decoder.decode(bytes);
-    } else {
-        if (effMode === "json" || transportName() === "dds") {
-            const parsed = tryParseJson(text);
-            if (!parsed.ok) return composeError(labels.jsonInvalid), false;
-            text = JSON.stringify(parsed.value);
-            displayText = text;
-        }
-        bytes = encoder.encode(text);
-        command = { text };
-    }
-    if (transportName() === "tcp" && framingName() === "lf" && bytes.includes(10)) return composeError(labels.newline), false;
-    if (bytes.length > 65507) return composeError(labels.tooLarge), false;
-    const to = toOverride ?? (transportName() === "udp" ? byId("udp-to").value.trim() : "");
-    if (to) command.to = to;
+const TEXT_KEYS = { text: "text", json: "json", form: "json", hex: "hex" };
+/// The command for typed text; the server checks and converts it.
+function textRequest(mode, text) {
+    const request = { [TEXT_KEYS[mode]]: text };
+    if (mode === "hex" && byId("ck-auto").checked) request.checksum = byId("ck-algo").value;
+    return withTarget(request);
+}
+function withTarget(request) {
+    const to = transportName() === "udp" ? byId("udp-to").value.trim() : "";
+    return to ? { ...request, to } : request;
+}
+/// The command for what is in the composer, or null when that is empty.
+function composed() {
+    const mode = sendMode();
+    if (mode === "builder") return builderBlocks.length ? withTarget(structuredClone(binaryRequest())) : null;
+    const text = mode === "hex" ? byId("hex-in").value.trim() : input.value;
+    return text ? textRequest(mode, text) : null;
+}
+/// Resolves to whether the server confirmed the message. The log shows it through the stream.
+async function transmit(request) {
+    if (!live) return false;
     composeError("");
-    pending.push({ mode: effMode, text: displayText, bytes, to, spans, at: Date.now() });
-    socket.send(JSON.stringify(command));
-    if (recording && !scRunning) recordTx(effMode === "builder" ? "hex" : effMode, effMode === "builder" ? toHex(bytes) : text, to);
-    return true;
+    if (request.json !== undefined && !tryParseJson(request.json).ok) { stopRepeat(); composeError(labels.jsonInvalid); return false; }
+    inFlight++;
+    try { await api("POST", sessionPath("/send"), request); return true; }
+    catch (e) {
+        stopRepeat();
+        if (live) showError(`${labels.sendError} (${e.message})`, explain(e.message));
+        return false;
+    } finally { inFlight--; }
+}
+async function rememberComposed(request) {
+    if (request.blocks) { await refreshPreview(); if (preview.hex) rememberSent("hex", preview.hex); }
+    else if (request.hex) rememberSent("hex", request.hex);
+    else rememberSent(request.json ? "json" : "text", request.json ?? request.text);
 }
 
-function submit() {
-    if (send.disabled) return;
-    const m = sendMode();
-    if (m === "hex") {
-        if (!byId("hex-in").value.trim()) return;
-        if (transmit("hex", byId("hex-in").value)) rememberSent("hex", byId("hex-in").value.trim());
-    } else if (m === "builder") {
-        const built = assembleBuilder();
-        if (!built.bytes.length) return;
-        if (transmit("builder", toHex(built.bytes), undefined, built.spans)) rememberSent("hex", toHex(built.bytes));
-    } else {
-        if (!input.value) return;
-        if (transmit(m, input.value)) rememberSent(m === "form" ? "json" : m, input.value);
-    }
+async function submit() {
+    const request = send.disabled ? null : composed();
+    if (request && await transmit(request)) rememberComposed(request);
 }
 
 byId("compose").onsubmit = e => { e.preventDefault(); submit(); };
@@ -1340,7 +1105,7 @@ input.onkeydown = e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.
 byId("hex-in").onkeydown = e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); submit(); } };
 input.oninput = () => { updateByteAndMtu(); if (!byId("compose-error").hidden) composeError(""); };
 for (const radio of document.querySelectorAll("input[name=mode], input[name=decktab]")) {
-    radio.onchange = () => { composeError(""); render(socket ? "active" : "idle"); };
+    radio.onchange = () => { composeError(""); idleOrActive(); };
 }
 byId("json-format").onclick = () => { const p = tryParseJson(input.value); if (p.ok) { input.value = JSON.stringify(p.value, null, 2); updateByteAndMtu(); } };
 byId("json-minify").onclick = () => { const p = tryParseJson(input.value); if (p.ok) { input.value = JSON.stringify(p.value); updateByteAndMtu(); } };
@@ -1349,45 +1114,48 @@ byId("json-minify").onclick = () => { const p = tryParseJson(input.value); if (p
 
 function stopRepeat() {
     clearInterval(repeatTimer); repeatTimer = 0;
-    const go = byId("repeat-go"); go.textContent = labels.repeatStart; go.classList.remove("on"); go.disabled = !socket;
+    const go = byId("repeat-go"); go.textContent = labels.repeatStart; go.classList.remove("on"); go.disabled = !live;
     byId("repeat-state").textContent = "";
 }
-byId("repeat-go").onclick = () => {
+byId("repeat-go").onclick = async () => {
     if (repeatTimer) return stopRepeat();
     const interval = Math.max(20, Number(byId("interval").value) || 1000);
-    repeatLeft = Math.max(0, Number(byId("times").value) || 0);
-    const mode = sendMode();
-    const payload = mode === "hex" ? byId("hex-in").value : mode === "builder" ? toHex(assembleBuilder().bytes) : input.value;
-    if (!payload) return composeError(labels.message);
-    if (!transmit(mode, payload)) return;
-    rememberSent(mode === "form" ? "json" : mode === "builder" ? "hex" : mode, payload);
-    if (repeatLeft === 1) return;
-    let sentCount = 1;
-    const go = byId("repeat-go"); go.textContent = labels.repeatStop; go.classList.add("on");
-    repeatTimer = setInterval(() => {
-        if (transmit(mode, payload)) sentCount++;
-        byId("repeat-state").textContent = group(sentCount) + (repeatLeft ? "/" + group(repeatLeft) : "");
-        if (repeatLeft && sentCount >= repeatLeft) stopRepeat();
-    }, interval);
+    const times = Math.max(0, Number(byId("times").value) || 0);
+    const request = composed();
+    if (!request) return composeError(labels.message);
+    let count = 1;
+    if (times !== 1) {
+        const go = byId("repeat-go"); go.textContent = labels.repeatStop; go.classList.add("on");
+        repeatTimer = setInterval(() => {
+            if (inFlight < MAX_IN_FLIGHT) { count++; transmit(request); }
+            byId("repeat-state").textContent = group(count) + (times ? "/" + group(times) : "");
+            if (times && count >= times) stopRepeat();
+        }, interval);
+    }
+    if (await transmit(request)) rememberComposed(request);
 };
 
-// ---- Visual Scenario Builder · Runner · Recorder ------------------------
+// ---- Scenario builder, runner and recorder ------------------------------
 
-const DEFAULT_SCENARIO = {
-    name: "루프백 기본 검증",
-    steps: [
-        { kind: "send", mode: "text", payload: "PING_01", to: "" },
-        { kind: "expect", match: "text", pattern: "PING_01", timeout: 1500 },
-        { kind: "delay", ms: 150 },
-        { kind: "send", mode: "json", payload: '{"id":7,"name":"신호","active":true}', to: "" },
-        { kind: "expect", match: "text", pattern: '"active":true', timeout: 1500 },
-    ],
-};
-let scenarios = store.get("horai-scenarios", [DEFAULT_SCENARIO]);
-if (!Array.isArray(scenarios) || !scenarios.length) scenarios = [structuredClone(DEFAULT_SCENARIO)];
-let activeScenarioIdx = 0, scSteps = structuredClone(scenarios[0].steps), scStatuses = [];
-let scRunning = false, scPaused = false, scAbort = false, recording = false, lastRecAt = 0;
+let scenarios = [];
+let activeScenarioIdx = 0, scSteps = [], scStatuses = [];
+let runId = null, recording = false, recorded = 0;
 
+async function loadScenarios(select) {
+    scenarios = (await api("GET", "/scenarios")).scenarios;
+    activeScenarioIdx = Math.max(0, scenarios.findIndex(s => s.name === select));
+    renderScenarioSelect();
+}
+/// Earlier versions kept scenarios in the browser. They move to the server once.
+async function moveLocalScenarios() {
+    const local = store.get("horai-scenarios", []);
+    if (!Array.isArray(local) || !local.length) return;
+    const known = new Set((await api("GET", "/scenarios")).scenarios.map(s => s.name));
+    const failed = [];
+    for (const s of local) if (!known.has(s.name)) await api("POST", "/scenarios", s).catch(() => failed.push(s));
+    if (failed.length) return store.set("horai-scenarios", failed);
+    localStorage.removeItem("horai-scenarios"); localStorage.removeItem("sf-scenarios");
+}
 function renderScenarioSelect() {
     const sel = byId("sc-select");
     sel.replaceChildren(...scenarios.map((s, i) => new Option(s.name, String(i))));
@@ -1417,7 +1185,7 @@ function renderScenarioSteps() {
         const head = document.createElement("div"); head.className = "sc-step-head";
         const kindLabel = step.kind === "send" ? "송신" : step.kind === "delay" ? "대기" : step.kind === "expect" ? "수신 기대" : "반복";
         head.innerHTML = `<span class="sc-idx">#${idx + 1}</span><span class="sc-kind">${kindLabel}</span>`;
-        const badge = document.createElement("span"); badge.className = "sc-badge " + st.state; badge.textContent = st.label;
+        const badge = document.createElement("span"); badge.className = "sc-badge " + st.state; badge.textContent = st.label; badge.title = st.title || "";
         const del = document.createElement("button"); del.type = "button"; del.className = "btn-del"; del.textContent = "×"; del.title = "삭제";
         del.onclick = () => { scSteps.splice(idx, 1); scStatuses.splice(idx, 1); renderScenarioSteps(); };
         head.append(badge, del);
@@ -1432,7 +1200,7 @@ function renderScenarioSteps() {
             row.append(msel, pin);
         } else if (step.kind === "delay") {
             const din = document.createElement("input"); din.type = "number"; din.className = "num"; din.value = String(step.ms || 200);
-            din.oninput = () => { step.ms = Math.max(10, Number(din.value) || 100); };
+            din.oninput = () => { step.ms = Math.max(10, Math.round(Number(din.value)) || 100); };
             const u = document.createElement("span"); u.textContent = "ms 대기";
             row.append(din, u);
         } else if (step.kind === "expect") {
@@ -1441,12 +1209,12 @@ function renderScenarioSteps() {
             const pat = document.createElement("input"); pat.className = "grow"; pat.value = step.pattern || "";
             pat.oninput = () => { step.pattern = pat.value; };
             const tout = document.createElement("input"); tout.type = "number"; tout.className = "num"; tout.value = String(step.timeout || 1500);
-            tout.oninput = () => { step.timeout = Math.max(100, Number(tout.value) || 1500); };
+            tout.oninput = () => { step.timeout = Math.max(100, Math.round(Number(tout.value)) || 1500); };
             const u = document.createElement("span"); u.textContent = "ms";
             row.append(esel, pat, tout, u);
         } else {
             const cin = document.createElement("input"); cin.type = "number"; cin.className = "num"; cin.value = String(step.count || 2);
-            cin.oninput = () => { step.count = Math.max(1, Number(cin.value) || 1); };
+            cin.oninput = () => { step.count = Math.max(1, Math.round(Number(cin.value)) || 1); };
             const u = document.createElement("span"); u.textContent = "회 반복";
             row.append(cin, u);
         }
@@ -1470,18 +1238,30 @@ document.addEventListener("click", e => {
     }
 });
 function setRecording(on) {
-    recording = on; lastRecAt = Date.now();
+    recording = on;
     for (const id of ["sc-rec", "rec-quick"]) { const b = byId(id); b.setAttribute("aria-pressed", String(on)); b.textContent = on ? "● 녹화 중" : "● 녹화"; }
 }
-function recordTx(mode, payload, to) {
-    const now = Date.now();
-    if (scSteps.length && now - lastRecAt > 400) scSteps.push({ kind: "delay", ms: Math.min(5000, now - lastRecAt) });
-    lastRecAt = now; scSteps.push({ kind: "send", mode, payload, to: to || "" }); renderScenarioSteps();
+/// Appends the steps the server recorded since the last time.
+async function takeRecording(method, path) {
+    const { steps } = await api(method, sessionPath(path));
+    if (steps.length <= recorded) return;
+    scSteps.push(...steps.slice(recorded));
+    recorded = steps.length;
+    renderScenarioSteps();
 }
-function recordRx(entry) {
-    lastRecAt = Date.now(); scSteps.push({ kind: "expect", match: "text", pattern: entry.text.slice(0, 64), timeout: 1500 }); renderScenarioSteps();
+async function toggleRecording() {
+    if (!live) return showError(labels.needSession);
+    const on = !recording;
+    setRecording(on);
+    try {
+        if (on) { recorded = 0; await api("POST", sessionPath("/record/start")); }
+        else await takeRecording("POST", "/record/stop");
+    } catch (e) {
+        // Another client of this session started or stopped it already.
+        if (e.code !== "already_recording" && e.code !== "not_recording") { setRecording(false); showError(e.message); }
+    }
 }
-for (const id of ["sc-rec", "rec-quick"]) byId(id).onclick = () => setRecording(!recording);
+for (const id of ["sc-rec", "rec-quick"]) byId(id).onclick = toggleRecording;
 for (const btn of document.querySelectorAll(".sc-addbar [data-add]")) {
     btn.onclick = () => {
         const k = btn.dataset.add;
@@ -1490,13 +1270,14 @@ for (const btn of document.querySelectorAll(".sc-addbar [data-add]")) {
     };
 }
 byId("sc-select").onchange = e => { activeScenarioIdx = Number(e.target.value) || 0; scSteps = structuredClone(scenarios[activeScenarioIdx].steps); scStatuses = []; byId("sc-name").value = scenarios[activeScenarioIdx].name; renderScenarioSteps(); };
-byId("sc-save").onclick = () => {
+async function saveScenario(scenario) {
+    try { await api("POST", "/scenarios", scenario); await loadScenarios(scenario.name); return true; }
+    catch (e) { showError(`시나리오 저장 실패 (${e.message})`); return false; }
+    finally { byId("sc-menu").hidden = true; }
+}
+byId("sc-save").onclick = async () => {
     const name = byId("sc-name").value.trim() || "시나리오";
-    const idx = scenarios.findIndex(s => s.name === name);
-    const payload = { name, steps: structuredClone(scSteps) };
-    if (idx >= 0) { scenarios[idx] = payload; activeScenarioIdx = idx; } else { scenarios.push(payload); activeScenarioIdx = scenarios.length - 1; }
-    store.set("horai-scenarios", scenarios); renderScenarioSelect(); byId("sc-summary").textContent = "저장됨 (" + name + ")";
-    byId("sc-menu").hidden = true;
+    if (await saveScenario({ name, steps: scSteps })) byId("sc-summary").textContent = "저장됨 (" + name + ")";
 };
 byId("sc-export").onclick = () => {
     const blob = new Blob([JSON.stringify({ name: byId("sc-name").value.trim() || "scenario", steps: scSteps }, null, 2)], { type: "application/json" });
@@ -1506,68 +1287,54 @@ byId("sc-export").onclick = () => {
 };
 byId("sc-import").onchange = async e => {
     const f = e.target.files?.[0]; if (!f) return;
-    const p = tryParseJson(await f.text());
-    if (p.ok && Array.isArray(p.value?.steps)) {
-        scenarios.push({ name: p.value.name || f.name, steps: p.value.steps });
-        activeScenarioIdx = scenarios.length - 1; scSteps = structuredClone(p.value.steps); scStatuses = [];
-        store.set("horai-scenarios", scenarios); renderScenarioSelect(); renderScenarioSteps();
-    }
-    byId("sc-menu").hidden = true;
-};
-function stopScenario() {
-    scAbort = true; scPaused = false; scRunning = false; expectWaiter = null;
-    byId("sc-run").disabled = false;
-    byId("sc-pause").hidden = true; byId("sc-pause").disabled = true; byId("sc-pause").textContent = "일시정지";
-    byId("sc-stop").hidden = true; byId("sc-stop").disabled = true;
-}
-byId("sc-stop").onclick = () => { stopScenario(); byId("sc-summary").textContent = "중지됨"; };
-byId("sc-pause").onclick = () => { scPaused = !scPaused; byId("sc-pause").textContent = scPaused ? "재개" : "일시정지"; };
-const waitMs = ms => new Promise(r => { const s = performance.now(); const tick = () => { if (scAbort || (!scPaused && performance.now() - s >= ms)) return r(); setTimeout(tick, 25); }; tick(); });
-const waitForExpect = step => new Promise(resolve => {
-    const t0 = performance.now(), pat = (step.pattern || "").toLowerCase();
-    const timer = setTimeout(() => { expectWaiter = null; resolve({ ok: false, ms: Math.round(performance.now() - t0), reason: "타임아웃" }); }, step.timeout || 1500);
-    expectWaiter = entry => {
-        const hay = (step.match === "hex" ? entry.hex : entry.text).toLowerCase();
-        if (!pat || hay.includes(pat)) { clearTimeout(timer); expectWaiter = null; resolve({ ok: true, ms: Math.round(performance.now() - t0) }); }
-    };
-});
-byId("sc-run").onclick = async () => {
-    if (scRunning || !socket) return;
-    scRunning = true; scPaused = false; scAbort = false;
-    scStatuses = scSteps.map(() => ({ state: "idle", label: "대기" }));
-    byId("sc-run").disabled = true;
-    byId("sc-pause").hidden = false; byId("sc-pause").disabled = false;
-    byId("sc-stop").hidden = false; byId("sc-stop").disabled = false;
-    const sum = byId("sc-summary"); sum.className = "sc-summary"; sum.textContent = "실행 중…"; renderScenarioSteps();
-    const tStart = performance.now(); let passed = 0, failed = 0; const loopLeft = new Map();
-    for (let i = 0; i < scSteps.length && !scAbort; i++) {
-        while (scPaused && !scAbort) await waitMs(40);
-        if (scAbort) break;
-        const step = scSteps[i], s0 = performance.now();
-        scStatuses[i] = { state: "running", label: "실행 중" }; renderScenarioSteps();
-        if (step.kind === "send") {
-            const ok = transmit(step.mode || "text", step.payload || "", step.to || "");
-            scStatuses[i] = ok ? { state: "pass", label: `통과 ${Math.round(performance.now() - s0)}ms` } : { state: "fail", label: "송신 실패" };
-            ok ? passed++ : failed++; if (!ok) break;
-        } else if (step.kind === "delay") {
-            await waitMs(step.ms || 200);
-            scStatuses[i] = { state: "pass", label: `${Math.round(performance.now() - s0)}ms` }; passed++;
-        } else if (step.kind === "expect") {
-            const res = await waitForExpect(step);
-            scStatuses[i] = res.ok ? { state: "pass", label: `통과 ${res.ms}ms` } : { state: "fail", label: res.reason };
-            res.ok ? passed++ : failed++; if (!res.ok) break;
-        } else {
-            const left = loopLeft.has(i) ? loopLeft.get(i) : Math.max(1, step.count || 2) - 1;
-            if (left > 0) { loopLeft.set(i, left - 1); i = -1; continue; }
-            scStatuses[i] = { state: "pass", label: `${step.count || 2}회 완료` }; passed++;
-        }
+    const value = tryParseJson(await f.text()).value;
+    e.target.value = "";
+    if (!Array.isArray(value?.steps)) return showError("시나리오 JSON이 아닙니다: " + f.name);
+    if (await saveScenario({ name: String(value.name || f.name).trim(), steps: value.steps })) {
+        scSteps = structuredClone(scenarios[activeScenarioIdx].steps); scStatuses = [];
         renderScenarioSteps();
     }
-    if (!scAbort) {
-        sum.className = "sc-summary " + (failed ? "fail" : "pass");
-        sum.textContent = `${failed ? "실패" : "완료"} · ${passed} 통과 / ${failed} 실패 (${Math.round(performance.now() - tStart)} ms)`;
-    }
-    stopScenario();
+};
+
+const STEP_STATES = { pending: "idle", running: "running", passed: "pass", failed: "fail", skipped: "idle" };
+function stepLabel(step, result) {
+    if (result.status === "running") return "실행 중";
+    if (result.status === "skipped") return "건너뜀";
+    if (result.status === "failed") return result.error === "timed out" ? "타임아웃" : "실패";
+    if (result.status !== "passed") return "대기";
+    return step?.kind === "loop" ? `${step.count}회 완료` : step?.kind === "delay" ? `${result.elapsed_ms}ms` : `통과 ${result.elapsed_ms}ms`;
+}
+function renderRun(run) {
+    const statuses = run.steps.map(r => ({ state: STEP_STATES[r.status], label: stepLabel(scSteps[r.index], r), title: r.error }));
+    if (JSON.stringify(statuses) !== JSON.stringify(scStatuses)) { scStatuses = statuses; renderScenarioSteps(); }
+    const sum = byId("sc-summary");
+    sum.className = "sc-summary" + (run.status === "failed" ? " fail" : run.status === "passed" ? " pass" : "");
+    const outcome = `${run.passed} 통과 / ${run.failed} 실패 (${run.elapsed_ms} ms)`;
+    sum.textContent = { running: "실행 중…", paused: "일시정지됨", stopped: "중지됨", passed: "완료 · " + outcome, failed: "실패 · " + outcome }[run.status];
+    byId("sc-pause").textContent = run.status === "paused" ? "재개" : "일시정지";
+    return run.status !== "running" && run.status !== "paused";
+}
+function showRunControls(on) {
+    byId("sc-run").disabled = on;
+    for (const id of ["sc-pause", "sc-stop"]) { byId(id).hidden = !on; byId(id).disabled = !on; }
+}
+async function controlRun(action) {
+    if (!runId) return;
+    try { renderRun(await api("POST", `/runs/${runId}/${action}`)); } catch (e) { showError(e.message); }
+}
+function stopScenario() { controlRun("stop"); }
+byId("sc-stop").onclick = stopScenario;
+byId("sc-pause").onclick = () => controlRun(byId("sc-pause").textContent === "재개" ? "resume" : "pause");
+byId("sc-run").onclick = async () => {
+    if (runId) return;
+    if (!live) return showError(labels.needSession);
+    showRunControls(true);
+    try {
+        let run = await api("POST", sessionPath("/scenarios/run"), { name: byId("sc-name").value.trim(), steps: scSteps });
+        runId = run.run_id;
+        while (!renderRun(run)) { await pause(100); run = await api("GET", "/runs/" + runId); }
+    } catch (e) { byId("sc-summary").textContent = "실행 실패"; showError(e.message); }
+    runId = null; showRunControls(false);
 };
 
 byId("error-close").onclick = () => showError("");
@@ -1731,16 +1498,21 @@ byId("tour-dont-show").onchange = e => {
 };
 
 // Boot
+async function bootScenarios() {
+    try {
+        await moveLocalScenarios(); await loadScenarios();
+        scSteps = structuredClone(scenarios[0]?.steps ?? []); renderScenarioSteps();
+    } catch (e) { showError(e.message); }
+}
 loadInterfaces();
-applyDdsSchema(parseDdsXml(SAMPLE_DDS_XML, "샘플 스키마"));
+loadSampleSchema();
+bootScenarios();
 renderBuilderBlocks();
-renderScenarioSelect();
-renderScenarioSteps();
 render("idle");
 renderSaved();
 renderRecent();
-renderStats();
 updatePause();
-renderInspector(null);
+clearInspector();
+resumeSession().finally(poll);
 requestAnimationFrame(updateAllSegThumbs);
 if (readPref(TOUR_KEY) !== "1") setTimeout(() => openTour(0), 220);

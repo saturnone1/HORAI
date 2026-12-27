@@ -1,0 +1,871 @@
+//! `/api/v1`: everything HORAI can do, for the browser UI, scripts and AI agents alike.
+//!
+//! Clients share sessions: what one sends or receives, all of them see.
+
+use crate::error::{ApiError, ApiResult, Body, Params, Raw, Route};
+use axum::{
+    body::Body as Reply,
+    extract::{DefaultBodyLimit, State},
+    http::{header, HeaderMap, StatusCode, Uri},
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse, Response,
+    },
+    routing::{get, post},
+    Json, Router,
+};
+use futures_util::{stream, StreamExt};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sf_app::{
+    dds_schema::{self, SchemaInfo},
+    dissect::{dissect, Dissection},
+    export::{csv_row, CSV_HEADER},
+    filter::Filter,
+    frame::Frame,
+    manager::{
+        Ack, FramePage, Page, Record, RecordBody, SendRequest, SessionHandle, SessionInfo,
+        SessionManager, SessionState, Stats,
+    },
+    packet::{self, Checksum, NetInterface, Packet},
+    scenario::{Recorder, Recording, RunReport, Scenario, ScenarioRun, Step},
+    store::ScenarioStore,
+    Profile,
+};
+use std::{
+    collections::{HashMap, VecDeque},
+    convert::Infallible,
+    net::SocketAddr,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex, MutexGuard,
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+/// Largest request. A 1 MiB TCP message needs 3 MiB as `"48 65 .."`.
+const MAX_BODY: usize = 4 << 20;
+const DEFAULT_FRAMES: usize = 100;
+const MAX_FRAMES: usize = 1000;
+/// A command without an outcome by then is reported; it may still be sent.
+const SEND_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_RUN_WAIT: Duration = Duration::from_secs(30);
+/// Runs kept, finished ones first to go.
+const MAX_RUNS: usize = 100;
+
+/// The state behind the API. Cheap to clone.
+#[derive(Clone)]
+pub struct Api(Arc<Inner>);
+
+struct Inner {
+    manager: SessionManager,
+    scenarios: ScenarioStore,
+    /// By session. Every client of a session shares its recording.
+    recorders: Mutex<HashMap<String, Recorder>>,
+    runs: Mutex<VecDeque<(String, Run)>>,
+    run_prefix: String,
+    started_runs: AtomicU64,
+}
+
+enum Run {
+    Live(ScenarioRun),
+    /// Only the report, so the log of the session can be freed.
+    Done(RunReport),
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Runs work that blocks or takes long outside the async threads.
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> ApiResult<T> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()))
+}
+
+impl Api {
+    /// Keeps scenarios in the given file, or in memory without one.
+    pub fn new(scenarios: Option<PathBuf>) -> Self {
+        Self::with_manager(scenarios, SessionManager::default())
+    }
+
+    pub fn with_manager(scenarios: Option<PathBuf>, manager: SessionManager) -> Self {
+        let started = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        Self(Arc::new(Inner {
+            manager,
+            scenarios: ScenarioStore::new(scenarios),
+            recorders: Mutex::default(),
+            runs: Mutex::default(),
+            run_prefix: format!("r{started:x}"),
+            started_runs: AtomicU64::new(0),
+        }))
+    }
+
+    fn session(&self, id: &str) -> ApiResult<SessionHandle> {
+        self.0
+            .manager
+            .get(id)
+            .ok_or_else(|| ApiError::not_found("session", id))
+    }
+
+    /// Frees what refers to finished runs and forgotten sessions.
+    fn tidy(&self) {
+        for (_, run) in lock(&self.0.runs).iter_mut() {
+            if let Run::Live(live) = run {
+                let report = live.report();
+                if report.finished() {
+                    *run = Run::Done(report);
+                }
+            }
+        }
+        lock(&self.0.recorders).retain(|id, _| self.0.manager.get(id).is_some());
+    }
+
+    fn start_run(&self, session: SessionHandle, scenario: Scenario) -> ApiResult<RunView> {
+        self.tidy();
+        let mut runs = lock(&self.0.runs);
+        if runs.len() >= MAX_RUNS {
+            let Some(oldest) = runs.iter().position(|(_, run)| matches!(run, Run::Done(_))) else {
+                let message = format!("{MAX_RUNS} scenarios are already running");
+                return Err(ApiError::conflict("run_limit", message).retryable());
+            };
+            runs.remove(oldest);
+        }
+        let run = ScenarioRun::start(session, scenario)?;
+        let n = self.0.started_runs.fetch_add(1, Ordering::Relaxed) + 1;
+        let view = RunView {
+            run_id: format!("{}-{n}", self.0.run_prefix),
+            report: run.report(),
+        };
+        runs.push_back((view.run_id.clone(), Run::Live(run)));
+        Ok(view)
+    }
+
+    /// Applies `act` to a run that has not finished and reports where it is.
+    fn with_run(&self, id: &str, act: impl FnOnce(&ScenarioRun)) -> ApiResult<RunView> {
+        let runs = lock(&self.0.runs);
+        let (_, run) = runs
+            .iter()
+            .find(|(known, _)| known == id)
+            .ok_or_else(|| ApiError::not_found("run", id))?;
+        let report = match run {
+            Run::Live(run) => {
+                act(run);
+                run.report()
+            }
+            Run::Done(report) => report.clone(),
+        };
+        Ok(RunView {
+            run_id: id.to_owned(),
+            report,
+        })
+    }
+}
+
+pub fn router(api: Api) -> Router {
+    Router::new()
+        .route("/interfaces", get(interfaces))
+        .route("/sessions", get(list_sessions).post(open_session))
+        .route("/sessions/{id}", get(get_session).delete(close_session))
+        .route("/sessions/{id}/send", post(send))
+        .route("/sessions/{id}/frames", get(frames))
+        .route("/sessions/{id}/frames/{seq}/dissection", get(dissection))
+        .route("/sessions/{id}/events", get(events))
+        .route("/sessions/{id}/stats", get(stats))
+        .route("/sessions/{id}/export", get(export))
+        .route("/sessions/{id}/record", get(record_state))
+        .route("/sessions/{id}/record/start", post(record_start))
+        .route("/sessions/{id}/record/stop", post(record_stop))
+        .route("/sessions/{id}/scenarios/run", post(run_scenario))
+        .route("/runs/{id}", get(get_run))
+        .route("/runs/{id}/{action}", post(control_run))
+        .route("/filters/check", get(check_filter))
+        .route("/packets/build", post(build_packet))
+        .route("/packets/checksum", post(checksums))
+        .route("/dds/schema", get(read_schema).post(parse_schema))
+        .route("/scenarios", get(list_scenarios).post(save_scenario))
+        .route(
+            "/scenarios/{name}",
+            get(get_scenario).delete(delete_scenario),
+        )
+        .fallback(|uri: Uri| async move { ApiError::not_found("endpoint", uri.path()) })
+        .method_not_allowed_fallback(|| async {
+            ApiError::new(
+                StatusCode::METHOD_NOT_ALLOWED,
+                "method_not_allowed",
+                "this endpoint does not support the method",
+            )
+        })
+        .layer(DefaultBodyLimit::max(MAX_BODY))
+        .with_state(api)
+}
+
+// ---- sessions ---------------------------------------------------------------------------------
+
+async fn interfaces() -> ApiResult<Json<Vec<NetInterface>>> {
+    blocking(packet::list_interfaces).await.map(Json)
+}
+
+#[derive(Serialize)]
+struct Sessions {
+    sessions: Vec<SessionInfo>,
+}
+
+async fn list_sessions(State(api): State<Api>) -> Json<Sessions> {
+    Json(Sessions {
+        sessions: api.0.manager.list(),
+    })
+}
+
+async fn open_session(
+    State(api): State<Api>,
+    Body(request): Body<Value>,
+) -> ApiResult<(StatusCode, Json<SessionInfo>)> {
+    let profile = Profile::deserialize(&request).map_err(|e| {
+        let error = ApiError::bad("invalid_profile", e.to_string());
+        match profile_field(&request, &e.to_string()) {
+            Some(field) => error.field(field),
+            None => error,
+        }
+    })?;
+    if let Profile::Dds { xml, .. } = &profile {
+        // Only local, operator-provisioned files. No URLs, absolute paths or traversal.
+        check_xml_name(xml).map_err(|e| e.field("xml"))?;
+    }
+    if api.0.manager.is_full() {
+        return Err(ApiError::conflict("session_limit", "too many open sessions").retryable());
+    }
+    let session = blocking(move || api.0.manager.open(profile)).await??;
+    Ok((StatusCode::CREATED, Json(session.info())))
+}
+
+/// Tagged enums report no path, so the usual suspects are looked at one by one.
+fn profile_field(request: &Value, message: &str) -> Option<String> {
+    if message.contains("missing field") {
+        return message.split('`').nth(1).map(str::to_owned);
+    }
+    if message.contains("variant") {
+        let framing = message.contains("crlf");
+        return Some(if framing { "framing" } else { "transport" }.to_owned());
+    }
+    ["target", "bind"]
+        .into_iter()
+        .find(|name| {
+            let value = request.get(name);
+            value.is_some_and(|v| SocketAddr::deserialize(v).is_err())
+        })
+        .map(str::to_owned)
+}
+
+async fn get_session(
+    State(api): State<Api>,
+    Route(id): Route<String>,
+) -> ApiResult<Json<SessionInfo>> {
+    Ok(Json(api.session(&id)?.info()))
+}
+
+#[derive(Deserialize)]
+struct CloseQuery {
+    /// Stop the session but leave its log readable.
+    #[serde(default)]
+    keep_log: bool,
+}
+
+async fn close_session(
+    State(api): State<Api>,
+    Route(id): Route<String>,
+    Params(query): Params<CloseQuery>,
+) -> ApiResult<Json<SessionInfo>> {
+    blocking(move || {
+        let manager = &api.0.manager;
+        let closed = if query.keep_log {
+            manager.stop(&id)?
+        } else {
+            manager.close(&id)?
+        };
+        api.tidy();
+        closed
+            .map(Json)
+            .ok_or_else(|| ApiError::not_found("session", &id))
+    })
+    .await?
+}
+
+#[derive(Serialize)]
+struct SessionStats {
+    state: SessionState,
+    created_millis: u64,
+    last_seq: u64,
+    #[serde(flatten)]
+    stats: Stats,
+}
+
+async fn stats(State(api): State<Api>, Route(id): Route<String>) -> ApiResult<Json<SessionStats>> {
+    let info = api.session(&id)?.info();
+    Ok(Json(SessionStats {
+        state: info.state,
+        created_millis: info.created_millis,
+        last_seq: info.last_seq,
+        stats: info.stats,
+    }))
+}
+
+async fn send(
+    State(api): State<Api>,
+    Route(id): Route<String>,
+    Body(request): Body<SendRequest>,
+) -> ApiResult<Json<Ack>> {
+    let session = api.session(&id)?;
+    let given = request.req_id.clone();
+    let outcome = tokio::time::timeout(SEND_TIMEOUT, async {
+        let ticket = session.submit(request).await?;
+        let req_id = ticket.req_id().to_owned();
+        ticket.wait().await.map_err(|e| {
+            let mut error = ApiError::from(e);
+            let details = error.details.get_or_insert_with(|| json!({}));
+            details["req_id"] = req_id.into();
+            error
+        })
+    });
+    let Ok(outcome) = outcome.await else {
+        return Err(ApiError::new(
+            StatusCode::GATEWAY_TIMEOUT,
+            "send_timeout",
+            "no outcome yet; the message may still be sent, so look for it in the frames",
+        )
+        .details(json!({"req_id": given})));
+    };
+    outcome.map(Json)
+}
+
+// ---- frames -----------------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct FramesQuery {
+    #[serde(default)]
+    after: u64,
+    #[serde(default)]
+    filter: String,
+    limit: Option<usize>,
+}
+
+async fn frames(
+    State(api): State<Api>,
+    Route(id): Route<String>,
+    Params(query): Params<FramesQuery>,
+) -> ApiResult<Json<FramePage>> {
+    let session = api.session(&id)?;
+    let filter = Filter::parse(&query.filter)?;
+    let limit = query.limit.unwrap_or(DEFAULT_FRAMES).min(MAX_FRAMES);
+    blocking(move || session.frames(query.after, limit, &filter))
+        .await
+        .map(Json)
+}
+
+#[derive(Deserialize)]
+struct FilterQuery {
+    filter: String,
+}
+
+/// Tells whether an expression is valid without needing a session.
+async fn check_filter(Params(query): Params<FilterQuery>) -> ApiResult<StatusCode> {
+    Filter::parse(&query.filter)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn dissection(
+    State(api): State<Api>,
+    Route((id, seq)): Route<(String, u64)>,
+) -> ApiResult<Json<Dissection>> {
+    let frame = api.session(&id)?.frame(seq);
+    let frame = frame.ok_or_else(|| ApiError::not_found("frame", &seq.to_string()))?;
+    blocking(move || dissect(&frame)).await.map(Json)
+}
+
+#[derive(Deserialize)]
+struct EventsQuery {
+    #[serde(default)]
+    after: u64,
+    #[serde(default)]
+    filter: String,
+}
+
+/// `frame`, `status` and `closed` events carry their sequence number as id, so a client that
+/// reconnects with `Last-Event-ID` continues where it stopped. `missed` counts records that were
+/// evicted before they could be delivered. After `closed` there is nothing more: reconnecting
+/// then yields 204, which ends an `EventSource`.
+async fn events(
+    State(api): State<Api>,
+    Route(id): Route<String>,
+    Params(query): Params<EventsQuery>,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    let session = api.session(&id)?;
+    let filter = Filter::parse(&query.filter)?;
+    let after = match headers.get("last-event-id") {
+        None => query.after,
+        Some(value) => value
+            .to_str()
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .ok_or_else(|| {
+                ApiError::bad("invalid_header", "expected a sequence number").field("Last-Event-ID")
+            })?,
+    };
+    let info = session.info();
+    if info.state == SessionState::Closed && after >= info.last_seq {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
+    let subscription = session.subscribe(after);
+    let pages = stream::unfold(subscription, |mut subscription| async {
+        let page = subscription.next().await?;
+        Some((page, subscription))
+    });
+    let events = pages.flat_map(move |page| {
+        stream::iter(page_events(&session, &filter, &page)).map(Ok::<_, Infallible>)
+    });
+    Ok(Sse::new(events)
+        .keep_alive(KeepAlive::default())
+        .into_response())
+}
+
+fn page_events(session: &SessionHandle, filter: &Filter, page: &Page) -> Vec<Event> {
+    let missed = (page.missed > 0).then(|| event("missed", None, &json!({"missed": page.missed})));
+    let records = page
+        .records
+        .iter()
+        .filter_map(|record| record_event(session, filter, record));
+    missed.into_iter().chain(records).collect()
+}
+
+fn record_event(session: &SessionHandle, filter: &Filter, record: &Record) -> Option<Event> {
+    let Record { seq, millis, body } = record;
+    match body {
+        RecordBody::Status { status } => Some(event(
+            "status",
+            Some(*seq),
+            &json!({"seq": seq, "millis": millis, "status": status}),
+        )),
+        RecordBody::Closed { reason } => Some(event(
+            "closed",
+            Some(*seq),
+            &json!({"seq": seq, "millis": millis, "reason": reason}),
+        )),
+        RecordBody::Tx { .. } | RecordBody::Rx { .. } | RecordBody::Rejected { .. } => {
+            Frame::from_record(session.profile(), session.local_addr(), record)
+                .filter(|frame| filter.matches(frame))
+                .map(|frame| event("frame", Some(*seq), &frame))
+        }
+    }
+}
+
+fn event(kind: &str, seq: Option<u64>, data: &impl Serialize) -> Event {
+    let event = Event::default().event(kind);
+    let event = match seq {
+        Some(seq) => event.id(seq.to_string()),
+        None => event,
+    };
+    event.json_data(data).expect("plain data")
+}
+
+#[derive(Deserialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Format {
+    Csv,
+    Json,
+}
+
+#[derive(Deserialize)]
+struct ExportQuery {
+    format: Format,
+    #[serde(default)]
+    after: u64,
+    #[serde(default)]
+    filter: String,
+    /// Start CSV with a byte order mark; Excel needs it to read UTF-8.
+    #[serde(default)]
+    bom: bool,
+}
+
+/// Everything recorded up to now, sent in pieces because it can be large.
+async fn export(
+    State(api): State<Api>,
+    Route(id): Route<String>,
+    Params(query): Params<ExportQuery>,
+) -> ApiResult<Response> {
+    let session = api.session(&id)?;
+    let filter = Arc::new(Filter::parse(&query.filter)?);
+    let csv = query.format == Format::Csv;
+    let (start, end, kind, extension) = if csv {
+        let start = format!("{}{CSV_HEADER}", if query.bom { "\u{feff}" } else { "" });
+        (start, "", "text/csv; charset=utf-8", "csv")
+    } else {
+        ("[".to_owned(), "]", "application/json", "json")
+    };
+    let last = session.info().last_seq;
+    let rows = stream::unfold((query.after, true), move |(after, first)| {
+        let (session, filter) = (session.clone(), filter.clone());
+        async move {
+            if after >= last {
+                return None;
+            }
+            let page = blocking(move || {
+                let mut page = session.frames(after, MAX_FRAMES, &filter);
+                page.frames.retain(|frame| frame.seq <= last);
+                let mut text = String::new();
+                for (n, frame) in page.frames.iter().enumerate() {
+                    if csv {
+                        text += &csv_row(frame);
+                    } else {
+                        text += if first && n == 0 { "" } else { "," };
+                        text += &serde_json::to_string(frame).expect("plain data");
+                    }
+                }
+                (text, page.cursor, first && page.frames.is_empty())
+            });
+            let (text, cursor, first) = page.await.ok()?;
+            Some((text, (cursor, first)))
+        }
+    });
+    let body = stream::once(async { start })
+        .chain(rows)
+        .chain(stream::once(async move { end.to_owned() }))
+        .map(Ok::<_, Infallible>);
+    let headers = [
+        (header::CONTENT_TYPE, kind.to_owned()),
+        (
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"horai-{id}.{extension}\""),
+        ),
+    ];
+    Ok((headers, Reply::from_stream(body)).into_response())
+}
+
+// ---- packets and schemas ----------------------------------------------------------------------
+
+/// Shows what `send` would transmit for the same body.
+async fn build_packet(Body(request): Body<SendRequest>) -> ApiResult<Json<Packet>> {
+    if let SendRequest {
+        text: None,
+        json: None,
+        hex: None,
+        blocks: Some(blocks),
+        ..
+    } = &request
+    {
+        return packet::build(blocks, request.checksum)
+            .map(Json)
+            .map_err(|e| {
+                ApiError::bad("invalid_block", &e.message)
+                    .field(format!("blocks[{}]", e.block))
+                    .details(json!({"block": e.block}))
+            });
+    }
+    request.packet().map(Json).map_err(|e| {
+        let error = ApiError::bad("invalid_payload", e.to_string());
+        match (&request.hex, &request.json) {
+            (Some(_), None) => error.field("hex"),
+            (None, Some(_)) => error.field("json"),
+            _ => error,
+        }
+    })
+}
+
+#[derive(Deserialize)]
+struct ChecksumRequest {
+    /// All of them when absent.
+    algorithm: Option<Checksum>,
+    #[serde(flatten)]
+    payload: SendRequest,
+}
+
+async fn checksums(Body(mut request): Body<ChecksumRequest>) -> ApiResult<Json<Value>> {
+    request.payload.checksum = None;
+    let Json(packet) = build_packet(Body(request.payload)).await?;
+    let bytes = packet.data.bytes();
+    let checksums: Vec<Value> = Checksum::ALL
+        .into_iter()
+        .filter(|c| request.algorithm.unwrap_or(*c) == *c)
+        .map(|c| {
+            let hex: Vec<String> = c
+                .compute(bytes)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            json!({"algorithm": c, "label": c.label(), "hex": hex.join(" ")})
+        })
+        .collect();
+    Ok(Json(json!({"size": bytes.len(), "checksums": checksums})))
+}
+
+fn check_xml_name(name: &str) -> ApiResult<()> {
+    if dds_schema::valid_file_name(name) {
+        return Ok(());
+    }
+    Err(ApiError::bad(
+        "invalid_file_name",
+        "expected the name of an .xml file, without directories",
+    ))
+}
+
+#[derive(Deserialize)]
+struct FileQuery {
+    file: String,
+}
+
+async fn read_schema(Params(query): Params<FileQuery>) -> ApiResult<Json<SchemaInfo>> {
+    let file = query.file;
+    check_xml_name(&file).map_err(|e| e.field("file"))?;
+    blocking(move || {
+        let xml = dds_schema::read_file(&file)
+            .map_err(|_| ApiError::not_found("DDS XML file", &file).field("file"))?;
+        parse_xml(&xml, &file)
+    })
+    .await?
+}
+
+#[derive(Deserialize)]
+struct SourceQuery {
+    /// Shown as the origin of the schema.
+    #[serde(default)]
+    source: String,
+}
+
+async fn parse_schema(
+    Params(query): Params<SourceQuery>,
+    Raw(body): Raw,
+) -> ApiResult<Json<SchemaInfo>> {
+    let xml = String::from_utf8(body.into())
+        .map_err(|_| ApiError::bad("invalid_xml", "the body is not UTF-8"))?;
+    blocking(move || parse_xml(&xml, &query.source)).await?
+}
+
+fn parse_xml(xml: &str, source: &str) -> ApiResult<Json<SchemaInfo>> {
+    let schema = dds_schema::parse(xml, source);
+    schema
+        .map(Json)
+        .map_err(|e| ApiError::bad("invalid_xml", e.to_string()))
+}
+
+// ---- scenarios --------------------------------------------------------------------------------
+
+#[derive(Serialize)]
+struct Scenarios {
+    scenarios: Vec<Scenario>,
+}
+
+async fn list_scenarios(State(api): State<Api>) -> ApiResult<Json<Scenarios>> {
+    let scenarios = blocking(move || api.0.scenarios.list()).await?;
+    let scenarios = scenarios.map_err(|e| ApiError::storage(&e))?;
+    Ok(Json(Scenarios { scenarios }))
+}
+
+impl Api {
+    async fn scenario(&self, name: String) -> ApiResult<Scenario> {
+        let api = self.clone();
+        blocking(move || {
+            let found = api.0.scenarios.get(&name);
+            found
+                .map_err(|e| ApiError::storage(&e))?
+                .ok_or_else(|| ApiError::not_found("scenario", &name))
+        })
+        .await?
+    }
+}
+
+async fn get_scenario(
+    State(api): State<Api>,
+    Route(name): Route<String>,
+) -> ApiResult<Json<Scenario>> {
+    api.scenario(name).await.map(Json)
+}
+
+/// Adds the scenario or replaces the one with the same name.
+async fn save_scenario(
+    State(api): State<Api>,
+    Body(scenario): Body<Scenario>,
+) -> ApiResult<(StatusCode, Json<Scenario>)> {
+    let saved = scenario.clone();
+    let new = blocking(move || api.0.scenarios.save(scenario)).await?;
+    let new = new.map_err(|e| match e {
+        sf_core::Error::Config(message) => ApiError::bad("invalid_scenario", message).field("name"),
+        e => ApiError::storage(&e),
+    })?;
+    let status = if new {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(saved)))
+}
+
+async fn delete_scenario(
+    State(api): State<Api>,
+    Route(name): Route<String>,
+) -> ApiResult<StatusCode> {
+    blocking(move || {
+        let deleted = api.0.scenarios.delete(&name);
+        if deleted.map_err(|e| ApiError::storage(&e))? {
+            Ok(StatusCode::NO_CONTENT)
+        } else {
+            Err(ApiError::not_found("scenario", &name))
+        }
+    })
+    .await?
+}
+
+/// Either the steps themselves or the name of a saved scenario.
+#[derive(Deserialize)]
+struct RunRequest {
+    scenario: Option<String>,
+    #[serde(default)]
+    name: String,
+    steps: Option<Vec<Step>>,
+}
+
+#[derive(Serialize)]
+struct RunView {
+    run_id: String,
+    #[serde(flatten)]
+    report: RunReport,
+}
+
+async fn run_scenario(
+    State(api): State<Api>,
+    Route(id): Route<String>,
+    Body(request): Body<RunRequest>,
+) -> ApiResult<(StatusCode, Json<RunView>)> {
+    let session = api.session(&id)?;
+    let scenario = match (request.scenario, request.steps) {
+        (Some(name), None) => api.scenario(name).await?,
+        (None, Some(steps)) => Scenario {
+            name: request.name,
+            steps,
+        },
+        _ => {
+            return Err(ApiError::bad(
+                "invalid_scenario",
+                "give either steps or the name of a saved scenario",
+            )
+            .field("steps"))
+        }
+    };
+    if scenario.steps.is_empty() {
+        return Err(ApiError::bad("invalid_scenario", "there are no steps").field("steps"));
+    }
+    if session.is_closed() {
+        return Err(ApiError::conflict("session_closed", "session is closed"));
+    }
+    let run = api.start_run(session, scenario)?;
+    Ok((StatusCode::ACCEPTED, Json(run)))
+}
+
+#[derive(Deserialize)]
+struct RunQuery {
+    /// Answer once the run has finished, or after this time.
+    #[serde(default)]
+    wait_ms: u64,
+}
+
+async fn get_run(
+    State(api): State<Api>,
+    Route(id): Route<String>,
+    Params(query): Params<RunQuery>,
+) -> ApiResult<Json<RunView>> {
+    let mut live = None;
+    let view = api.with_run(&id, |run| live = Some(run.clone()))?;
+    let wait = Duration::from_millis(query.wait_ms).min(MAX_RUN_WAIT);
+    match live {
+        Some(run) if !wait.is_zero() => {
+            let report = blocking(move || run.wait(wait)).await?;
+            Ok(Json(RunView { run_id: id, report }))
+        }
+        _ => Ok(Json(view)),
+    }
+}
+
+/// Has no effect on a run that already finished.
+async fn control_run(
+    State(api): State<Api>,
+    Route((id, action)): Route<(String, String)>,
+) -> ApiResult<Json<RunView>> {
+    let act = match action.as_str() {
+        "stop" => ScenarioRun::stop,
+        "pause" => ScenarioRun::pause,
+        "resume" => ScenarioRun::resume,
+        _ => return Err(ApiError::not_found("run action", &action)),
+    };
+    api.with_run(&id, act).map(Json)
+}
+
+#[derive(Serialize)]
+struct RecordView {
+    recording: bool,
+    #[serde(flatten)]
+    content: Recording,
+}
+
+/// The recording so far.
+async fn record_state(
+    State(api): State<Api>,
+    Route(id): Route<String>,
+) -> ApiResult<Json<RecordView>> {
+    api.session(&id)?;
+    let recorder = lock(&api.0.recorders).get(&id).cloned();
+    let recording = recorder.is_some();
+    let content = blocking(move || {
+        recorder.map_or(
+            Recording {
+                steps: vec![],
+                missed: 0,
+            },
+            |r| r.recording(),
+        )
+    })
+    .await?;
+    Ok(Json(RecordView { recording, content }))
+}
+
+async fn record_start(
+    State(api): State<Api>,
+    Route(id): Route<String>,
+) -> ApiResult<Json<RecordView>> {
+    let session = api.session(&id)?;
+    if session.is_closed() {
+        return Err(ApiError::conflict("session_closed", "session is closed"));
+    }
+    api.tidy();
+    let mut recorders = lock(&api.0.recorders);
+    if recorders.contains_key(&id) {
+        let message = "this session is already being recorded";
+        return Err(ApiError::conflict("already_recording", message));
+    }
+    recorders.insert(id, Recorder::start(session));
+    Ok(Json(RecordView {
+        recording: true,
+        content: Recording {
+            steps: vec![],
+            missed: 0,
+        },
+    }))
+}
+
+async fn record_stop(
+    State(api): State<Api>,
+    Route(id): Route<String>,
+) -> ApiResult<Json<RecordView>> {
+    api.session(&id)?;
+    let recorder = lock(&api.0.recorders)
+        .remove(&id)
+        .ok_or_else(|| ApiError::conflict("not_recording", "this session is not being recorded"))?;
+    let content = blocking(move || recorder.recording()).await?;
+    Ok(Json(RecordView {
+        recording: false,
+        content,
+    }))
+}

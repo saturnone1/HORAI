@@ -32,7 +32,7 @@ use dust_dds::xtypes::dynamic_type::{
 use dust_dds::xtypes::error::XTypesError;
 use dust_dds::xtypes::type_object::{TypeKind, TK_STRUCTURE};
 use sf_core::{
-    Capabilities, Error, Event, Message, Payload, Result, SourceTime, TimeDomain, Transport,
+    Capabilities, Error, Event, Message, Payload, Result, SourceTime, Status, TimeDomain, Transport,
 };
 
 use crate::cdr::{decode_cdr, encode_cdr_le, CDR_LE_HEADER};
@@ -46,6 +46,8 @@ use crate::{capabilities, DdsConfig};
 struct RawCdr {
     bytes: Vec<u8>,
     little_endian: bool,
+    /// RepresentationIdentifier of the encapsulation header.
+    representation: u16,
 }
 
 struct RawCdrDynamicType;
@@ -107,14 +109,16 @@ impl<'de> DdsDeserialize<'de> for RawCdr {
         if serialized_data.len() < 4 {
             return Err(DdsError::BadParameter);
         }
-        let little_endian = match [serialized_data[0], serialized_data[1]] {
-            [0x00, 0x01] | [0x00, 0x03] | [0x00, 0x07] | [0x00, 0x09] => true,
-            [0x00, 0x00] | [0x00, 0x02] | [0x00, 0x06] | [0x00, 0x08] => false,
+        let representation = u16::from_be_bytes([serialized_data[0], serialized_data[1]]);
+        let little_endian = match representation {
+            0x0001 | 0x0003 | 0x0007 | 0x0009 => true,
+            0x0000 | 0x0002 | 0x0006 | 0x0008 => false,
             _ => return Err(DdsError::BadParameter),
         };
         Ok(Self {
             bytes: serialized_data[4..].to_vec(),
             little_endian,
+            representation,
         })
     }
 }
@@ -141,6 +145,13 @@ pub struct RtpsTransport {
 impl RtpsTransport {
     pub fn open(cfg: DdsConfig) -> Result<Self> {
         let schema = DdsXmlSchema::parse_file(&crate::resolve_xml_path(&cfg.xml_path)?)?;
+
+        for name in &cfg.writers {
+            schema.validate_type(&schema.resolve_writer(name).type_name)?;
+        }
+        for name in &cfg.readers {
+            schema.validate_type(&schema.resolve_reader(name).type_name)?;
+        }
 
         let factory = DomainParticipantFactory::get_instance();
         let participant = factory
@@ -348,6 +359,44 @@ fn dds_time_to_source_time(ts: Option<Time>) -> Option<SourceTime> {
     })
 }
 
+/// Only plain CDR (XCDR1, final types) is decoded. XCDR2 and parameter-list encodings lay data
+/// out differently, so reading them as XCDR1 would produce wrong values without any error.
+fn unsupported_representation(representation: u16) -> Option<&'static str> {
+    match representation {
+        0x0000 | 0x0001 => None,
+        0x0002 | 0x0003 => Some("parameter-list CDR (mutable type)"),
+        _ => Some("XCDR2"),
+    }
+}
+
+/// One received sample as an event: the decoded message, or a warning saying why not.
+fn sample_event(
+    schema: &DdsXmlSchema,
+    binding: &EndpointBinding,
+    raw: &RawCdr,
+    source_timestamp: Option<Time>,
+) -> Event {
+    if let Some(kind) = unsupported_representation(raw.representation) {
+        return Event::Status(Status::Warning(format!(
+            "{}: sample dropped: {kind} encoding (0x{:04x}) is not supported",
+            binding.topic, raw.representation
+        )));
+    }
+    match decode_cdr(schema, &binding.type_name, &raw.bytes, raw.little_endian) {
+        Ok(decoded) => Event::Message(Message {
+            endpoint: binding.name.clone(),
+            payload: Payload::Structured(decoded),
+            peer: Some(format!("rtps://{}", binding.topic)),
+            received_at: SystemTime::now(),
+            source_time: dds_time_to_source_time(source_timestamp),
+        }),
+        Err(e) => Event::Status(Status::Warning(format!(
+            "{}: sample dropped: {e}",
+            binding.topic
+        ))),
+    }
+}
+
 impl Transport for RtpsTransport {
     fn capabilities(&self) -> &Capabilities {
         &self.caps
@@ -373,6 +422,7 @@ impl Transport for RtpsTransport {
                 &RawCdr {
                     bytes: cdr_bytes,
                     little_endian: true,
+                    representation: 0x0001,
                 },
                 None,
             )
@@ -393,23 +443,18 @@ impl Transport for RtpsTransport {
                         if !info.valid_data {
                             continue;
                         }
-                        let raw = sample
-                            .data()
-                            .map_err(|e| Error::Backend(format!("RTPS sample decode: {e:?}")))?;
-                        let decoded = decode_cdr(
-                            &self.schema,
-                            &r.binding.type_name,
-                            &raw.bytes,
-                            raw.little_endian,
-                        )?;
-                        let peer = format!("rtps://{}", r.binding.topic);
-                        return Ok(Some(Event::Message(Message {
-                            endpoint: r.binding.name.clone(),
-                            payload: Payload::Structured(decoded),
-                            peer: Some(peer),
-                            received_at: SystemTime::now(),
-                            source_time: dds_time_to_source_time(info.source_timestamp),
-                        })));
+                        // A sample that cannot be read is reported and skipped: one bad
+                        // message from a peer must not end the session.
+                        let event = match sample.data() {
+                            Ok(raw) => {
+                                sample_event(&self.schema, &r.binding, &raw, info.source_timestamp)
+                            }
+                            Err(e) => Event::Status(Status::Warning(format!(
+                                "{}: sample dropped: undecodable data ({e:?})",
+                                r.binding.topic
+                            ))),
+                        };
+                        return Ok(Some(event));
                     }
                     Err(DdsError::NoData) => {}
                     Err(e) => {
@@ -420,7 +465,7 @@ impl Transport for RtpsTransport {
             if Instant::now() >= deadline {
                 return Ok(None);
             }
-            std::thread::sleep(Duration::from_millis(5).min(deadline - Instant::now()));
+            std::thread::sleep(Duration::from_millis(1).min(deadline - Instant::now()));
         }
     }
 
@@ -428,5 +473,68 @@ impl Transport for RtpsTransport {
         self.closed = true;
         self.shutdown();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::xml_schema::DdsXmlSchema;
+
+    fn fixture() -> (DdsXmlSchema, EndpointBinding) {
+        let schema = DdsXmlSchema::parse_str(
+            r#"<dds><types><struct name="T">
+                <member name="seq" type="uint32"/><member name="temp" type="float64"/>
+            </struct></types></dds>"#,
+        )
+        .unwrap();
+        let binding = EndpointBinding {
+            name: "S::R".into(),
+            topic: "Topic".into(),
+            type_name: "T".into(),
+            qos: QosSpec::default(),
+        };
+        (schema, binding)
+    }
+
+    fn raw(bytes: Vec<u8>, representation: u16) -> RawCdr {
+        RawCdr {
+            bytes,
+            little_endian: true,
+            representation,
+        }
+    }
+
+    #[test]
+    fn an_undecodable_sample_is_a_warning_and_the_next_one_still_decodes() {
+        let (schema, binding) = fixture();
+        for bad in [vec![], vec![1, 2], vec![1, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4]] {
+            match sample_event(&schema, &binding, &raw(bad, 1), None) {
+                Event::Status(Status::Warning(w)) => assert!(w.contains("sample dropped"), "{w}"),
+                other => panic!("expected a warning, got {other:?}"),
+            }
+        }
+        let good =
+            encode_cdr_le(&schema, "T", &serde_json::json!({"seq": 5, "temp": 1.5})).unwrap();
+        match sample_event(&schema, &binding, &raw(good, 1), None) {
+            Event::Message(m) => assert_eq!(
+                m.payload,
+                Payload::Structured(serde_json::json!({"seq": 5, "temp": 1.5}))
+            ),
+            other => panic!("expected a message, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn xcdr2_and_parameter_list_samples_are_reported_not_misread() {
+        let (schema, binding) = fixture();
+        let good =
+            encode_cdr_le(&schema, "T", &serde_json::json!({"seq": 5, "temp": 1.5})).unwrap();
+        for representation in [0x0002, 0x0003, 0x0006, 0x0007, 0x0008, 0x0009] {
+            match sample_event(&schema, &binding, &raw(good.clone(), representation), None) {
+                Event::Status(Status::Warning(w)) => assert!(w.contains("not supported"), "{w}"),
+                other => panic!("0x{representation:04x}: expected a warning, got {other:?}"),
+            }
+        }
     }
 }

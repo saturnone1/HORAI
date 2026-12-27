@@ -5,6 +5,7 @@
 //! an event stream, an envelope) and makes the differences explicit through
 //! [`Capabilities`] so the UI can adapt instead of lying.
 
+pub mod events;
 pub mod wire;
 
 use std::time::{Duration, SystemTime};
@@ -148,7 +149,12 @@ pub enum Status {
 pub enum Event {
     Message(Message),
     Status(Status),
+    /// Nothing happened; `poll` returns early because the session has something else to do.
+    Wake,
 }
+
+/// Interrupts a `poll` that is waiting. Safe to call from any thread.
+pub type Waker = std::sync::Arc<dyn Fn() + Send + Sync>;
 
 /// Lifecycle + event stream shared by all adapters. Endpoint configuration is
 /// adapter-specific (typed config structs in each adapter crate), because a DDS
@@ -160,5 +166,10 @@ pub trait Transport: Send {
     fn send(&mut self, endpoint: &str, payload: &Payload, to: Option<&str>) -> Result<()>;
     /// Wait up to `timeout` for the next event.
     fn poll(&mut self, timeout: Duration) -> Result<Option<Event>>;
+    /// Wakes a `poll` in progress, if the transport can be woken. Without it, `poll` runs until
+    /// its timeout or its next event.
+    fn waker(&self) -> Option<Waker> {
+        None
+    }
     fn close(&mut self) -> Result<()>;
 }

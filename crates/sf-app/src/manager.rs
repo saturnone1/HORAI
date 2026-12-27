@@ -365,6 +365,8 @@ struct Shared {
     created_millis: u64,
     config: ManagerConfig,
     commands: mpsc::Sender<Job>,
+    /// Ends the worker's wait for the transport, so a command is not left until it times out.
+    waker: Option<sf_core::Waker>,
     stop: AtomicBool,
     generated: AtomicU64,
     log: Mutex<Log>,
@@ -383,6 +385,12 @@ impl Shared {
     fn log(&self) -> MutexGuard<'_, Log> {
         // Each update finishes before its lock is released, so a poisoned log is still usable.
         self.log.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn wake(&self) {
+        if let Some(waker) = &self.waker {
+            waker();
+        }
     }
 
     fn record(&self, millis: u64, body: RecordBody) -> u64 {
@@ -491,8 +499,14 @@ impl Shared {
     /// Runs until the session is stopped (`None`) or fails. Consumes the transport and the
     /// queue, so both are released before the session is reported as closed.
     fn drive(&self, mut session: Session, mut commands: mpsc::Receiver<Job>) -> Option<String> {
+        // A transport that cannot be woken is checked often instead.
+        let idle = if self.waker.is_some() {
+            Duration::from_millis(20)
+        } else {
+            Duration::from_millis(2)
+        };
         while !self.stop.load(Ordering::Relaxed) {
-            let mut wait = Duration::from_millis(20);
+            let mut wait = idle;
             for _ in 0..BATCH {
                 let Ok(job) = commands.try_recv() else {
                     break;
@@ -560,6 +574,7 @@ impl SessionHandle {
             created_millis: millis(SystemTime::now()),
             config,
             commands,
+            waker: session.waker(),
             stop: AtomicBool::new(false),
             generated: AtomicU64::new(0),
             log: Mutex::default(),
@@ -663,6 +678,7 @@ impl SessionHandle {
             request,
             reply,
         });
+        self.shared.wake();
         Ok(Ticket {
             req_id,
             outcome,
@@ -745,6 +761,7 @@ impl SessionHandle {
 
     fn stop(&self) {
         self.shared.stop.store(true, Ordering::Relaxed);
+        self.shared.wake();
     }
 
     fn wait_closed(&self, timeout: Duration) -> bool {

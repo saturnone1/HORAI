@@ -348,3 +348,26 @@ fn profiles_say_which_setting_does_not_fit() {
     let dds = serde_json::json!({"transport":"dds","participant":"","writer":"","reader":""});
     assert_eq!(field(dds), "xml");
 }
+
+#[test]
+fn a_command_reaches_an_idle_session_at_once() {
+    let manager = SessionManager::default();
+    let peer = peer();
+    let session = manager.open(udp(&peer)).unwrap();
+    // Let the worker settle into its wait.
+    std::thread::sleep(Duration::from_millis(100));
+    let mut times = Vec::new();
+    for i in 0..20 {
+        let start = std::time::Instant::now();
+        send(&session, &format!("m{i}"));
+        times.push(start.elapsed());
+        std::thread::sleep(Duration::from_millis(7));
+    }
+    times.sort();
+    // The worker used to sleep out its 20 ms wait before it saw the command.
+    assert!(
+        times[times.len() / 2] < Duration::from_millis(8),
+        "median acknowledgement took {:?}",
+        times[times.len() / 2]
+    );
+}

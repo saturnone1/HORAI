@@ -6,20 +6,25 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
+use sf_core::events::{self, EventSender};
 use sf_core::wire::Codec;
 use sf_core::{
     Capabilities, Discovery, Error, Event, Message, Payload, QosModel, Result, Status, TimeDomain,
-    Transport, TransportKind, TypeModel,
+    Transport, TransportKind, TypeModel, Waker,
 };
 
 /// Largest datagram payload we accept (IPv4 UDP limit).
 const MAX_DATAGRAM: usize = 65_507;
+/// Datagrams arriving faster than the session reads them wait in the system's buffer; the
+/// default (64 KiB on Windows) overflows within milliseconds at high rates.
+const RECEIVE_BUFFER: usize = 4 << 20;
+const SEND_BUFFER: usize = 1 << 20;
 /// How long `close` keeps trying to wake the receive thread.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -50,6 +55,7 @@ pub struct UdpTransport {
     /// `None` once closed, so that `close` really frees the port.
     socket: Option<UdpSocket>,
     rx: Receiver<Event>,
+    tx: EventSender,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     local_addr: SocketAddr,
@@ -65,6 +71,11 @@ fn resolve(addr: &str) -> Result<SocketAddr> {
 impl UdpTransport {
     pub fn open(cfg: UdpConfig) -> Result<Self> {
         let socket = UdpSocket::bind(resolve(&cfg.bind)?)?;
+        {
+            let sock = socket2::SockRef::from(&socket);
+            let _ = sock.set_recv_buffer_size(RECEIVE_BUFFER);
+            let _ = sock.set_send_buffer_size(SEND_BUFFER);
+        }
         for group in &cfg.multicast_groups {
             if !group.is_multicast() {
                 return Err(Error::Config(format!("{group} is not a multicast address")));
@@ -82,7 +93,8 @@ impl UdpTransport {
         }
         let local_addr = socket.local_addr()?;
 
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = events::channel();
+        let events = tx.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let recv_socket = socket.try_clone()?;
         let (stop2, codec, endpoint) = (stop.clone(), cfg.codec, cfg.endpoint.clone());
@@ -101,7 +113,7 @@ impl UdpTransport {
                             let received_at = SystemTime::now();
                             match codec.decode(buf[..n].to_vec()) {
                                 Ok(payload) => {
-                                    let _ = tx.send(Event::Message(Message {
+                                    events.send_lossy(Event::Message(Message {
                                         endpoint: endpoint.clone(),
                                         payload,
                                         peer: Some(from.to_string()),
@@ -110,7 +122,7 @@ impl UdpTransport {
                                     }));
                                 }
                                 Err(e) => {
-                                    let _ = tx.send(Event::Status(Status::Warning(format!(
+                                    events.send_lossy(Event::Status(Status::Warning(format!(
                                         "{from}: {e}"
                                     ))));
                                 }
@@ -124,8 +136,9 @@ impl UdpTransport {
                         // Windows reports ICMP port-unreachable from a previous send as a recv error.
                         Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
                         Err(e) => {
-                            let _ = tx
-                                .send(Event::Status(Status::Warning(format!("recv failed: {e}"))));
+                            events.send_lossy(Event::Status(Status::Warning(format!(
+                                "recv failed: {e}"
+                            ))));
                             thread::sleep(Duration::from_millis(100));
                         }
                     }
@@ -145,6 +158,7 @@ impl UdpTransport {
             cfg,
             socket: Some(socket),
             rx,
+            tx,
             stop,
             thread: Some(thread),
             local_addr,
@@ -153,6 +167,11 @@ impl UdpTransport {
 
     pub fn local_addr(&self) -> SocketAddr {
         self.local_addr
+    }
+
+    /// Datagrams dropped because the session fell behind (not those the system dropped).
+    pub fn dropped(&self) -> u64 {
+        self.tx.dropped()
     }
 }
 
@@ -191,6 +210,11 @@ impl Transport for UdpTransport {
             Err(RecvTimeoutError::Timeout) => Ok(None),
             Err(RecvTimeoutError::Disconnected) => Err(Error::Closed),
         }
+    }
+
+    fn waker(&self) -> Option<Waker> {
+        let tx = self.tx.clone();
+        Some(std::sync::Arc::new(move || tx.wake()))
     }
 
     fn close(&mut self) -> Result<()> {

@@ -7,16 +7,17 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
+use sf_core::events::{self, EventSender};
 use sf_core::wire::{Codec, Deframer, Framing};
 use sf_core::{
     Capabilities, Discovery, Error, Event, Message, Payload, QosModel, Result, Status, TimeDomain,
-    Transport, TransportKind, TypeModel,
+    Transport, TransportKind, TypeModel, Waker,
 };
 use socket2::{Domain, Protocol, Socket, Type};
 
@@ -53,13 +54,32 @@ fn default_connect_timeout_ms() -> u64 {
 /// hold up all others, and `close`, forever.
 const WRITE_TIMEOUT: Duration = Duration::from_millis(if cfg!(test) { 1000 } else { 5000 });
 
+/// Large enough for bursts that the session has not drained yet.
+const SOCKET_BUFFER: usize = 1 << 20;
+/// One read; large reads keep the system call count down at high rates.
+const READ_BUFFER: usize = 64 * 1024;
+
 type Peers = Arc<Mutex<HashMap<String, TcpStream>>>;
+
+/// A thread that panicked cannot leave these maps half updated, so a poisoned lock is usable.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Roomy buffers and no Nagle delay: a tester should not add latency or drop bursts itself.
+/// Failures are ignored; the system defaults still work.
+fn tune(socket: &socket2::Socket) {
+    let _ = socket.set_recv_buffer_size(SOCKET_BUFFER);
+    let _ = socket.set_send_buffer_size(SOCKET_BUFFER);
+    let _ = socket.set_tcp_nodelay(true);
+}
 
 pub struct TcpTransport {
     caps: Capabilities,
     cfg: TcpConfig,
     peers: Peers,
     rx: Receiver<Event>,
+    tx: EventSender,
     stop: Arc<AtomicBool>,
     threads: Arc<Mutex<Vec<JoinHandle<()>>>>,
     local_addr: Option<SocketAddr>,
@@ -69,22 +89,29 @@ pub struct TcpTransport {
 struct Shared {
     cfg: TcpConfig,
     peers: Peers,
-    tx: Sender<Event>,
+    tx: EventSender,
     stop: Arc<AtomicBool>,
     threads: Arc<Mutex<Vec<JoinHandle<()>>>>,
+}
+
+impl Shared {
+    /// Waits while the session is behind, so the peer is slowed down instead of memory growing.
+    fn emit(&self, event: Event) {
+        self.tx.send_waiting(event, &self.stop);
+    }
 }
 
 impl TcpTransport {
     pub fn open(cfg: TcpConfig) -> Result<Self> {
         cfg.framing.validate()?;
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = events::channel();
         let peers: Peers = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
         let threads = Arc::new(Mutex::new(Vec::new()));
         let shared = Arc::new(Shared {
             cfg: cfg.clone(),
             peers: peers.clone(),
-            tx,
+            tx: tx.clone(),
             stop: stop.clone(),
             threads: threads.clone(),
         });
@@ -94,21 +121,21 @@ impl TcpTransport {
             TcpMode::Client { addr, bind } => {
                 let sock = resolve(addr)?;
                 let timeout = Duration::from_millis(cfg.connect_timeout_ms);
-                let stream = if let Some(bind_addr) = bind {
-                    let local = resolve(bind_addr)?;
-                    let domain = Domain::for_address(sock);
-                    let raw = Socket::new(domain, Type::STREAM, Some(Protocol::TCP))?;
-                    raw.bind(&local.into())?;
-                    raw.connect_timeout(&sock.into(), timeout)?;
-                    TcpStream::from(raw)
-                } else {
-                    TcpStream::connect_timeout(&sock, timeout)?
-                };
+                // Set before connecting, so the window the peer sees is the large one.
+                let raw =
+                    Socket::new(Domain::for_address(sock), Type::STREAM, Some(Protocol::TCP))?;
+                tune(&raw);
+                if let Some(bind_addr) = bind {
+                    raw.bind(&resolve(bind_addr)?.into())?;
+                }
+                raw.connect_timeout(&sock.into(), timeout)?;
+                let stream = TcpStream::from(raw);
                 local_addr = stream.local_addr().ok();
                 spawn_reader(&shared, stream)?;
             }
             TcpMode::Server { bind } => {
                 let listener = TcpListener::bind(resolve(bind)?)?;
+                tune(&socket2::SockRef::from(&listener));
                 listener.set_nonblocking(true)?;
                 local_addr = listener.local_addr().ok();
                 let sh = shared.clone();
@@ -125,15 +152,15 @@ impl TcpTransport {
                                         thread::sleep(Duration::from_millis(10));
                                     }
                                     Err(e) => {
-                                        let _ = sh.tx.send(Event::Status(Status::Warning(
-                                            format!("accept failed: {e}"),
-                                        )));
+                                        sh.emit(Event::Status(Status::Warning(format!(
+                                            "accept failed: {e}"
+                                        ))));
                                         thread::sleep(Duration::from_millis(100));
                                     }
                                 }
                             }
                         })?;
-                threads.lock().unwrap().push(handle);
+                lock(&threads).push(handle);
             }
         }
 
@@ -151,6 +178,7 @@ impl TcpTransport {
             cfg,
             peers,
             rx,
+            tx,
             stop,
             threads,
             local_addr,
@@ -165,7 +193,7 @@ impl TcpTransport {
 
     /// Currently connected peer names (`ip:port`).
     pub fn peers(&self) -> Vec<String> {
-        let mut v: Vec<String> = self.peers.lock().unwrap().keys().cloned().collect();
+        let mut v: Vec<String> = lock(&self.peers).keys().cloned().collect();
         v.sort();
         v
     }
@@ -185,14 +213,9 @@ fn spawn_reader(sh: &Arc<Shared>, stream: TcpStream) -> Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_millis(50)))?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
-    stream.set_nodelay(true).ok();
-    sh.peers
-        .lock()
-        .unwrap()
-        .insert(peer.clone(), stream.try_clone()?);
-    let _ = sh
-        .tx
-        .send(Event::Status(Status::Connected { peer: peer.clone() }));
+    tune(&socket2::SockRef::from(&stream));
+    lock(&sh.peers).insert(peer.clone(), stream.try_clone()?);
+    sh.emit(Event::Status(Status::Connected { peer: peer.clone() }));
 
     let sh2 = sh.clone();
     let handle = thread::Builder::new()
@@ -203,7 +226,7 @@ fn spawn_reader(sh: &Arc<Shared>, stream: TcpStream) -> Result<()> {
                 Ok(d) => d,
                 Err(_) => return,
             };
-            let mut buf = [0u8; 8192];
+            let mut buf = vec![0u8; READ_BUFFER];
             'outer: while !sh2.stop.load(Ordering::Relaxed) {
                 match stream.read(&mut buf) {
                     Ok(0) => break,
@@ -213,7 +236,7 @@ fn spawn_reader(sh: &Arc<Shared>, stream: TcpStream) -> Result<()> {
                             match deframer.next_frame() {
                                 Ok(Some(frame)) => match sh2.cfg.codec.decode(frame) {
                                     Ok(payload) => {
-                                        let _ = sh2.tx.send(Event::Message(Message {
+                                        sh2.emit(Event::Message(Message {
                                             endpoint: sh2.cfg.endpoint.clone(),
                                             payload,
                                             peer: Some(peer.clone()),
@@ -223,15 +246,15 @@ fn spawn_reader(sh: &Arc<Shared>, stream: TcpStream) -> Result<()> {
                                     }
                                     // A bad message does not kill the connection; framing is still intact.
                                     Err(e) => {
-                                        let _ = sh2.tx.send(Event::Status(Status::Warning(
-                                            format!("{peer}: {e}"),
-                                        )));
+                                        sh2.emit(Event::Status(Status::Warning(format!(
+                                            "{peer}: {e}"
+                                        ))));
                                     }
                                 },
                                 Ok(None) => break,
                                 // Framing violated: stream sync is lost, drop this peer.
                                 Err(e) => {
-                                    let _ = sh2.tx.send(Event::Status(Status::Warning(format!(
+                                    sh2.emit(Event::Status(Status::Warning(format!(
                                         "{peer}: {e}; closing"
                                     ))));
                                     break 'outer;
@@ -248,10 +271,13 @@ fn spawn_reader(sh: &Arc<Shared>, stream: TcpStream) -> Result<()> {
                 }
             }
             let _ = stream.shutdown(Shutdown::Both);
-            sh2.peers.lock().unwrap().remove(&peer);
-            let _ = sh2.tx.send(Event::Status(Status::Disconnected { peer }));
+            lock(&sh2.peers).remove(&peer);
+            sh2.emit(Event::Status(Status::Disconnected { peer }));
         })?;
-    sh.threads.lock().unwrap().push(handle);
+    let mut threads = lock(&sh.threads);
+    // Threads of clients that left are done; keeping their handles would grow without end.
+    threads.retain(|handle| !handle.is_finished());
+    threads.push(handle);
     Ok(())
 }
 
@@ -268,19 +294,29 @@ impl Transport for TcpTransport {
             return Err(Error::UnknownEndpoint(endpoint.to_string()));
         }
         let wire = self.cfg.framing.encode(&self.cfg.codec.encode(payload)?)?;
-        let mut peers = self.peers.lock().unwrap();
-        let targets: Vec<&mut TcpStream> = match to {
-            Some(p) => vec![peers
-                .get_mut(p)
-                .ok_or_else(|| Error::Backend(format!("no such peer {p}")))?],
-            None => peers.values_mut().collect(),
+        // The lock is held only to pick the streams. Writing can take seconds when a peer has
+        // stopped reading, and readers and `peers()` must not wait for that.
+        let mut targets: Vec<(String, TcpStream)> = {
+            let peers = lock(&self.peers);
+            match to {
+                Some(p) => {
+                    let stream = peers
+                        .get(p)
+                        .ok_or_else(|| Error::Backend(format!("no such peer {p}")))?;
+                    vec![(p.to_owned(), stream.try_clone()?)]
+                }
+                None => peers
+                    .iter()
+                    .filter_map(|(name, s)| Some((name.clone(), s.try_clone().ok()?)))
+                    .collect(),
+            }
         };
         if targets.is_empty() {
             return Err(Error::Backend("no connected peer".into()));
         }
         let mut sent = false;
         let mut failure = None;
-        for stream in targets {
+        for (_, stream) in &mut targets {
             match stream.write_all(&wire) {
                 Ok(()) => sent = true,
                 Err(e) => {
@@ -305,16 +341,21 @@ impl Transport for TcpTransport {
         }
     }
 
+    fn waker(&self) -> Option<Waker> {
+        let tx = self.tx.clone();
+        Some(Arc::new(move || tx.wake()))
+    }
+
     fn close(&mut self) -> Result<()> {
         if self.closed {
             return Ok(());
         }
         self.closed = true;
         self.stop.store(true, Ordering::Relaxed);
-        for s in self.peers.lock().unwrap().values() {
+        for s in lock(&self.peers).values() {
             let _ = s.shutdown(Shutdown::Both);
         }
-        let handles: Vec<_> = self.threads.lock().unwrap().drain(..).collect();
+        let handles: Vec<_> = lock(&self.threads).drain(..).collect();
         for h in handles {
             let _ = h.join();
         }
@@ -603,5 +644,53 @@ mod tests {
         s.close().unwrap();
         assert!(reader.join().unwrap() > 1 << 20);
         drop(stuck);
+    }
+
+    #[test]
+    fn handles_of_clients_that_left_are_not_kept() {
+        let f = Framing::newline_delimited();
+        let s = server(f.clone(), Codec::Raw);
+        for _ in 0..12 {
+            let c = client(s.local_addr().unwrap(), f.clone(), Codec::Raw);
+            wait_peers(&s, 1);
+            drop(c);
+            wait_peers(&s, 0);
+        }
+        let c = client(s.local_addr().unwrap(), f, Codec::Raw);
+        wait_peers(&s, 1);
+        // Only the accept thread and the live client remain; finished ones were let go.
+        assert!(
+            lock(&s.threads).len() <= 4,
+            "{} handles",
+            lock(&s.threads).len()
+        );
+        drop(c);
+    }
+
+    #[test]
+    fn a_slow_writer_does_not_block_the_peer_list() {
+        let f = Framing::newline_delimited();
+        let mut s = server(f.clone(), Codec::Raw);
+        // A raw client that never reads, then enough data to fill every buffer.
+        let idle = TcpStream::connect(s.local_addr().unwrap()).unwrap();
+        wait_peers(&s, 1);
+        let peers = s.peers.clone();
+        let sender = thread::spawn(move || {
+            let big = Payload::Bytes(vec![b'x'; 900_000]);
+            for _ in 0..60 {
+                if s.send("link", &big, None).is_err() {
+                    break;
+                }
+            }
+            s
+        });
+        thread::sleep(Duration::from_millis(500));
+        // While the writer is stuck the peer list must still be readable.
+        let started = std::time::Instant::now();
+        let n = lock(&peers).len();
+        assert_eq!(n, 1);
+        assert!(started.elapsed() < Duration::from_millis(200));
+        drop(idle);
+        let _ = sender.join();
     }
 }

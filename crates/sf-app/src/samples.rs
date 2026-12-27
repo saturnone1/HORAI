@@ -60,11 +60,23 @@ pub struct SampleInfo {
     pub documents: &'static [&'static str],
 }
 
-pub const SAMPLES: [SampleInfo; 6] = [
+pub const SAMPLES: [SampleInfo; 8] = [
     SampleInfo {
         id: "tcp-request-response",
         transport: "tcp",
         about: "A client asks once a second and a server on this computer answers.",
+        documents: &[],
+    },
+    SampleInfo {
+        id: "tcp-heartbeat",
+        transport: "tcp",
+        about: "A server pushes a heartbeat every second without being asked; the client only listens.",
+        documents: &[],
+    },
+    SampleInfo {
+        id: "tcp-framed",
+        transport: "tcp",
+        about: "Same questions and answers, but every message carries a 2-byte length instead of a line end.",
         documents: &[],
     },
     SampleInfo {
@@ -274,7 +286,9 @@ impl Samples {
             profile: None,
         };
         let started = match sample.id {
-            "tcp-request-response" => tcp(&mut cast, partner_only),
+            "tcp-request-response" => tcp(&mut cast, partner_only, Talk::Poll),
+            "tcp-heartbeat" => tcp(&mut cast, partner_only, Talk::Heartbeat),
+            "tcp-framed" => tcp(&mut cast, partner_only, Talk::Framed),
             "udp-unicast" => udp(&mut cast, partner_only, Reach::One),
             "udp-broadcast" => udp(&mut cast, partner_only, Reach::Everyone),
             "udp-multicast" => udp(&mut cast, partner_only, Reach::Group),
@@ -355,8 +369,22 @@ fn answer_to(who: &'static str) -> impl FnMut(&str) -> Option<String> + Send {
     }
 }
 
-fn tcp(cast: &mut Cast<'_>, partner_only: bool) -> Result<()> {
-    let framing = TcpFraming::Lf;
+#[derive(Clone, Copy, PartialEq)]
+enum Talk {
+    /// The client asks, the server answers.
+    Poll,
+    /// The server speaks on its own.
+    Heartbeat,
+    /// As `Poll`, with a length in front of every message.
+    Framed,
+}
+
+fn tcp(cast: &mut Cast<'_>, partner_only: bool, talk: Talk) -> Result<()> {
+    let framing = if talk == Talk::Framed {
+        TcpFraming::Len2be
+    } else {
+        TcpFraming::Lf
+    };
     let server = cast.open(
         "server",
         Profile::Tcp {
@@ -366,6 +394,11 @@ fn tcp(cast: &mut Cast<'_>, partner_only: bool) -> Result<()> {
             bind: Some(any_port()),
         },
     )?;
+    if talk == Talk::Heartbeat {
+        cast.every(server.clone(), Duration::from_secs(1), |n| {
+            SendRequest::text(format!("HEARTBEAT {n} uptime={n}s"))
+        })?;
+    }
     cast.answer(server.clone(), answer_to("server"))?;
     let client = Profile::Tcp {
         role: TcpRole::Client,
@@ -378,6 +411,9 @@ fn tcp(cast: &mut Cast<'_>, partner_only: bool) -> Result<()> {
         return Ok(());
     }
     let client = cast.open("client", client)?;
+    if talk == Talk::Heartbeat {
+        return Ok(());
+    }
     cast.every(client, Duration::from_secs(1), |_| {
         SendRequest::text("READ temperature")
     })

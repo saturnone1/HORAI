@@ -64,6 +64,19 @@ fn tcp_client_and_server_talk() {
 }
 
 #[test]
+fn the_other_tcp_scenarios_talk_too() {
+    let (manager, samples, sample) = start("tcp-heartbeat", false);
+    let beat = received(&session(&manager, &sample, "client"), 1);
+    assert!(text(&beat[0]).starts_with("HEARTBEAT"));
+    stop(&manager, &samples, "tcp-heartbeat");
+
+    let (manager, samples, sample) = start("tcp-framed", false);
+    let answer = received(&session(&manager, &sample, "client"), 1);
+    assert!(text(&answer[0]).starts_with("server: temperature = "));
+    stop(&manager, &samples, "tcp-framed");
+}
+
+#[test]
 fn a_udp_message_reaches_whom_it_is_meant_for() {
     for (id, roles) in [
         ("udp-unicast", &["receiver"][..]),
@@ -117,7 +130,9 @@ fn the_first_side_can_be_played_by_the_user() {
     for info in SAMPLES {
         let (manager, samples, sample) = start(info.id, true);
         let mine = manager.open(sample.profile.clone().unwrap()).unwrap();
-        if info.transport != "dds" {
+        if info.id == "tcp-heartbeat" {
+            assert!(text(&received(&mine, 1)[0]).starts_with("HEARTBEAT"));
+        } else if info.transport != "dds" {
             mine.try_submit(SendRequest::text("hello")).unwrap();
             assert!(text(&received(&mine, 1)[0]).ends_with("got \"hello\""));
         } else {

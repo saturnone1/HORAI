@@ -40,21 +40,21 @@ window.HORAI_TUTORIAL = (function () {
     const TRACKS = {
         tcp: [
             { sel: "#profile", key: "tut_tcp_1" },
-            { sel: "[data-sample-id='tcp-request-response']", key: "tut_tcp_2", sampleId: "tcp-request-response", verify: "rx" },
+            { sel: "#samples-open", key: "tut_tcp_2", sampleId: "tcp-request-response", verify: "rx" },
             { sel: "#composer", key: "tut_tcp_3", verify: "tx" },
-            { sel: "[data-sample-id='tcp-request-response']", key: "tut_tcp_4", stopSampleId: "tcp-request-response" },
+            { sel: "#samples-open", key: "tut_tcp_4", stopSampleId: "tcp-request-response" },
         ],
         udp: [
             { sel: "#udp-mode-seg", key: "tut_udp_1" },
-            { sel: "[data-sample-id='udp-unicast']", key: "tut_udp_2", sampleId: "udp-unicast", verify: "rx" },
-            { sel: "[data-sample-id='udp-broadcast']", key: "tut_udp_3", sampleId: "udp-broadcast", verify: "broadcast2" },
-            { sel: "[data-sample-id='udp-multicast']", key: "tut_udp_4", sampleId: "udp-multicast", verify: "rx", stopSampleId: "udp-multicast" },
+            { sel: "#samples-open", key: "tut_udp_2", sampleId: "udp-unicast", verify: "rx" },
+            { sel: "#samples-open", key: "tut_udp_3", sampleId: "udp-broadcast", verify: "broadcast2" },
+            { sel: "#samples-open", key: "tut_udp_4", sampleId: "udp-multicast", verify: "rx", stopSampleId: "udp-multicast" },
         ],
         dds: [
             { sel: "#dds-setup-card", key: "tut_dds_1" },
-            { sel: "[data-sample-id='dds-robot']", key: "tut_dds_2", sampleId: "dds-robot", verify: "rx" },
+            { sel: "#samples-open", key: "tut_dds_2", sampleId: "dds-robot", verify: "rx" },
             { sel: "#composer", key: "tut_dds_3", verify: "tx" },
-            { sel: "[data-sample-id='dds-robot']", key: "tut_dds_4", stopSampleId: "dds-robot" },
+            { sel: "#samples-open", key: "tut_dds_4", stopSampleId: "dds-robot" },
         ],
     };
 

@@ -542,7 +542,7 @@ fn dds_between_processes_with_equal_names_in_two_participants() {
 #[test]
 fn samples_and_dds_documents_on_the_command_line() {
     let server = Server::start("samples");
-    assert_eq!(server.ok(&["sample", "list"]).lines().count(), 6);
+    assert_eq!(server.ok(&["sample", "list"]).lines().count(), 8);
     let started = server.ok(&["sample", "start", "udp-multicast"]);
     assert_eq!(started.lines().count(), 3, "{started}");
     assert!(server

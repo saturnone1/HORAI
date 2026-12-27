@@ -15,6 +15,7 @@ const DOWN: &str =
 const SEND: &str =
     r#"<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l16-8-6 16-3-7z"/></svg>"#;
 const SLIDERS: &str = r#"<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg>"#;
+const FLASK: &str = r#"<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6M10 3v6l-5 9a2 2 0 001.8 3h10.4a2 2 0 001.8-3l-5-9V3M7.5 15h9"/></svg>"#;
 const HELP: &str = r#"<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 014.3 1.7c0 1.5-2 2-2 3.3M12 17.5h.01"/></svg>"#;
 
 #[component]
@@ -85,12 +86,6 @@ pub fn page() -> String {
                         </div>
 
                         <div class="endpoint-group" id="endpoint-group">
-                            <label id="adapter-wrap" class="adapter-bar" data-i18n-title="adapterLabel" title=t("adapterLabel")>
-                                <select id="adapter-select" data-i18n-aria="adapterLabel" aria-label=t("adapterLabel")>
-                                    <option value="127.0.0.1">{t("adapterLoopback")}</option>
-                                    <option value="0.0.0.0">{t("adapterAny")}</option>
-                                </select>
-                            </label>
                             <fieldset id="network" class="endpoint-bar">
                                 <input id="target-input" name="target" value="127.0.0.1:9000" aria-label=t("target") autocomplete="off" spellcheck="false"/>
                             </fieldset>
@@ -102,8 +97,13 @@ pub fn page() -> String {
                         <span id="connect-label">{t("connectTcpClient")}</span>
                     </button>
 
-                    <button type="button" id="opts-toggle" class="btn-soft opts-btn" aria-expanded="false">
-                        <span class="ico" inner_html=SLIDERS></span>
+                    <button type="button" id="samples-open" class="btn-soft opts-btn" aria-expanded="false" aria-controls="samples-drawer" data-i18n-title="samplesOpenTitle" title=t("samplesOpenTitle")>
+                        <span class="ico" inner_html=FLASK></span>
+                        <span data-i18n="samplesOpen">{t("samplesOpen")}</span>
+                    </button>
+
+                    <button type="button" id="opts-toggle" class="btn-soft opts-btn" aria-expanded="false" aria-controls="opts-drawer">
+                        <span class="ico" inner_html=SLIDERS></span><i class="warn-dot" id="opts-warn" hidden></i>
                         <span id="opts-summary">{format!("{} · LF", t("optsBtn"))}</span>
                     </button>
 
@@ -123,9 +123,8 @@ pub fn page() -> String {
                     </div>
 
                     <div class="bezel-util">
-                        <button type="button" id="help-tour" class="btn-soft compact" data-i18n-title="guideBtnTitle" title=t("guideBtnTitle")>
+                        <button type="button" id="help-tour" class="btn-icon" data-i18n-title="guideBtnTitle" data-i18n-aria="guideBtnTitle" aria-label=t("guideBtnTitle") title=t("guideBtnTitle")>
                             <span class="ico" inner_html=HELP></span>
-                            <span data-i18n="guideBtn">{t("guideBtn")}</span>
                         </button>
                         <button type="button" id="lang-toggle" class="btn-soft compact lang-btn" data-i18n="langToggle" data-i18n-title="langToggleTitle" title=t("langToggleTitle")>{t("langToggle")}</button>
                         <button type="button" id="theme" class="btn-icon" data-i18n-title="theme" data-i18n-aria="theme" title=t("theme") aria-label=t("theme") inner_html=SUN></button>
@@ -139,11 +138,6 @@ pub fn page() -> String {
                         <button type="button" id="error-close" data-i18n-title="dismiss" data-i18n-aria="dismiss" title=t("dismiss") aria-label=t("dismiss") inner_html=CLOSE></button>
                     </div>
 
-                    <div id="firewall-banner" class="warn-banner" role="status" hidden>
-                        <strong data-i18n="firewallWarnTitle">{t("firewallWarnTitle")}</strong>
-                        <span id="firewall-text"></span>
-                    </div>
-
                     <div id="tut-prompt-banner" class="prompt-banner" hidden>
                         <span id="tut-prompt-text"></span>
                         <div class="prompt-acts">
@@ -152,55 +146,9 @@ pub fn page() -> String {
                         </div>
                     </div>
 
-                    <!-- Per-protocol Ready-to-Run Samples -->
-                    <section id="samples-strip" class="samples-strip" aria-label=t("samplesTitle")>
-                        <div class="samples-head">
-                            <span class="strip-lbl" data-i18n="samplesTitle">{t("samplesTitle")}</span>
-                            <span class="samples-note" data-i18n="samplesLoopbackNote">{t("samplesLoopbackNote")}</span>
-                        </div>
-                        <div id="samples-list" class="samples-list"></div>
-                    </section>
-
                     <div id="sessions-box" class="sessions-strip" hidden>
                         <span class="strip-lbl" data-i18n="openSessions">{t("openSessions")}</span>
                         <div id="sessions" class="saved-chips"></div>
-                    </div>
-
-                    <!-- TCP & UDP Options Drawer (Never shown on DDS) -->
-                    <div id="opts-drawer" class="opts-drawer" hidden>
-                        <fieldset id="tcp-drawer" class="transport-drawer">
-                            <span class="strip-lbl" data-i18n="tcpFraming">{t("tcpFraming")}</span>
-                            <div class="seg" role="radiogroup" data-i18n-aria="tcpFraming" aria-label=t("tcpFraming")>
-                                <label><input type="radio" name="framing" value="lf" checked/><span>"LF (\\n)"</span></label>
-                                <label><input type="radio" name="framing" value="crlf"/><span>"CRLF"</span></label>
-                                <label><input type="radio" name="framing" value="raw"/><span>"Raw"</span></label>
-                                <label><input type="radio" name="framing" value="len2be"/><span>"Len-2B"</span></label>
-                                <label><input type="radio" name="framing" value="len4be"/><span>"Len-4B"</span></label>
-                            </div>
-                            <span class="drawer-note" id="tcp-framing-note">{t("tcpFramingLfNote")}</span>
-                        </fieldset>
-
-                        <fieldset id="udp" class="transport-drawer" hidden disabled>
-                            <DrawerField name="bind" label_key="bind" label=t("bind") value="127.0.0.1:0"/>
-                            <div id="udp-bc-bar" class="udp-sub-bar" hidden>
-                                <span class="drawer-note" data-i18n="udpBroadcastAutoNote">{t("udpBroadcastAutoNote")}</span>
-                                <button type="button" id="udp-bc-loopback" class="btn-soft compact" data-i18n="udpBroadcastLoopbackBtn">{t("udpBroadcastLoopbackBtn")}</button>
-                                <span id="udp-bc-real-warn" class="udp-real-warn" hidden></span>
-                            </div>
-                            <div id="udp-mcast-bar" class="udp-sub-bar" hidden>
-                                <label class="tf">
-                                    <span data-i18n="udpMulticastGroup">{t("udpMulticastGroup")}</span>
-                                    <input id="udp-mcast-group" value="239.255.77.1" data-i18n-placeholder="udpMulticastPlaceholder" placeholder=t("udpMulticastPlaceholder") autocomplete="off" spellcheck="false"/>
-                                </label>
-                            </div>
-                            <span class="mtu-pill" id="mtu-pill">{t("udpMtuSafe")}</span>
-                        </fieldset>
-
-                        <div id="saved-box" class="saved-strip" hidden>
-                            <span class="strip-lbl" data-i18n="saved">{t("saved")}</span>
-                            <div id="saved" class="saved-chips"></div>
-                            <span class="lock-pill" id="locked" data-i18n="lockedHint" hidden>{t("lockedHint")}</span>
-                        </div>
                     </div>
 
                     <!-- Dedicated DDS Workspace Top: Document Setup + Live Topic Health -->
@@ -245,12 +193,6 @@ pub fn page() -> String {
                                     </label>
                                     <button type="button" id="dds-doc-clear" class="btn-soft compact danger" data-i18n="ddsDocClearBtn" hidden>{t("ddsDocClearBtn")}</button>
 
-                                    <div class="dds-doc-quick">
-                                        <span class="strip-lbl" data-i18n="ddsDocQuickLabel">{t("ddsDocQuickLabel")}</span>
-                                        <button type="button" class="chip" data-dds-docs="sensor_topics.xml,sensor_qos.xml" data-i18n="sample_dds-sensor_name">{t("sample_dds-sensor_name")}</button>
-                                        <button type="button" class="chip" data-dds-docs="robot_topics.xml,robot_qos.xml" data-i18n="sample_dds-robot_name">{t("sample_dds-robot_name")}</button>
-                                        <button type="button" class="chip" data-dds-docs="horai_sample.idl">"horai_sample.idl"</button>
-                                    </div>
                                 </div>
                                 <p class="dds-note" data-i18n="ddsDocHintSingleOrSplit">{t("ddsDocHintSingleOrSplit")}</p>
                                 <div id="dds-doc-list" class="dds-doc-list"></div>
@@ -310,6 +252,65 @@ pub fn page() -> String {
                         </div>
                     </section>
                 </div>
+        <!-- Settings Drawer: rarely-touched connection options, bind/port, firewall guidance -->
+        <aside id="opts-drawer" class="side-drawer" role="dialog" aria-labelledby="opts-title" hidden>
+            <div class="drawer-head">
+                <strong id="opts-title" data-i18n="settingsTitle">{t("settingsTitle")}</strong>
+                <button type="button" id="opts-close" class="tour-x" data-i18n-aria="settingsClose" aria-label=t("settingsClose") inner_html=CLOSE></button>
+            </div>
+            <div class="drawer-body">
+                <section id="settings-net" class="drawer-sec">
+                    <h4 data-i18n="settingsNetwork">{t("settingsNetwork")}</h4>
+                    <label id="adapter-wrap" class="adapter-bar" data-i18n-title="adapterLabel" title=t("adapterLabel")>
+                                <select id="adapter-select" data-i18n-aria="adapterLabel" aria-label=t("adapterLabel")>
+                                    <option value="127.0.0.1">{t("adapterLoopback")}</option>
+                                    <option value="0.0.0.0">{t("adapterAny")}</option>
+                                </select>
+                            </label>
+                    <fieldset id="tcp-drawer" class="transport-drawer">
+                            <span class="strip-lbl" data-i18n="tcpFraming">{t("tcpFraming")}</span>
+                            <div class="seg" role="radiogroup" data-i18n-aria="tcpFraming" aria-label=t("tcpFraming")>
+                                <label><input type="radio" name="framing" value="lf" checked/><span>"LF (\\n)"</span></label>
+                                <label><input type="radio" name="framing" value="crlf"/><span>"CRLF"</span></label>
+                                <label><input type="radio" name="framing" value="raw"/><span>"Raw"</span></label>
+                                <label><input type="radio" name="framing" value="len2be"/><span>"Len-2B"</span></label>
+                                <label><input type="radio" name="framing" value="len4be"/><span>"Len-4B"</span></label>
+                            </div>
+                            <span class="drawer-note" id="tcp-framing-note">{t("tcpFramingLfNote")}</span>
+                        </fieldset>
+                    <fieldset id="udp" class="transport-drawer" hidden disabled>
+                            <DrawerField name="bind" label_key="bind" label=t("bind") value="127.0.0.1:0"/>
+                            <div id="udp-bc-bar" class="udp-sub-bar" hidden>
+                                <span class="drawer-note" data-i18n="udpBroadcastAutoNote">{t("udpBroadcastAutoNote")}</span>
+                                <button type="button" id="udp-bc-loopback" class="btn-soft compact" data-i18n="udpBroadcastLoopbackBtn">{t("udpBroadcastLoopbackBtn")}</button>
+                                <span id="udp-bc-real-warn" class="udp-real-warn" hidden></span>
+                            </div>
+                            <div id="udp-mcast-bar" class="udp-sub-bar" hidden>
+                                <label class="tf">
+                                    <span data-i18n="udpMulticastGroup">{t("udpMulticastGroup")}</span>
+                                    <input id="udp-mcast-group" value="239.255.77.1" data-i18n-placeholder="udpMulticastPlaceholder" placeholder=t("udpMulticastPlaceholder") autocomplete="off" spellcheck="false"/>
+                                </label>
+                            </div>
+                            <span class="mtu-pill" id="mtu-pill">{t("udpMtuSafe")}</span>
+                        </fieldset>
+                </section>
+                <section class="drawer-sec">
+                    <h4 data-i18n="settingsFirewall">{t("settingsFirewall")}</h4>
+                    <div id="firewall-banner" class="warn-banner" role="status" hidden>
+                        <strong data-i18n="firewallWarnTitle">{t("firewallWarnTitle")}</strong>
+                        <span id="firewall-text"></span>
+                    </div>
+                    <p id="firewall-ok" class="drawer-note" data-i18n="settingsFirewallOk">{t("settingsFirewallOk")}</p>
+                    <p id="settings-dds-note" class="drawer-note" data-i18n="settingsDdsNote" hidden>{t("settingsDdsNote")}</p>
+                </section>
+                <div id="saved-box" class="saved-strip" hidden>
+                            <span class="strip-lbl" data-i18n="saved">{t("saved")}</span>
+                            <div id="saved" class="saved-chips"></div>
+                            <span class="lock-pill" id="locked" data-i18n="lockedHint" hidden>{t("lockedHint")}</span>
+                        </div>
+            </div>
+        </aside>
+
             </form>
 
             <!-- Main Split Workbench -->
@@ -597,6 +598,29 @@ pub fn page() -> String {
                 <span id="sb-shortcuts" class="right">{t("sbShortcuts")}</span>
             </footer>
         </div>
+
+
+        <!-- Samples Drawer: opened on demand only; protocol-specific scenarios -->
+        <aside id="samples-drawer" class="side-drawer" role="dialog" aria-labelledby="samples-title" hidden>
+            <div class="drawer-head">
+                <strong id="samples-title" data-i18n="samplesTitle">{t("samplesTitle")}</strong>
+                <span id="samples-proto" class="tag-soft"></span>
+                <button type="button" id="samples-close" class="tour-x" data-i18n-aria="samplesClose" aria-label=t("samplesClose") inner_html=CLOSE></button>
+            </div>
+            <div class="drawer-body">
+                <p class="drawer-note" data-i18n="samplesDrawerHint">{t("samplesDrawerHint")}</p>
+                <div id="samples-list" class="samples-list"></div>
+                <div id="samples-docs" class="drawer-sec" hidden>
+                    <h4 data-i18n="samplesGroupDocs">{t("samplesGroupDocs")}</h4>
+                    <div class="dds-doc-quick">
+                        <button type="button" class="chip" data-dds-docs="sensor_topics.xml,sensor_qos.xml" data-i18n="sample_dds-sensor_name">{t("sample_dds-sensor_name")}</button>
+                        <button type="button" class="chip" data-dds-docs="robot_topics.xml,robot_qos.xml" data-i18n="sample_dds-robot_name">{t("sample_dds-robot_name")}</button>
+                        <button type="button" class="chip" data-dds-docs="horai_sample.idl">"horai_sample.idl"</button>
+                    </div>
+                </div>
+            </div>
+        </aside>
+        <div id="drawer-scrim" class="drawer-scrim" hidden></div>
 
         <!-- UDP Real-Network Broadcast Confirmation Modal -->
         <div id="broadcast-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="bc-modal-title" hidden>

@@ -1304,7 +1304,7 @@ fn problems_in_documents_are_told_with_their_place() {
 fn samples_start_and_stop_over_http() {
     let server = Server::start();
     let list = server.get("/samples");
-    assert_eq!(list["samples"].as_array().unwrap().len(), 6);
+    assert_eq!(list["samples"].as_array().unwrap().len(), 8);
     assert!(list["samples"][0]["running"].is_null());
     let started = server.post("/samples/udp-broadcast/start", json!({}));
     assert_eq!(started["sessions"].as_array().unwrap().len(), 3);
@@ -1361,7 +1361,7 @@ fn dds_page_assets_and_i18n_are_served_cleanly() {
         "dds-live-bar",
         "dds-qos-mismatch",
         "insp-dds-wrap",
-        "samples-strip",
+        "samples-drawer",
         "udp-mode-seg",
         "broadcast-modal",
         "tut-welcome-modal",

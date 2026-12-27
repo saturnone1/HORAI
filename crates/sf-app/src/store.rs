@@ -144,7 +144,11 @@ mod tests {
         let named = |name: &str| Scenario {
             name: name.into(),
             proto: None,
-            steps: vec![Step::Loop { count: 2, steps: 0 }],
+            steps: vec![Step::Loop {
+                count: 2,
+                steps: 0,
+                interval_ms: 0,
+            }],
         };
         assert_eq!(store.list().unwrap(), [example()]);
         assert!(store.save(named("가/나 ../x")).unwrap());

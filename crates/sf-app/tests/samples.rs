@@ -202,33 +202,36 @@ fn a_topic_profile_survives_json_without_its_documents() {
 }
 
 /// The scenario steps the UI loads for the DDS samples (see `samples.js`) run on a live sample:
-/// the control room publishes orders as JSON to a topic and the robot state follows.
+/// the control room publishes orders as JSON to a topic and the robot state follows, including
+/// both multi-step loop repeat and single-step publish repeat.
 #[test]
 fn the_dds_scenarios_run_on_their_samples() {
     use sf_app::scenario::{MatchMode, Scenario, ScenarioRun, SendMode, Step};
-    let expect = |pattern: &str| Step::Expect {
+    let expect = |topic: &str, pattern: &str| Step::Expect {
         mode: MatchMode::Text,
         pattern: pattern.into(),
         timeout: 8000,
         from: String::new(),
-        topic: String::new(),
+        topic: topic.into(),
     };
-    let order = |number: u32, mode: &str, x: f64, y: f64| Step::Send {
-        mode: SendMode::Json,
-        payload: format!(
-            r#"{{"order_number":{number},"mode":"{mode}","destination":{{"x_m":{x},"y_m":{y},"heading_deg":0.0}}}}"#
-        ),
-        to: "RobotOrder".into(),
-        checksum: None,
-        repeat: 0,
-        interval_ms: 0,
+    let order = |number: u32, mode: &str, x: f64, y: f64, repeat: u32, interval_ms: u64| {
+        Step::Send {
+            mode: SendMode::Json,
+            payload: format!(
+                r#"{{"order_number":{number},"mode":"{mode}","destination":{{"x_m":{x},"y_m":{y},"heading_deg":0.0}}}}"#
+            ),
+            to: "RobotOrder".into(),
+            checksum: None,
+            repeat,
+            interval_ms,
+        }
     };
     let run = |session: SessionHandle, name: &str, steps: Vec<Step>| {
         let report = ScenarioRun::start(
             session,
             Scenario {
                 name: name.into(),
-                proto: None,
+                proto: Some("dds".into()),
                 steps,
             },
         )
@@ -240,31 +243,45 @@ fn the_dds_scenarios_run_on_their_samples() {
             "{name}: {:?}",
             report.steps
         );
+        report
     };
 
     let (manager, samples, sample) = start("dds-sensor", false);
-    run(
+    let report = run(
         session(&manager, &sample, "display"),
         "sensor",
         vec![
-            expect("temperature_c"),
-            Step::Delay { ms: 1000 },
-            expect("humidity_percent"),
+            expect("RoomClimate", "temperature_c"),
+            Step::Delay { ms: 200 },
+            Step::Loop {
+                count: 2,
+                steps: 2,
+                interval_ms: 50,
+            },
         ],
     );
+    assert_eq!(report.steps[0].runs, 2);
     stop(&manager, &samples, "dds-sensor");
 
     let (manager, samples, sample) = start("dds-robot", false);
-    run(
+    let report = run(
         session(&manager, &sample, "control-room"),
         "robot",
         vec![
-            expect("robot-1"),
-            order(900, "AUTOMATIC", 3.0, 2.0),
-            expect("AUTOMATIC"),
-            order(901, "PARKED", 0.0, 0.0),
-            expect("PARKED"),
+            expect("RobotState", "robot-1"),
+            order(900, "AUTOMATIC", 3.0, 2.0, 0, 0),
+            expect("RobotState", "AUTOMATIC"),
+            Step::Loop {
+                count: 2,
+                steps: 2,
+                interval_ms: 50,
+            },
+            order(901, "PARKED", 0.0, 0.0, 3, 100),
+            expect("RobotState", "PARKED"),
         ],
     );
+    assert_eq!(report.steps[1].runs, 2);
+    assert_eq!(report.steps[2].runs, 2);
+    assert!(report.steps[4].elapsed_ms >= 180);
     stop(&manager, &samples, "dds-robot");
 }

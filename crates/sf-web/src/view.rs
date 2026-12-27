@@ -204,7 +204,6 @@ pub fn page() -> String {
                                                             <th data-i18n="ddsColTopicName">{t("ddsColTopicName")}</th>
                                                             <th data-i18n="ddsColTypeName">{t("ddsColTypeName")}</th>
                                                             <th data-i18n="ddsColDirection">{t("ddsColDirection")}</th>
-                                                            <th data-i18n="ddsColQosProfile">{t("ddsColQosProfile")}</th>
                                                         </tr>
                                                     </thead>
                                                     <tbody id="dds-topic-rows"></tbody>
@@ -221,51 +220,14 @@ pub fn page() -> String {
                                                 <select id="dds-domain-select" class="sel"></select>
                                             </label>
                                             <input id="dds-domain-input" type="number" min="0" max="232" value="0" class="num-sm" data-i18n-aria="ddsDomainLabel" aria-label=t("ddsDomainLabel")/>
-                                            <label class="dds-local-chk" data-i18n-title="ddsLocalOnlyHint" title=t("ddsLocalOnlyHint")>
-                                                <input type="checkbox" id="dds-local-only" checked/>
-                                                <span data-i18n="ddsLocalOnlyLabel">{t("ddsLocalOnlyLabel")}</span>
-                                            </label>
-                                            <button type="button" id="dds-connect-btn" class="btn-latch compact">{t("connectDds")}</button>
                                         </div>
                                     </section>
                                 </div>
-
-                                <details id="dds-adv" class="adv-fold">
-                                    <summary>
-                                        <span data-i18n="ddsAdvTitle">{t("ddsAdvTitle")}</span>
-
-                                        <span id="dds-adv-summary" class="adv-sum"></span>
-                                    </summary>
-                                    <div class="dds-doc-bar">
-                                        <label class="btn-soft compact file-btn">
-                                            <span data-i18n="ddsDocQosBtn">{t("ddsDocQosBtn")}</span>
-                                            <input type="file" id="dds-file-qos" accept=".xml" hidden/>
-                                        </label>
-                                        <label class="btn-soft compact file-btn">
-                                            <span data-i18n="ddsDocExtraBtn">{t("ddsDocExtraBtn")}</span>
-                                            <input type="file" id="dds-file-extra" accept=".xml,.idl,.msg" multiple hidden/>
-                                        </label>
-                                    </div>
-                                    <div id="dds-cat-adv" hidden>
-                                        <div class="dds-cat-tabs" role="tablist">
-                                            <button type="button" id="dds-tab-participants" class="cat-tab active" role="tab" aria-selected="true"></button>
-                                            <button type="button" id="dds-tab-qos" class="cat-tab" role="tab" aria-selected="false"></button>
-                                        </div>
-                                        <div id="dds-pane-participants" class="dds-cat-pane"></div>
-                                        <div id="dds-pane-qos" class="dds-cat-pane" hidden></div>
-                                        <div id="dds-effective-qos" class="dds-effective-qos">
-                                            <div class="dds-eq-head">
-                                                <strong data-i18n="ddsEffectiveQosTitle">{t("ddsEffectiveQosTitle")}</strong>
-                                            </div>
-                                            <div id="dds-effective-qos-body"></div>
-                                        </div>
-                                    </div>
-                                </details>
                             </div>
                         </div>
                     </section>
                 </div>
-        <!-- Settings Drawer: rarely-touched connection options, bind/port, firewall guidance -->
+        <!-- Settings Drawer: rarely-touched connection options, bind/port, DDS QoS/participants, firewall -->
         <aside id="opts-drawer" class="side-drawer" role="dialog" aria-labelledby="opts-title" hidden>
             <div class="drawer-head">
                 <strong id="opts-title" data-i18n="settingsTitle">{t("settingsTitle")}</strong>
@@ -293,7 +255,6 @@ pub fn page() -> String {
                     <fieldset id="udp" class="transport-drawer" hidden disabled>
                             <DrawerField name="bind" label_key="bind" label=t("bind") value="127.0.0.1:0"/>
                             <div id="udp-bc-bar" class="udp-sub-bar" hidden>
-                                <span class="drawer-note" data-i18n="udpBroadcastAutoNote">{t("udpBroadcastAutoNote")}</span>
                                 <button type="button" id="udp-bc-loopback" class="btn-soft compact" data-i18n="udpBroadcastLoopbackBtn">{t("udpBroadcastLoopbackBtn")}</button>
                                 <span id="udp-bc-real-warn" class="udp-real-warn" hidden></span>
                             </div>
@@ -305,6 +266,41 @@ pub fn page() -> String {
                             </div>
                             <span class="mtu-pill" id="mtu-pill">{t("udpMtuSafe")}</span>
                         </fieldset>
+                </section>
+                <section id="settings-dds" class="drawer-sec" hidden>
+                    <h4 data-i18n="ddsAdvTitle">{t("ddsAdvTitle")}</h4>
+                    <label class="dds-local-chk">
+                        <input type="checkbox" id="dds-local-only" checked/>
+                        <span data-i18n="ddsLocalOnlyLabel">{t("ddsLocalOnlyLabel")}</span>
+                    </label>
+                    <div class="dds-doc-bar">
+                        <label class="btn-soft compact file-btn">
+                            <span data-i18n="ddsDocQosBtn">{t("ddsDocQosBtn")}</span>
+                            <input type="file" id="dds-file-qos" accept=".xml" hidden/>
+                        </label>
+                        <label class="btn-soft compact file-btn">
+                            <span data-i18n="ddsDocExtraBtn">{t("ddsDocExtraBtn")}</span>
+                            <input type="file" id="dds-file-extra" accept=".xml,.idl,.msg" multiple hidden/>
+                        </label>
+                    </div>
+                    <div id="dds-topic-qos-wrap" class="dds-topic-qos-wrap" hidden>
+                        <span class="strip-lbl" data-i18n="ddsColQosProfile">{t("ddsColQosProfile")}</span>
+                        <div id="dds-topic-qos-list" class="dds-topic-qos-list"></div>
+                    </div>
+                    <div id="dds-cat-adv" hidden>
+                        <div class="dds-cat-tabs" role="tablist">
+                            <button type="button" id="dds-tab-participants" class="cat-tab active" role="tab" aria-selected="true"></button>
+                            <button type="button" id="dds-tab-qos" class="cat-tab" role="tab" aria-selected="false"></button>
+                        </div>
+                        <div id="dds-pane-participants" class="dds-cat-pane"></div>
+                        <div id="dds-pane-qos" class="dds-cat-pane" hidden></div>
+                        <div id="dds-effective-qos" class="dds-effective-qos">
+                            <div class="dds-eq-head">
+                                <strong data-i18n="ddsEffectiveQosTitle">{t("ddsEffectiveQosTitle")}</strong>
+                            </div>
+                            <div id="dds-effective-qos-body"></div>
+                        </div>
+                    </div>
                 </section>
                 <section class="drawer-sec">
                     <h4 data-i18n="settingsFirewall">{t("settingsFirewall")}</h4>
@@ -435,9 +431,9 @@ pub fn page() -> String {
                             </div>
                             <h3 id="dds-composer-title" data-i18n="ddsPublishTitle" hidden>{t("ddsPublishTitle")}</h3>
                             <div class="seg" id="modes" role="radiogroup">
-                                <label id="mode-form-wrap" hidden><input type="radio" name="mode" value="form"/><span data-i18n="modeForm">{t("modeForm")}</span></label>
                                 <label id="mode-text-wrap"><input type="radio" name="mode" value="text" checked/><span data-i18n="modeText">{t("modeText")}</span></label>
                                 <label id="mode-json-wrap"><input type="radio" name="mode" value="json"/><span data-i18n="modeJson">{t("modeJson")}</span></label>
+                                <label id="mode-form-wrap" hidden><input type="radio" name="mode" value="form"/><span data-i18n="modeForm">{t("modeForm")}</span></label>
                                 <label id="mode-hex-wrap"><input type="radio" name="mode" value="hex"/><span data-i18n="modeHex">{t("modeHex")}</span></label>
                                 <label id="mode-builder-wrap"><input type="radio" name="mode" value="builder"/><span data-i18n="modeBuilder">{t("modeBuilder")}</span></label>
                             </div>
@@ -452,7 +448,9 @@ pub fn page() -> String {
 
                             <div id="dds-pub-topic-bar" class="override-bar" hidden>
                                 <label for="dds-pub-topic" data-i18n="ddsPublishTopic">{t("ddsPublishTopic")}</label>
-                                <select id="dds-pub-topic" class="sel grow"></select>
+                                <input id="dds-pub-topic" class="grow" list="dds-pub-topic-list" data-i18n-placeholder="scTopicPub" placeholder=t("scTopicPub") autocomplete="off" spellcheck="false"/>
+                                <datalist id="dds-pub-topic-list"></datalist>
+                                <button type="button" id="dds-pub-fill" class="btn-soft compact" data-i18n="scFillSample">{t("scFillSample")}</button>
                             </div>
 
                             <div id="json-tools" class="json-tools" hidden>
@@ -511,7 +509,7 @@ pub fn page() -> String {
                             <p class="field-error" id="compose-error" hidden></p>
 
                             <div class="gen-actions">
-                                <div class="repeat-inline" data-i18n-title="repeatHelp" title=t("repeatHelp")>
+                                <div class="repeat-inline">
                                     <span data-i18n="repeat">{t("repeat")}</span>
                                     <input id="interval" type="number" inputmode="numeric" min="20" step="10" value="1000" data-i18n-aria="interval" aria-label=t("interval") autocomplete="off"/>
                                     <span>"ms ×"</span>
@@ -519,16 +517,16 @@ pub fn page() -> String {
                                     <button type="button" id="repeat-go" class="btn-soft compact" disabled>{t("repeatStart")}</button>
                                     <span id="repeat-state" class="rep-state"></span>
                                 </div>
-                                <span id="send-hint" class="connect-hint">{t("sendHintConnect")}</span>
+                                <span id="send-hint" class="connect-hint" hidden></span>
                                 <button id="send" class="btn-tx" type="submit" disabled>
                                     <span id="send-label">{t("send")}</span><span class="ico" inner_html=SEND></span>
                                 </button>
                             </div>
 
-                            <div id="recent-strip" class="recent-strip">
+                            <div id="recent-strip" class="recent-strip" hidden>
                                 <span class="lbl" data-i18n="recent">{t("recent")}</span>
                                 <ul id="recent-list" class="recent-chips"></ul>
-                                <span id="recent-empty" class="recent-empty" data-i18n="recentEmpty">{t("recentEmpty")}</span>
+                                <span id="recent-empty" class="recent-empty" hidden></span>
                                 <button type="button" id="recent-clear" class="link-btn" data-i18n="forget" hidden>{t("forget")}</button>
                             </div>
                         </form>
@@ -555,7 +553,7 @@ pub fn page() -> String {
                                         </div>
                                     </div>
                                 </div>
-                                <span id="run-hint" class="connect-hint" data-i18n="sendHintConnect">{t("sendHintConnect")}</span>
+                                <span id="run-hint" class="connect-hint" hidden></span>
                                 <span id="sc-summary" class="sc-summary">{t("scenarioReady")}</span>
                             </div>
 
@@ -605,8 +603,8 @@ pub fn page() -> String {
 
             <footer class="statusbar">
                 <span><b id="sb-proto">{t("tcpHelp")}</b></span>
-                <span id="sb-field" class="sb-field">{t("sbFieldHint")}</span>
-                <span id="sb-shortcuts" class="right">{t("sbShortcuts")}</span>
+                <span id="sb-field" class="sb-field"></span>
+                <span id="sb-shortcuts" class="right"></span>
             </footer>
         </div>
 
@@ -652,27 +650,47 @@ pub fn page() -> String {
             </div>
         </div>
 
-        <!-- First-Launch / Replay Protocol Tutorial Picker Modal -->
+        <!-- Unified Tutorial & Help Modal (First-Visit & Help Button) -->
         <div id="tut-welcome-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="tut-welcome-title" hidden>
             <div class="modal-card modal-wide">
                 <div class="modal-head">
                     <strong id="tut-welcome-title" data-i18n="tutWelcomeTitle">{t("tutWelcomeTitle")}</strong>
+                    <div class="dds-cat-tabs" role="tablist">
+                        <button type="button" id="tut-tab-tour" class="cat-tab active" role="tab" aria-selected="true" data-i18n="tutTabTour">{t("tutTabTour")}</button>
+                        <button type="button" id="tut-tab-ref" class="cat-tab" role="tab" aria-selected="false" data-i18n="tutTabRef">{t("tutTabRef")}</button>
+                    </div>
                     <button type="button" id="tut-welcome-close" class="tour-x" data-i18n-aria="dismiss" aria-label=t("dismiss") inner_html=CLOSE></button>
                 </div>
-                <p class="modal-desc" data-i18n="tutWelcomeDesc">{t("tutWelcomeDesc")}</p>
-                <div class="tut-pick-grid">
-                    <button type="button" class="tut-pick-card" data-tut-pick="tcp">
-                        <div class="tut-pick-top"><strong>"TCP"</strong><span id="tut-done-tcp" class="tag-ok" data-i18n="tutDoneTag" hidden>{t("tutDoneTag")}</span></div>
-                        <span data-i18n="tutWelcomeTcpDesc">{t("tutWelcomeTcpDesc")}</span>
-                    </button>
-                    <button type="button" class="tut-pick-card" data-tut-pick="udp">
-                        <div class="tut-pick-top"><strong>"UDP"</strong><span id="tut-done-udp" class="tag-ok" data-i18n="tutDoneTag" hidden>{t("tutDoneTag")}</span></div>
-                        <span data-i18n="tutWelcomeUdpDesc">{t("tutWelcomeUdpDesc")}</span>
-                    </button>
-                    <button type="button" class="tut-pick-card" data-tut-pick="dds">
-                        <div class="tut-pick-top"><strong>"DDS"</strong><span id="tut-done-dds" class="tag-ok" data-i18n="tutDoneTag" hidden>{t("tutDoneTag")}</span></div>
-                        <span data-i18n="tutWelcomeDdsDesc">{t("tutWelcomeDdsDesc")}</span>
-                    </button>
+                <div id="tut-pane-tour" class="tut-pane">
+                    <p class="modal-desc" data-i18n="tutWelcomeDesc">{t("tutWelcomeDesc")}</p>
+                    <div class="tut-pick-grid">
+                        <button type="button" class="tut-pick-card" data-tut-pick="tcp">
+                            <div class="tut-pick-top"><strong>"TCP"</strong><span id="tut-done-tcp" class="tag-ok" data-i18n="tutDoneTag" hidden>{t("tutDoneTag")}</span></div>
+                            <span data-i18n="tutWelcomeTcpDesc">{t("tutWelcomeTcpDesc")}</span>
+                        </button>
+                        <button type="button" class="tut-pick-card" data-tut-pick="udp">
+                            <div class="tut-pick-top"><strong>"UDP"</strong><span id="tut-done-udp" class="tag-ok" data-i18n="tutDoneTag" hidden>{t("tutDoneTag")}</span></div>
+                            <span data-i18n="tutWelcomeUdpDesc">{t("tutWelcomeUdpDesc")}</span>
+                        </button>
+                        <button type="button" class="tut-pick-card" data-tut-pick="dds">
+                            <div class="tut-pick-top"><strong>"DDS"</strong><span id="tut-done-dds" class="tag-ok" data-i18n="tutDoneTag" hidden>{t("tutDoneTag")}</span></div>
+                            <span data-i18n="tutWelcomeDdsDesc">{t("tutWelcomeDdsDesc")}</span>
+                        </button>
+                    </div>
+                </div>
+                <div id="tut-pane-ref" class="tut-pane tut-ref" hidden>
+                    <dl class="tut-ref-list">
+                        <dt data-i18n="tutRefKeysTitle">{t("tutRefKeysTitle")}</dt>
+                        <dd data-i18n="tutRefKeysBody">{t("tutRefKeysBody")}</dd>
+                        <dt data-i18n="tutRefNetTitle">{t("tutRefNetTitle")}</dt>
+                        <dd data-i18n="tutRefNetBody">{t("tutRefNetBody")}</dd>
+                        <dt data-i18n="tutRefDdsTitle">{t("tutRefDdsTitle")}</dt>
+                        <dd data-i18n="tutRefDdsBody">{t("tutRefDdsBody")}</dd>
+                        <dt data-i18n="tutRefScenarioTitle">{t("tutRefScenarioTitle")}</dt>
+                        <dd data-i18n="tutRefScenarioBody">{t("tutRefScenarioBody")}</dd>
+                        <dt data-i18n="tutRefSamplesTitle">{t("tutRefSamplesTitle")}</dt>
+                        <dd data-i18n="tutRefSamplesBody">{t("tutRefSamplesBody")}</dd>
+                    </dl>
                 </div>
                 <div class="modal-foot">
                     <button type="button" id="tut-welcome-skip" class="btn-soft" data-i18n="tutWelcomeSkip">{t("tutWelcomeSkip")}</button>

@@ -63,13 +63,24 @@ window.HORAI_TUTORIAL = (function () {
     let verified = false;
     let verifyTimer = 0;
 
-    function openWelcome() {
+    function setModalTab(tab) {
+        const isTour = tab === "tour";
+        const btnTour = byId("tut-tab-tour"), btnRef = byId("tut-tab-ref");
+        const paneTour = byId("tut-pane-tour"), paneRef = byId("tut-pane-ref");
+        if (btnTour) { btnTour.classList.toggle("active", isTour); btnTour.setAttribute("aria-selected", String(isTour)); }
+        if (btnRef) { btnRef.classList.toggle("active", !isTour); btnRef.setAttribute("aria-selected", String(!isTour)); }
+        if (paneTour) paneTour.hidden = !isTour;
+        if (paneRef) paneRef.hidden = isTour;
+    }
+
+    function openWelcome(tab = "tour") {
         const modal = byId("tut-welcome-modal");
         if (!modal) return;
         for (const p of ["tcp", "udp", "dds"]) {
             const done = byId(`tut-done-${p}`);
             if (done) done.hidden = !prefs.seen[p];
         }
+        setModalTab(tab);
         modal.hidden = false;
     }
 
@@ -84,18 +95,9 @@ window.HORAI_TUTORIAL = (function () {
     }
 
     function updateProtocolPrompt() {
+        // Guidance stays consolidated inside the Tutorial & Help modal (opened on first visit or via ?).
         const banner = byId("tut-prompt-banner");
-        if (!banner) return;
-        const proto = H()?.getTransport?.() || "tcp";
-        const modalOpen = !byId("tut-welcome-modal")?.hidden;
-        const tourActive = !!activeProto;
-        const shouldShow = prefs.welcomed && !modalOpen && !tourActive && !prefs.seen[proto] && !prefs.dismissed[proto];
-        banner.hidden = !shouldShow;
-        if (shouldShow) {
-            const label = proto.toUpperCase();
-            byId("tut-prompt-text").textContent = t("tutPromptText", { proto: label });
-            byId("tut-prompt-start").textContent = t("tutPromptStart", { proto: label });
-        }
+        if (banner) banner.hidden = true;
     }
 
     function startTrack(proto) {
@@ -270,7 +272,9 @@ window.HORAI_TUTORIAL = (function () {
     }
 
     function init() {
-        byId("help-tour").onclick = openWelcome;
+        byId("help-tour").onclick = () => openWelcome("tour");
+        byId("tut-tab-tour")?.addEventListener("click", () => setModalTab("tour"));
+        byId("tut-tab-ref")?.addEventListener("click", () => setModalTab("ref"));
         byId("tut-welcome-skip").onclick = () => closeWelcome(true);
         byId("tut-welcome-close").onclick = () => closeWelcome(true);
         for (const btn of document.querySelectorAll("[data-tut-pick]")) {

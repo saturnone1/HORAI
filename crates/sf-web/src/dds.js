@@ -334,16 +334,10 @@ window.HORAI_DDS = (function () {
 
         const summaryEl = byId("dds-setup-summary");
         const cat = state.catalog;
-        const advSum = byId("dds-adv-summary");
         if (!cat) {
             summaryEl.textContent = isLocked() ? t("ddsNextLive") : t("ddsNextDoc");
-            advSum.textContent = "";
         } else {
             summaryEl.textContent = isLocked() ? t("ddsNextLive") : canConnect() ? t("ddsNextConnect") : t("ddsNextTopic");
-            advSum.textContent = t("ddsAdvCounts", {
-                participants: cat.participants.length,
-                qos: cat.qos_profiles.length,
-            });
         }
 
         // Loaded documents pills
@@ -408,6 +402,7 @@ window.HORAI_DDS = (function () {
         const discovered = byId("dds-discovered");
         discovered.hidden = !cat;
         byId("dds-cat-adv").hidden = !cat;
+        byId("dds-topic-qos-wrap").hidden = !cat;
         if (!cat) return;
 
         // Tab buttons
@@ -423,6 +418,7 @@ window.HORAI_DDS = (function () {
         }
 
         renderTopicsPane(cat);
+        renderTopicQosSettings(cat);
         renderParticipantsPane(cat);
         renderQosProfilesPane(cat);
         renderEffectiveQosPreview(cat);
@@ -513,17 +509,37 @@ window.HORAI_DDS = (function () {
             dirSel.value = cfg.direction;
             dirSel.onchange = () => {
                 cfg.direction = dirSel.value;
-                renderTopicsPane(cat);
+                renderTopicQosSettings(cat);
                 renderEffectiveQosPreview(cat);
             };
             tdDir.append(dirSel);
 
-            // QoS Profile selector
-            const tdQos = document.createElement("td");
+            tr.append(tdChk, tdName, tdType, tdDir);
+            tbody.append(tr);
+        }
+    }
+
+    function renderTopicQosSettings(cat) {
+        const wrap = byId("dds-topic-qos-wrap");
+        const box = byId("dds-topic-qos-list");
+        if (!wrap || !box) return;
+        box.replaceChildren();
+        const locked = isLocked();
+        const usable = (cat?.topics || []).filter(tp => tp.usable);
+        wrap.hidden = usable.length === 0;
+        for (const tp of usable) {
+            const cfg = state.topicConfig.get(tp.name);
+            if (!cfg) continue;
+            const row = document.createElement("div");
+            row.className = "dds-topic-qos-row";
+            const head = document.createElement("strong");
+            head.textContent = tp.name;
+            row.append(head);
+
             const buildQosSelect = (val, onChange, aria) => {
                 const sel = document.createElement("select");
                 sel.className = "sel";
-                sel.disabled = locked || !tp.usable;
+                sel.disabled = locked;
                 sel.setAttribute("aria-label", aria);
                 const defOrigin = tp.publish.from === "endpoint" ? t("ddsQosFromEndpoint", { name: tp.publish.name })
                     : tp.publish.from === "default_profile" ? t("ddsQosFromDefaultProfile", { name: tp.publish.name })
@@ -540,18 +556,18 @@ window.HORAI_DDS = (function () {
             };
 
             if (cfg.direction === "both" && cfg.splitQos) {
-                const wrap = document.createElement("div");
-                wrap.className = "qos-split-wrap";
+                const splitWrap = document.createElement("div");
+                splitWrap.className = "qos-split-wrap";
                 const l1 = document.createElement("label");
                 l1.textContent = t("ddsQosPubLabel");
                 l1.append(buildQosSelect(cfg.pubQos, v => { cfg.pubQos = v; }, `${tp.name} publish QoS`));
                 const l2 = document.createElement("label");
                 l2.textContent = t("ddsQosSubLabel");
                 l2.append(buildQosSelect(cfg.subQos, v => { cfg.subQos = v; }, `${tp.name} subscribe QoS`));
-                wrap.append(l1, l2);
-                tdQos.append(wrap);
+                splitWrap.append(l1, l2);
+                row.append(splitWrap);
             } else {
-                tdQos.append(buildQosSelect(cfg.qosMode, v => { cfg.qosMode = v; cfg.pubQos = v; cfg.subQos = v; }, `${tp.name} QoS`));
+                row.append(buildQosSelect(cfg.qosMode, v => { cfg.qosMode = v; cfg.pubQos = v; cfg.subQos = v; }, `${tp.name} QoS`));
             }
             if (cfg.direction === "both") {
                 const splitLbl = document.createElement("label");
@@ -559,14 +575,12 @@ window.HORAI_DDS = (function () {
                 const splitChk = document.createElement("input");
                 splitChk.type = "checkbox";
                 splitChk.checked = cfg.splitQos;
-                splitChk.disabled = locked || !tp.usable;
-                splitChk.onchange = () => { cfg.splitQos = splitChk.checked; renderTopicsPane(cat); renderEffectiveQosPreview(cat); };
+                splitChk.disabled = locked;
+                splitChk.onchange = () => { cfg.splitQos = splitChk.checked; renderTopicQosSettings(cat); renderEffectiveQosPreview(cat); };
                 splitLbl.append(splitChk, " ", t("ddsQosSplitToggle"));
-                tdQos.append(splitLbl);
+                row.append(splitLbl);
             }
-
-            tr.append(tdChk, tdName, tdType, tdDir, tdQos);
-            tbody.append(tr);
+            box.append(row);
         }
     }
 
@@ -761,10 +775,14 @@ window.HORAI_DDS = (function () {
             state.sessionTopics = null;
         }
 
-        // Choose first publishable topic
+        // Seed topic & JSON sample when opening a DDS session
         const pubTopics = publishableTopics();
         state.pubTopic = pubTopics[0]?.topic || "";
         resetPubValue();
+        if (H()?.getTransport() === "dds") {
+            const msg = byId("message");
+            if (msg && state.pubValue !== null) msg.value = JSON.stringify(state.pubValue, null, 2);
+        }
 
         renderSetup();
         renderLiveBar();
@@ -999,41 +1017,41 @@ window.HORAI_DDS = (function () {
     }
 
     function renderPublisher() {
-        const pubBar = byId("dds-pub-topic-bar");
-        const pubSel = byId("dds-pub-topic");
+        const pubInput = byId("dds-pub-topic");
+        const pubList = byId("dds-pub-topic-list");
         const fieldsWrap = byId("dds-fields");
         const noPubNote = byId("dds-no-pub-note");
         const formHead = byId("dds-form-head");
-        if (!pubBar || !pubSel || !fieldsWrap) return;
+        if (!pubInput || !fieldsWrap) return;
 
         const pubs = publishableTopics();
-        pubSel.replaceChildren(...pubs.map(tp => new Option(`${tp.topic} (${tp.type})`, tp.topic)));
-        if (pubs.length && !pubs.some(tp => tp.topic === state.pubTopic)) {
+        if (pubList) {
+            pubList.replaceChildren(...pubs.map(tp => new Option(`${tp.topic} (${tp.type})`, tp.topic)));
+        }
+        if (!state.pubTopic && pubs.length) {
             state.pubTopic = pubs[0].topic;
             resetPubValue();
         }
-        pubSel.value = state.pubTopic;
-        pubBar.hidden = pubs.length === 0;
-        noPubNote.hidden = pubs.length > 0;
-        formHead.hidden = pubs.length === 0;
+        if (document.activeElement !== pubInput) {
+            pubInput.value = state.pubTopic;
+        }
 
         fieldsWrap.replaceChildren();
         const curTopic = pubs.find(tp => tp.topic === state.pubTopic);
         const typeInfo = curTopic ? findType(curTopic.type) : null;
+        noPubNote.hidden = !!typeInfo;
+        formHead.hidden = !typeInfo;
         if (byId("dds-schema-badge")) {
             byId("dds-schema-badge").textContent = curTopic ? `${curTopic.topic} · ${curTopic.type}` : "";
         }
-        if (!typeInfo) {
-            if (H()?.getTransport() === "dds") {
-                byId("message").value = "";
-            }
-            return;
-        }
+        if (!typeInfo) return;
         if (!state.pubValue || typeof state.pubValue !== "object") {
             state.pubValue = structuredClone(typeInfo.sample);
         }
         renderStructFields(fieldsWrap, typeInfo, state.pubValue, 0);
-        syncPubValueToTextarea();
+        if (document.querySelector("input[name=mode]:checked")?.value === "form") {
+            syncPubValueToTextarea();
+        }
     }
 
     function renderStructFields(container, typeInfo, targetObj, depth) {
@@ -1228,24 +1246,24 @@ window.HORAI_DDS = (function () {
     }
 
     function loadJsonIntoPublisher(topicName, jsonText) {
-        const pubs = publishableTopics();
-        if (topicName && pubs.some(tp => tp.topic === topicName)) {
-            state.pubTopic = topicName;
-        }
+        if (topicName) state.pubTopic = topicName;
+        const pubInput = byId("dds-pub-topic");
+        if (pubInput) pubInput.value = state.pubTopic;
         try {
             const parsed = JSON.parse(jsonText);
             state.pubValue = parsed;
+            byId("message").value = JSON.stringify(parsed, null, 2);
             renderPublisher();
         } catch {
             byId("message").value = jsonText;
         }
+        H()?.updateSendAvailability();
     }
 
     function currentPublishRequest() {
-        const pubs = publishableTopics();
-        if (!pubs.length) return null;
-        const mode = document.querySelector("input[name=mode]:checked")?.value || "form";
-        const topic = state.pubTopic || pubs[0].topic;
+        const topic = (byId("dds-pub-topic")?.value || state.pubTopic || "").trim();
+        if (!topic) return null;
+        const mode = document.querySelector("input[name=mode]:checked")?.value || "json";
         if (mode === "form") {
             if (!state.pubValue) return null;
             return { json: state.pubValue, to: topic };
@@ -1489,22 +1507,37 @@ window.HORAI_DDS = (function () {
             };
         }
 
-        // Publisher controls
-        byId("dds-pub-topic").onchange = e => {
-            state.pubTopic = e.target.value;
-            resetPubValue();
-            renderPublisher();
+        // Publisher controls (direct topic input + optional type-based JSON fill)
+        byId("dds-pub-topic").oninput = e => {
+            state.pubTopic = e.target.value.trim();
+            if (document.querySelector("input[name=mode]:checked")?.value === "form") {
+                resetPubValue();
+                renderPublisher();
+            }
+            H()?.render();
+        };
+        byId("dds-pub-fill").onclick = () => {
+            const topic = (byId("dds-pub-topic").value || state.pubTopic || "").trim();
+            state.pubTopic = topic;
+            const tp = allSessionTopics().find(x => x.topic === topic) || state.catalog?.topics?.find(x => x.name === topic);
+            const info = tp ? findType(tp.type) : null;
+            if (info) {
+                state.pubValue = structuredClone(info.sample);
+                byId("message").value = JSON.stringify(info.sample, null, 2);
+                renderPublisher();
+            } else if (!byId("message").value.trim()) {
+                byId("message").value = "{}";
+            }
+            H()?.updateSendAvailability();
         };
         byId("dds-reset-fields").onclick = () => {
             resetPubValue();
+            if (state.pubValue !== null) byId("message").value = JSON.stringify(state.pubValue, null, 2);
             renderPublisher();
         };
         byId("dds-search").oninput = e => {
             state.searchQuery = e.target.value;
             H()?.applyRowFilters();
-        };
-        byId("dds-connect-btn").onclick = () => {
-            byId("setup").requestSubmit();
         };
 
         window.HORAI_I18N.onLangChange(() => {

@@ -1386,17 +1386,21 @@ fn dds_page_assets_and_i18n_are_served_cleanly() {
     let host = format!("Host: {}\r\n", server.address);
     let page = server.with_headers("GET", "/", &host, "");
     assert_eq!(page.status, 200);
-    // Dedicated DDS workspace, samples strip, UDP modes, broadcast modal, tutorial modal
+    // Dedicated DDS workspace, settings-dds, direct topic input, samples drawer, unified tutorial modal
     for required in [
         "dds-workspace-top",
         "dds-setup-card",
         "dds-live-bar",
         "dds-qos-mismatch",
+        "settings-dds",
+        "dds-pub-topic-list",
+        "dds-pub-fill",
         "insp-dds-wrap",
         "samples-drawer",
         "udp-mode-seg",
         "broadcast-modal",
         "tut-welcome-modal",
+        "tut-pane-ref",
         "tut-prompt-banner",
         "/dds.js",
         "/samples.js",

@@ -1130,3 +1130,25 @@ svg { width: 1.05em; height: 1.05em; fill: none; stroke: currentColor; stroke-wi
 .sc-step-row .sc-json.bad { outline: 1px solid var(--err-ink) }
 .sc-step-row .sc-chip, .sc-chip { padding: 1px 6px; border-radius: 4px; background: var(--bg-3); color: var(--ink-2); font: 600 11px var(--mono) }
 .sc-step-row input.grow { min-width: 90px }
+.sc-rep-interval { display: inline-flex; align-items: center; gap: 5px }
+
+/* ---- DDS settings inside Settings drawer ---- */
+.dds-topic-qos-wrap { display: flex; flex-direction: column; gap: 6px }
+.dds-topic-qos-list { display: flex; flex-direction: column; gap: 8px }
+.dds-topic-qos-row {
+    display: flex; flex-direction: column; gap: 5px;
+    padding: 8px 10px; border-radius: 7px; background: var(--bg-2);
+}
+.dds-topic-qos-row > strong { font: 700 11.5px var(--mono); color: var(--ink) }
+.dds-topic-qos-row .sel { max-width: none; width: 100% }
+.override-bar input.grow { flex: 1; min-width: 0 }
+
+/* ---- Unified Tutorial & Help modal ---- */
+.tut-pane { display: flex; flex-direction: column; gap: 10px }
+.tut-ref-list {
+    display: grid; grid-template-columns: 110px 1fr; gap: 8px 12px;
+    margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--bg-1); font-size: 12px;
+}
+.tut-ref-list dt { font-weight: 700; color: var(--tx) }
+.tut-ref-list dd { margin: 0; color: var(--ink-2); line-height: 1.5 }
+@media (max-width: 560px) { .tut-ref-list { grid-template-columns: 1fr; gap: 4px } }

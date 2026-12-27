@@ -63,7 +63,6 @@ pub fn app(address: SocketAddr, token: Option<String>, api: Api) -> Router {
         .route("/i18n-data.js", file("text/javascript", i18n_data_js()))
         .route("/i18n.js", file("text/javascript", include_str!("i18n.js")))
         .route("/dds.js", file("text/javascript", include_str!("dds.js")))
-        .route("/flow.js", file("text/javascript", include_str!("flow.js")))
         .route(
             "/samples.js",
             file("text/javascript", include_str!("samples.js")),

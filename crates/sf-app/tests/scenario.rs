@@ -50,6 +50,7 @@ fn silent() -> UdpSocket {
 fn start(session: &SessionHandle, steps: &str) -> ScenarioRun {
     let scenario = Scenario {
         name: "test".into(),
+        proto: None,
         steps: serde_json::from_str(steps).unwrap(),
     };
     ScenarioRun::start(session.clone(), scenario).unwrap()
@@ -150,6 +151,7 @@ fn checksums_belong_to_the_step_and_survive_recording_once() {
     ));
     let replay = Scenario {
         name: "replay".into(),
+        proto: None,
         steps,
     };
     let replay: Scenario = serde_json::from_str(&serde_json::to_string(&replay).unwrap()).unwrap();
@@ -401,10 +403,12 @@ fn recording_turns_live_traffic_into_steps() {
         mode: MatchMode::Text,
         pattern,
         timeout,
+        ..
     }, Step::Expect {
         mode: MatchMode::Hex,
         pattern: hex,
         timeout: 1500,
+        ..
     }, Step::Delay { ms }, Step::Send { .. }] = &recording.steps[..]
     else {
         panic!("{recording:?}");
@@ -417,4 +421,47 @@ fn recording_turns_live_traffic_into_steps() {
         "slow answers get time: {timeout}"
     );
     assert!((500..2000).contains(ms), "{ms}");
+}
+
+/// A send repeats the same message at its own interval; a loop repeats only the steps it names.
+#[test]
+fn send_repeats_and_loop_covers_only_its_steps() {
+    let (peer, received) = echo();
+    let manager = SessionManager::default();
+    let session = open(&manager, &peer);
+    let run = start(
+        &session,
+        r#"[{"kind":"send","payload":"once"},
+            {"kind":"expect","pattern":"once"},
+            {"kind":"send","payload":"tick","repeat":3,"interval_ms":60},
+            {"kind":"expect","pattern":"tick"},
+            {"kind":"loop","count":3,"steps":1}]"#,
+    );
+    assert_eq!(statuses(&run), [Passed; 5]);
+    let report = run.report();
+    let runs: Vec<_> = report.steps.iter().map(|s| s.runs).collect();
+    assert_eq!(runs, [1, 1, 1, 3, 3]);
+    // "tick" went out 3 times, and the first send was not part of the loop.
+    assert_eq!(received.recv().unwrap(), b"once");
+    for _ in 0..3 {
+        assert_eq!(received.recv().unwrap(), b"tick");
+    }
+    assert!(received.recv_timeout(Duration::from_millis(300)).is_err());
+    assert!(report.steps[2].elapsed_ms >= 120);
+}
+
+/// An expect can be limited to the peer it comes from.
+#[test]
+fn expect_can_require_the_source() {
+    let (peer, _received) = echo();
+    let manager = SessionManager::default();
+    let session = open(&manager, &peer);
+    let from = peer.local_addr().unwrap().to_string();
+    let good = format!(
+        r#"[{{"kind":"send","payload":"a"}},{{"kind":"expect","pattern":"a","from":"{from}"}}]"#
+    );
+    assert_eq!(statuses(&start(&session, &good)), [Passed; 2]);
+    let bad = r#"[{"kind":"send","payload":"b"},
+                  {"kind":"expect","pattern":"b","from":"10.9.9.9","timeout":300}]"#;
+    assert_eq!(statuses(&start(&session, bad)), [Passed, Failed]);
 }

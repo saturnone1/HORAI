@@ -948,6 +948,38 @@ fn only_local_pages_and_token_holders_get_in() {
     }
 }
 
+/// A scenario keeps its protocol tag and the per-protocol step fields; untagged ones stay valid.
+#[test]
+fn scenarios_keep_their_protocol_and_step_fields() {
+    let server = serve(Api::new(None));
+    let dds = json!({"name":"발행 점검","proto":"dds","steps":[
+        {"kind":"send","mode":"json","payload":"{}","to":"RobotOrder","repeat":3,"interval_ms":200},
+        {"kind":"expect","match":"text","pattern":"AUTO","timeout":2000,"topic":"RobotState"}]});
+    assert_eq!(
+        server.call("POST", "/scenarios", &dds.to_string()).status,
+        201
+    );
+    let udp = json!({"name":"UDP 점검","proto":"udp","steps":[
+        {"kind":"expect","match":"text","pattern":"x","timeout":500,"from":"127.0.0.1"},
+        {"kind":"loop","count":2,"steps":1}]});
+    assert_eq!(
+        server.call("POST", "/scenarios", &udp.to_string()).status,
+        201
+    );
+    assert_eq!(
+        server.get("/scenarios/%EB%B0%9C%ED%96%89%20%EC%A0%90%EA%B2%80"),
+        dds
+    );
+    let all = server.get("/scenarios");
+    let tags: Vec<_> = all["scenarios"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["proto"].as_str())
+        .collect();
+    assert!(tags.contains(&"dds") && tags.contains(&"udp") && tags.contains(&"tcp"));
+}
+
 #[test]
 fn scenarios_are_stored_for_everyone_and_runs_can_be_controlled() {
     let dir = std::env::temp_dir().join(format!("horai-api-{}", std::process::id()));
@@ -1367,13 +1399,16 @@ fn dds_page_assets_and_i18n_are_served_cleanly() {
         "tut-welcome-modal",
         "tut-prompt-banner",
         "/dds.js",
-        "/flow.js",
         "/samples.js",
         "/tutorial.js",
         "/i18n.js",
         "/i18n-data.js",
     ] {
         assert!(page.body.contains(required), "missing {required} in /");
+    }
+    // The main screen carries labels, not explanations or role tags.
+    for forbidden in ["flow-guide", "role-tag", "pane-cap"] {
+        assert!(!page.body.contains(forbidden), "{forbidden} still in /");
     }
     // Removed confusing labels must not appear anywhere on the page
     for forbidden in ["스키마 읽기", "로컬 미리보기"] {
@@ -1388,7 +1423,6 @@ fn dds_page_assets_and_i18n_are_served_cleanly() {
         "/i18n-data.js",
         "/i18n.js",
         "/dds.js",
-        "/flow.js",
         "/samples.js",
         "/tutorial.js",
         "/session.js",

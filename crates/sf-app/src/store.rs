@@ -113,14 +113,19 @@ fn example() -> Scenario {
         payload: payload.into(),
         to: String::new(),
         checksum: None,
+        repeat: 0,
+        interval_ms: 0,
     };
     let expect = |pattern: &str| Step::Expect {
         mode: MatchMode::Text,
         pattern: pattern.into(),
         timeout: 1500,
+        from: String::new(),
+        topic: String::new(),
     };
     Scenario {
         name: "루프백 기본 검증".into(),
+        proto: Some("tcp".into()),
         steps: vec![
             send(SendMode::Text, "PING_01"),
             expect("PING_01"),
@@ -138,7 +143,8 @@ mod tests {
     fn check(store: &ScenarioStore) {
         let named = |name: &str| Scenario {
             name: name.into(),
-            steps: vec![Step::Loop { count: 2 }],
+            proto: None,
+            steps: vec![Step::Loop { count: 2, steps: 0 }],
         };
         assert_eq!(store.list().unwrap(), [example()]);
         assert!(store.save(named("가/나 ../x")).unwrap());

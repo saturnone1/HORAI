@@ -4,7 +4,9 @@
 //! * `expect` reads the session log from the first `send` after the previous `expect`, so an
 //!   answer that arrived during a `delay` counts and one from before the `send` does not.
 //!   Matching consumes the log up to the match: later steps only see later messages.
-//! * `loop` repeats everything above it until that has run `count` times in total.
+//! * `loop` repeats the `steps` steps right above it (0: everything above) until they have run
+//!   `count` times in total.
+//! * `send` with `repeat` sends the same message that many times, `interval_ms` apart.
 //! * The first failure ends the run; the remaining steps are skipped.
 
 use crate::{
@@ -64,6 +66,12 @@ pub enum Step {
         /// Appended to `payload` when sending. `payload` itself never includes it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         checksum: Option<Checksum>,
+        /// How many times this very message is sent; 0 and 1 both mean once.
+        #[serde(default, skip_serializing_if = "is_zero_u32")]
+        repeat: u32,
+        /// Pause between the repeated sends in milliseconds.
+        #[serde(default, skip_serializing_if = "is_zero_u64")]
+        interval_ms: u64,
     },
     Delay {
         ms: u64,
@@ -77,15 +85,35 @@ pub enum Step {
         /// Milliseconds from the start of this step.
         #[serde(default = "default_expect_ms")]
         timeout: u64,
+        /// Only messages whose source (peer address) contain this are considered; empty means any.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        from: String,
+        /// DDS: only samples of this topic count; empty means any.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        topic: String,
     },
     Loop {
         count: u32,
+        /// How many of the steps right above are repeated; 0 means all of them.
+        #[serde(default, skip_serializing_if = "is_zero_u32")]
+        steps: u32,
     },
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scenario {
     pub name: String,
+    /// `tcp`, `udp` or `dds`; absent for scenarios saved before the tag existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proto: Option<String>,
     pub steps: Vec<Step>,
 }
 
@@ -344,18 +372,33 @@ impl Worker {
                     payload,
                     to,
                     checksum,
-                } => self.send(*mode, payload, to, *checksum),
+                    repeat,
+                    interval_ms,
+                } => self.send_repeated(*mode, payload, to, *checksum, *repeat, *interval_ms),
                 Step::Delay { ms } => self.hold(Duration::from_millis(*ms)).map(|()| None),
                 Step::Expect {
                     mode,
                     pattern,
                     timeout,
-                } => self.expect(*mode, pattern, Duration::from_millis(*timeout)),
-                Step::Loop { count } => {
+                    from,
+                    topic,
+                } => self.expect(*mode, pattern, from, topic, Duration::from_millis(*timeout)),
+                Step::Loop { count, steps } => {
                     let left = repeats[index].get_or_insert(count.saturating_sub(1));
                     if *left > 0 {
                         *left -= 1;
-                        next = 0;
+                        let span = if *steps == 0 {
+                            index
+                        } else {
+                            (*steps as usize).min(index)
+                        };
+                        next = index - span;
+                        // The inner loops start over with the next pass.
+                        if *steps != 0 {
+                            for inner in &mut repeats[next..index] {
+                                *inner = None;
+                            }
+                        }
                     }
                     Ok(None)
                 }
@@ -418,6 +461,25 @@ impl Worker {
                 return failed("session is closed");
             }
         }
+    }
+
+    fn send_repeated(
+        &mut self,
+        mode: SendMode,
+        payload: &str,
+        to: &str,
+        checksum: Option<Checksum>,
+        repeat: u32,
+        interval_ms: u64,
+    ) -> StepOutcome {
+        let mut last = None;
+        for round in 0..repeat.max(1) {
+            if round > 0 {
+                self.hold(Duration::from_millis(interval_ms))?;
+            }
+            last = self.send(mode, payload, to, checksum)?;
+        }
+        Ok(last)
     }
 
     fn send(
@@ -488,7 +550,14 @@ impl Worker {
         Ok(Some(seq))
     }
 
-    fn expect(&mut self, mode: MatchMode, pattern: &str, timeout: Duration) -> StepOutcome {
+    fn expect(
+        &mut self,
+        mode: MatchMode,
+        pattern: &str,
+        from: &str,
+        topic: &str,
+        timeout: Duration,
+    ) -> StepOutcome {
         if mode == MatchMode::Hex && !pattern.trim().is_empty() && parse_hex(pattern).is_err() {
             return failed(format!("invalid hex pattern '{pattern}'"));
         }
@@ -522,8 +591,14 @@ impl Worker {
             }
             for record in page.records.iter().take_while(|r| r.seq <= end) {
                 self.cursor = record.seq;
-                if let RecordBody::Rx { data, .. } = &record.body {
-                    if matches(data) {
+                if let RecordBody::Rx {
+                    data, source, dds, ..
+                } = &record.body
+                {
+                    let from_ok = from.is_empty() || source.contains(from);
+                    let topic_ok =
+                        topic.is_empty() || dds.as_ref().is_some_and(|d| d.info.topic == topic);
+                    if from_ok && topic_ok && matches(data) {
                         self.sent_since_expect = false;
                         return Ok(Some(record.seq));
                     }
@@ -639,6 +714,8 @@ impl Recorder {
                         payload,
                         to: to.clone().unwrap_or_else(|| destination.clone()),
                         checksum: None,
+                        repeat: 0,
+                        interval_ms: 0,
                     });
                 }
                 RecordBody::Rx { data, .. } => {
@@ -655,6 +732,8 @@ impl Recorder {
                         pattern,
                         // An answer that was slow while recording may be slow again.
                         timeout: (gap * 2).clamp(DEFAULT_EXPECT_MS, MAX_EXPECT_MS),
+                        from: String::new(),
+                        topic: String::new(),
                     });
                 }
                 RecordBody::Rejected { .. }

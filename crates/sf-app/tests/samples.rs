@@ -210,6 +210,8 @@ fn the_dds_scenarios_run_on_their_samples() {
         mode: MatchMode::Text,
         pattern: pattern.into(),
         timeout: 8000,
+        from: String::new(),
+        topic: String::new(),
     };
     let order = |number: u32, mode: &str, x: f64, y: f64| Step::Send {
         mode: SendMode::Json,
@@ -218,12 +220,15 @@ fn the_dds_scenarios_run_on_their_samples() {
         ),
         to: "RobotOrder".into(),
         checksum: None,
+        repeat: 0,
+        interval_ms: 0,
     };
     let run = |session: SessionHandle, name: &str, steps: Vec<Step>| {
         let report = ScenarioRun::start(
             session,
             Scenario {
                 name: name.into(),
+                proto: None,
                 steps,
             },
         )

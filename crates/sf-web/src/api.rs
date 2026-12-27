@@ -943,6 +943,7 @@ async fn run_scenario(
         (Some(name), None) => api.scenario(name).await?,
         (None, Some(steps)) => Scenario {
             name: request.name,
+            proto: None,
             steps,
         },
         _ => {

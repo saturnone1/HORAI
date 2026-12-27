@@ -54,7 +54,6 @@ pub fn page() -> String {
             <script defer src="/dds.js"></script>
             <script defer src="/samples.js"></script>
             <script defer src="/tutorial.js"></script>
-            <script defer src="/flow.js"></script>
             <script defer src="/session.js"></script>
         </head>
         <body data-dds="true" data-dds-connext=dds_connext.to_string() data-proto="tcp">
@@ -134,10 +133,6 @@ pub fn page() -> String {
 
                 <!-- Sub-Strip: Errors, Firewall, Tutorial Prompt, Samples, Options, DDS Setup -->
                 <div class="sub-strip">
-                    <nav id="flow-guide" class="flow-guide" aria-label=t("flowTitle")>
-                        <ol id="flow-steps" class="flow-steps"></ol>
-                        <p id="flow-next" class="flow-next" aria-live="polite"></p>
-                    </nav>
                     <div id="error" class="err-banner" role="alert" hidden>
                         <span id="error-text" class="cause"></span>
                         <button type="button" id="error-close" data-i18n-title="dismiss" data-i18n-aria="dismiss" title=t("dismiss") aria-label=t("dismiss") inner_html=CLOSE></button>
@@ -184,7 +179,7 @@ pub fn page() -> String {
 
                             <div id="dds-setup-body" class="dds-setup-body">
                                 <section class="dds-step" id="dds-step-docs">
-                                    <h4 class="dds-step-h"><span class="step-no">"1"</span><span data-i18n="ddsStepDocs">{t("ddsStepDocs")}</span><span class="role-tag req" data-i18n="tagRequired">{t("tagRequired")}</span></h4>
+                                    <h4 class="dds-step-h"><span class="step-no">"1"</span><span data-i18n="ddsStepDocs">{t("ddsStepDocs")}</span></h4>
                                     <div class="dds-doc-bar">
                                         <label class="btn-soft compact file-btn">
                                             <span data-i18n="ddsDocTopicBtn">{t("ddsDocTopicBtn")}</span>
@@ -193,14 +188,13 @@ pub fn page() -> String {
                                         <button type="button" id="dds-doc-clear" class="btn-soft compact danger" data-i18n="ddsDocClearBtn" hidden>{t("ddsDocClearBtn")}</button>
                                         <button type="button" id="dds-doc-sample" class="btn-soft compact" data-i18n="ddsDocSampleBtn">{t("ddsDocSampleBtn")}</button>
                                     </div>
-                                    <p class="dds-note" data-i18n="ddsDocHintSingleOrSplit">{t("ddsDocHintSingleOrSplit")}</p>
                                     <div id="dds-doc-list" class="dds-doc-list"></div>
                                     <div id="dds-problems" class="dds-problems" role="region" hidden></div>
                                 </section>
 
                                 <div id="dds-discovered" class="dds-discovered" hidden>
                                     <section class="dds-step" id="dds-step-topics">
-                                        <h4 class="dds-step-h"><span class="step-no">"2"</span><span data-i18n="ddsStepTopics">{t("ddsStepTopics")}</span><span class="role-tag req" data-i18n="tagRequired">{t("tagRequired")}</span></h4>
+                                        <h4 class="dds-step-h"><span class="step-no">"2"</span><span data-i18n="ddsStepTopics">{t("ddsStepTopics")}</span></h4>
                                         <div id="dds-pane-topics" class="dds-cat-pane">
                                             <div class="dds-table-wrap">
                                                 <table class="dds-topic-table">
@@ -220,7 +214,7 @@ pub fn page() -> String {
                                     </section>
 
                                     <section class="dds-step" id="dds-step-connect">
-                                        <h4 class="dds-step-h"><span class="step-no">"3"</span><span data-i18n="ddsStepConnect">{t("ddsStepConnect")}</span><span class="role-tag req" data-i18n="tagRequired">{t("tagRequired")}</span></h4>
+                                        <h4 class="dds-step-h"><span class="step-no">"3"</span><span data-i18n="ddsStepConnect">{t("ddsStepConnect")}</span></h4>
                                         <div class="dds-domain-row">
                                             <label class="tf">
                                                 <span data-i18n="ddsDomainLabel">{t("ddsDomainLabel")}</span>
@@ -239,10 +233,9 @@ pub fn page() -> String {
                                 <details id="dds-adv" class="adv-fold">
                                     <summary>
                                         <span data-i18n="ddsAdvTitle">{t("ddsAdvTitle")}</span>
-                                        <span class="role-tag opt" data-i18n="tagOptional">{t("tagOptional")}</span>
+
                                         <span id="dds-adv-summary" class="adv-sum"></span>
                                     </summary>
-                                    <p class="dds-note" data-i18n="ddsAdvHint">{t("ddsAdvHint")}</p>
                                     <div class="dds-doc-bar">
                                         <label class="btn-soft compact file-btn">
                                             <span data-i18n="ddsDocQosBtn">{t("ddsDocQosBtn")}</span>
@@ -263,10 +256,8 @@ pub fn page() -> String {
                                         <div id="dds-effective-qos" class="dds-effective-qos">
                                             <div class="dds-eq-head">
                                                 <strong data-i18n="ddsEffectiveQosTitle">{t("ddsEffectiveQosTitle")}</strong>
-                                                <span class="dds-note" data-i18n="ddsEffectiveQosHint">{t("ddsEffectiveQosHint")}</span>
                                             </div>
                                             <div id="dds-effective-qos-body"></div>
-                                            <p class="dds-note" data-i18n="ddsUnsupportedQosNote">{t("ddsUnsupportedQosNote")}</p>
                                         </div>
                                     </div>
                                 </details>
@@ -298,7 +289,6 @@ pub fn page() -> String {
                                 <label><input type="radio" name="framing" value="len2be"/><span>"Len-2B"</span></label>
                                 <label><input type="radio" name="framing" value="len4be"/><span>"Len-4B"</span></label>
                             </div>
-                            <span class="drawer-note" id="tcp-framing-note">{t("tcpFramingLfNote")}</span>
                         </fieldset>
                     <fieldset id="udp" class="transport-drawer" hidden disabled>
                             <DrawerField name="bind" label_key="bind" label=t("bind") value="127.0.0.1:0"/>
@@ -323,7 +313,6 @@ pub fn page() -> String {
                         <span id="firewall-text"></span>
                     </div>
                     <p id="firewall-ok" class="drawer-note" data-i18n="settingsFirewallOk">{t("settingsFirewallOk")}</p>
-                    <p id="settings-dds-note" class="drawer-note" data-i18n="settingsDdsNote" hidden>{t("settingsDdsNote")}</p>
                 </section>
                 <div id="saved-box" class="saved-strip" hidden>
                             <span class="strip-lbl" data-i18n="saved">{t("saved")}</span>
@@ -338,7 +327,6 @@ pub fn page() -> String {
             <!-- Main Split Workbench -->
             <main id="bench" class="deck" tabindex="-1">
                 <section id="logpane" class="pane-stream">
-                    <p class="pane-cap"><span class="role-tag aux" data-i18n="tagAux">{t("tagAux")}</span><span id="cap-log"></span></p>
                     <div class="toolbar">
                         <div class="seg filters" role="radiogroup" data-i18n-aria="filter" aria-label=t("filter")>
                             <label><input type="radio" name="filter" value="all" checked/><span><span data-i18n="filterAll">{t("filterAll")}</span><b id="count-all">"0"</b></span></label>
@@ -440,7 +428,6 @@ pub fn page() -> String {
 
                 <aside id="side" class="pane-right">
                     <section id="composer" class="gen-pane">
-                        <p class="pane-cap"><span class="role-tag req" data-i18n="tagRequired">{t("tagRequired")}</span><span id="cap-compose"></span></p>
                         <div class="pane-head">
                             <div class="seg" id="deck-tabs" role="tablist">
                                 <label><input type="radio" name="decktab" value="gen" checked/><span data-i18n="compose">{t("compose")}</span></label>
@@ -551,7 +538,7 @@ pub fn page() -> String {
                             <div class="sc-bar">
                                 <div class="sc-identity">
                                     <select id="sc-select" class="sel"></select>
-                                    <input id="sc-name" class="sc-name" value="루프백 기본 검증" spellcheck="false"/>
+                                    <input id="sc-name" class="sc-name" spellcheck="false"/>
                                 </div>
                                 <div class="sc-controls">
                                     <button type="button" id="sc-run" disabled class="btn-tx compact" data-i18n="scenarioRun">{t("scenarioRun")}</button>
@@ -575,10 +562,10 @@ pub fn page() -> String {
                             <ol id="sc-steps" class="sc-steps"></ol>
 
                             <div class="sc-addbar">
-                                <button type="button" class="sc-add-btn" data-add="send" data-i18n="scenarioAddSend">{t("scenarioAddSend")}</button>
-                                <button type="button" class="sc-add-btn" data-add="delay" data-i18n="scenarioAddDelay">{t("scenarioAddDelay")}</button>
-                                <button type="button" class="sc-add-btn" data-add="expect" data-i18n="scenarioAddExpect">{t("scenarioAddExpect")}</button>
-                                <button type="button" class="sc-add-btn" data-add="loop" data-i18n="scenarioAddLoop">{t("scenarioAddLoop")}</button>
+                                <button type="button" class="sc-add-btn" data-add="send"></button>
+                                <button type="button" class="sc-add-btn" data-add="delay"></button>
+                                <button type="button" class="sc-add-btn" data-add="expect"></button>
+                                <button type="button" class="sc-add-btn" data-add="loop"></button>
                             </div>
                         </div>
                     </section>
@@ -586,7 +573,6 @@ pub fn page() -> String {
                     <div id="split-h" class="split-h" role="separator" aria-orientation="horizontal" tabindex="0"></div>
 
                     <section id="inspector" class="insp-pane">
-                        <p class="pane-cap"><span class="role-tag aux" data-i18n="tagAux">{t("tagAux")}</span><span id="cap-insp"></span></p>
                         <!-- TCP/UDP Packet Inspector -->
                         <div id="insp-bytes-wrap" class="insp-mode-wrap">
                             <div class="pane-head">
@@ -624,7 +610,6 @@ pub fn page() -> String {
             </footer>
         </div>
 
-
         <!-- Samples Drawer: opened on demand only; protocol-specific scenarios -->
         <aside id="samples-drawer" class="side-drawer" role="dialog" aria-labelledby="samples-title" hidden>
             <div class="drawer-head">
@@ -633,7 +618,6 @@ pub fn page() -> String {
                 <button type="button" id="samples-close" class="tour-x" data-i18n-aria="samplesClose" aria-label=t("samplesClose") inner_html=CLOSE></button>
             </div>
             <div class="drawer-body">
-                <p class="drawer-note" data-i18n="samplesDrawerHint">{t("samplesDrawerHint")}</p>
                 <div id="samples-list" class="samples-list"></div>
                 <div id="samples-docs" class="drawer-sec" hidden>
                     <h4 data-i18n="samplesGroupDocs">{t("samplesGroupDocs")}</h4>

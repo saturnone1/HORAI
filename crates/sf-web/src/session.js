@@ -106,13 +106,6 @@ const selectedAdapterIp = () => byId("adapter-select")?.value || "127.0.0.1";
 const kib = n => (n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KiB" : (n / 1048576).toFixed(1) + " MiB");
 const group = n => Number(n || 0).toLocaleString(window.HORAI_I18N.locale());
 
-const FRAMING_KEYS = {
-    lf: "tcpFramingLfNote",
-    crlf: "tcpFramingCrlfNote",
-    raw: "tcpFramingRawNote",
-    len2be: "tcpFramingLen2Note",
-    len4be: "tcpFramingLen4Note",
-};
 
 const CTRL_NAMES = {
     0x00: "NUL", 0x01: "SOH", 0x02: "STX", 0x03: "ETX", 0x04: "EOT",
@@ -760,7 +753,6 @@ function render(state, local) {
     byId("tcp-role-seg").hidden = !tcp;
     byId("udp-mode-seg").hidden = !udp;
     byId("settings-net").hidden = dds;
-    byId("settings-dds-note").hidden = !dds;
     byId("profile").disabled = locked;
     byId("locked").hidden = !locked;
 
@@ -778,7 +770,6 @@ function render(state, local) {
     if (tcp) {
         const isServer = tcpRole() === "server";
         byId("target-input").setAttribute("aria-label", isServer ? t("tcpBind") : t("target"));
-        byId("tcp-framing-note").textContent = t(FRAMING_KEYS[framingName()] || "tcpFramingLfNote");
     } else if (udp) {
         byId("target-input").setAttribute("aria-label", uMode === "broadcast" ? t("udpBroadcastAddr") : t("target"));
     }
@@ -894,11 +885,9 @@ function render(state, local) {
     if (!dds) refreshPreview();
     renderEmpty();
     window.HORAI_SAMPLES?.render();
-    window.HORAI_FLOW?.update({
-        proto: dds ? "dds" : udp ? "udp" : "tcp", role: tcpRole(), live, tab: deckTab(),
-        tx: Number(byId("st-tx").textContent) || 0, rx: Number(byId("st-rx").textContent) || 0,
-        ddsDocs: !!window.HORAI_DDS?.state.catalog, ddsReady: !!window.HORAI_DDS?.canConnect(),
-    });
+    syncScenarioProto(false);
+    const genTab = document.querySelector("input[name=decktab][value=gen] + span");
+    if (genTab) genTab.textContent = t(dds ? "tabPublish" : "compose");
     requestAnimationFrame(updateAllSegThumbs);
 }
 
@@ -1526,31 +1515,59 @@ byId("repeat-go").onclick = async () => {
     if (await transmit(request)) rememberComposed(request);
 };
 
-// ---- Scenario builder, runner and recorder (TCP & UDP only) -------------
+// ---- Scenario builder, runner and recorder -------------------------------
+// Scenarios belong to one protocol (tcp / udp / dds). Each protocol has its own step wording and
+// fields over the same four stored kinds (send, delay, expect, loop):
+//   TCP  send: text|json|hex data, × n every ms · expect: text|hex in the reply · loop: the n steps above
+//   UDP  send: datagram to host:port (empty: session target) · expect: datagram, optionally from host:port
+//   DDS  send = publish a JSON sample to a topic, × n every ms · expect = wait for a sample of a topic
 
-let scenarios = [];
+let allScenarios = [], scenarios = [], scProto = null;
 let activeScenarioIdx = 0, scSteps = [], scStatuses = [];
 let runId = null, running = false, recording = false, recorded = 0;
 
+// Scenarios saved before they carried a protocol: guess it from their steps.
+function inferScenarioProto(scenario) {
+    const to = (scenario.steps || []).filter(s => s.kind === "send" && s.to).map(s => s.to);
+    if (to.some(v => v.includes(":"))) return "udp";
+    if (to.length) return "dds";
+    return "tcp";
+}
 async function loadScenarios(select) {
-    scenarios = (await api("GET", "/scenarios")).scenarios;
+    allScenarios = (await api("GET", "/scenarios")).scenarios;
+    const untagged = allScenarios.filter(s => !s.proto);
+    for (const s of untagged) s.proto = inferScenarioProto(s);
+    await Promise.allSettled(untagged.map(s => api("POST", "/scenarios", s)));
+    syncScenarioProto(true, select);
+}
+// Shows the saved scenarios of the protocol on screen; nothing of the other protocols.
+function syncScenarioProto(force, select) {
+    const proto = transportName();
+    if (!force && proto === scProto) return;
+    scProto = proto;
+    scenarios = allScenarios.filter(s => s.proto === proto);
     activeScenarioIdx = Math.max(0, scenarios.findIndex(s => s.name === select));
+    scSteps = scenarios.length ? structuredClone(scenarios[activeScenarioIdx].steps) : [];
+    scStatuses = [];
     renderScenarioSelect();
+    renderScenarioSteps();
 }
 async function moveLocalScenarios() {
     const local = store.get("horai-scenarios", []);
     if (!Array.isArray(local) || !local.length) return;
     const known = new Set((await api("GET", "/scenarios")).scenarios.map(s => s.name));
     const failed = [];
-    for (const s of local) if (!known.has(s.name)) await api("POST", "/scenarios", s).catch(() => failed.push(s));
+    for (const s of local) if (!known.has(s.name)) await api("POST", "/scenarios", { ...s, proto: s.proto || inferScenarioProto(s) }).catch(() => failed.push(s));
     if (failed.length) return store.set("horai-scenarios", failed);
     localStorage.removeItem("horai-scenarios"); localStorage.removeItem("sf-scenarios");
 }
 function renderScenarioSelect() {
     const sel = byId("sc-select");
-    sel.replaceChildren(...scenarios.map((s, i) => new Option(s.name, String(i))));
-    sel.value = String(activeScenarioIdx);
-    byId("sc-name").value = scenarios[activeScenarioIdx]?.name || t("scenarioName");
+    if (scenarios.length) sel.replaceChildren(...scenarios.map((s, i) => new Option(s.name, String(i))));
+    else sel.replaceChildren(new Option(t("scenarioNoneSaved"), ""));
+    sel.value = scenarios.length ? String(activeScenarioIdx) : "";
+    byId("sc-name").value = scenarios[activeScenarioIdx]?.name || "";
+    byId("sc-name").placeholder = t("scenarioName");
 }
 const scDrag = { from: null };
 function moveScenarioStep(from, to) {
@@ -1560,12 +1577,130 @@ function moveScenarioStep(from, to) {
     renderScenarioSteps();
 }
 
+const scKey = kind => `sc_${scProto || transportName()}_${kind}`;
+function scInput(value, placeholder, apply, cls = "grow") {
+    const el = document.createElement("input");
+    el.className = cls; el.value = value || ""; el.placeholder = placeholder || ""; el.title = placeholder || "";
+    el.spellcheck = false; el.autocomplete = "off";
+    el.oninput = () => apply(el.value);
+    return el;
+}
+function scNumber(value, min, fallback, apply, title, onchange) {
+    const el = document.createElement("input");
+    el.type = "number"; el.className = "num"; el.min = String(min); el.value = String(value);
+    el.title = title || ""; el.setAttribute("aria-label", title || "");
+    el.oninput = () => apply(Math.max(min, Math.round(Number(el.value)) || fallback));
+    if (onchange) el.onchange = onchange;
+    return el;
+}
+function scSelect(options, value, apply) {
+    const el = document.createElement("select");
+    for (const [v, label] of options) el.append(new Option(label, v));
+    el.value = value; el.onchange = () => apply(el.value);
+    return el;
+}
+const scUnit = text => { const u = document.createElement("span"); u.textContent = text; return u; };
+function scTopicInput(value, placeholder, topics, apply) {
+    const el = scInput(value, placeholder, v => apply(v.trim()));
+    const list = document.createElement("datalist");
+    list.id = "sc-topics-" + Math.random().toString(36).slice(2);
+    list.append(...topics.map(tp => new Option(tp.topic + (tp.type ? ` (${tp.type})` : ""), tp.topic)));
+    el.setAttribute("list", list.id);
+    return [el, list];
+}
+
+function scSendRows(step, proto) {
+    const rows = [];
+    const main = document.createElement("div"); main.className = "sc-step-row";
+    if (proto === "dds") {
+        const [topic, list] = scTopicInput(step.to, t("scTopicPub"), window.HORAI_DDS?.publishableTopics() || [], v => { step.to = v; });
+        topic.onchange = () => renderScenarioSteps();
+        main.append(topic, list);
+        const tp = (window.HORAI_DDS?.publishableTopics() || []).find(x => x.topic === step.to);
+        if (tp) {
+            const chip = scUnit(window.HORAI_DDS.qosBrief(tp.publish)); chip.className = "sc-chip";
+            main.append(chip);
+        }
+        const fill = document.createElement("button");
+        fill.type = "button"; fill.className = "btn-soft compact"; fill.textContent = t("scFillSample");
+        fill.onclick = () => { step.payload = window.HORAI_DDS.topicSampleJson(step.to); renderScenarioSteps(); };
+        main.append(fill);
+        rows.push(main);
+        const json = document.createElement("textarea");
+        json.className = "sc-json"; json.rows = 3; json.spellcheck = false; json.value = step.payload || "";
+        json.placeholder = "{ }";
+        const check = () => { json.classList.toggle("bad", !!json.value.trim() && !tryParseJson(json.value).ok); };
+        json.oninput = () => { step.payload = json.value; check(); };
+        check();
+        const jrow = document.createElement("div"); jrow.className = "sc-step-row"; jrow.append(json);
+        rows.push(jrow);
+    } else {
+        main.append(scSelect(["text", "json", "hex"].map(m => [m, m.toUpperCase()]), step.mode || "text", v => { step.mode = v; }),
+            scInput(step.payload, t("scPayload"), v => { step.payload = v; }));
+        rows.push(main);
+        if (proto === "udp") {
+            const dest = document.createElement("div"); dest.className = "sc-step-row";
+            dest.append(scUnit(t("scTo")), scInput(step.to, t("scToUdp"), v => { step.to = v.trim(); }));
+            rows.push(dest);
+        }
+    }
+    const rep = document.createElement("div"); rep.className = "sc-step-row";
+    const n = step.repeat || 1;
+    rep.append(scUnit("×"), scNumber(n, 1, 1, v => { if (v > 1) step.repeat = v; else delete step.repeat; }, t("scRepeatTimes"), () => renderScenarioSteps()), scUnit(t("scRepeatUnit")));
+    if (n > 1) rep.append(scUnit(t("scEvery")), scNumber(step.interval_ms || 0, 0, 0, v => { if (v > 0) step.interval_ms = v; else delete step.interval_ms; }, t("scIntervalMs")), scUnit("ms"));
+    rows.push(rep);
+    return rows;
+}
+
+function scExpectRows(step, proto) {
+    const rows = [];
+    const main = document.createElement("div"); main.className = "sc-step-row";
+    if (proto === "dds") {
+        const [topic, list] = scTopicInput(step.topic, t("scTopicSub"), window.HORAI_DDS?.subscribableTopics() || [], v => { step.topic = v; });
+        main.append(topic, list,
+            scInput(step.pattern, t("scPatternDds"), v => { step.pattern = v; }));
+        step.match = "text";
+    } else {
+        main.append(scSelect([["text", t("scenarioMatchText")], ["hex", t("scenarioMatchHex")]], step.match || "text", v => { step.match = v; }),
+            scInput(step.pattern, proto === "udp" ? t("scPatternUdp") : t("scPatternTcp"), v => { step.pattern = v; }));
+    }
+    rows.push(main);
+    const opt = document.createElement("div"); opt.className = "sc-step-row";
+    if (proto === "udp") opt.append(scUnit(t("scFrom")), scInput(step.from, t("scFromUdp"), v => { if (v.trim()) step.from = v.trim(); else delete step.from; }));
+    opt.append(scUnit(t("scTimeout")), scNumber(step.timeout || 1500, 100, 1500, v => { step.timeout = v; }, t("scTimeout")), scUnit("ms"));
+    rows.push(opt);
+    return rows;
+}
+
+function scLoopRows(step, idx) {
+    const row = document.createElement("div"); row.className = "sc-step-row";
+    const above = Math.max(idx, 1);
+    const covered = Math.min(step.steps || idx || 1, above);
+    const range = scUnit(""); range.className = "sc-chip";
+    const showRange = () => {
+        const k = Math.min(step.steps || idx || 1, above);
+        range.textContent = idx ? (k === 1 ? `#${idx}` : `#${idx - k + 1}–#${idx}`) : "";
+    };
+    row.append(scUnit(t("scLoopPre")),
+        scNumber(covered, 1, 1, v => { step.steps = Math.min(v, above); showRange(); }, t("scLoopSteps")),
+        scUnit(t("scLoopMid")),
+        scNumber(step.count || 2, 1, 2, v => { step.count = v; }, t("scenarioLoopTimes")),
+        scUnit(t("scLoopPost")), range);
+    showRange();
+    return [row];
+}
+
 function renderScenarioSteps() {
+    const proto = transportName();
     if (!running && !recording && !scStatuses.length) {
         byId("sc-summary").className = "sc-summary";
         byId("sc-summary").textContent = t("scenarioReady");
     }
     byId("sc-count").textContent = String(scSteps.length);
+    for (const btn of document.querySelectorAll(".sc-addbar [data-add]")) {
+        btn.textContent = "+ " + t(scKey(btn.dataset.add));
+        btn.hidden = proto === "dds" && btn.dataset.add === "loop";
+    }
     const list = byId("sc-steps"); list.replaceChildren();
     scSteps.forEach((step, idx) => {
         const st = scStatuses[idx] || { state: "idle", label: t("scenarioStatePending") };
@@ -1574,49 +1709,22 @@ function renderScenarioSteps() {
         const main = document.createElement("div"); main.className = "sc-step-main";
 
         const head = document.createElement("div"); head.className = "sc-step-head";
-        const kindLabel = step.kind === "send" ? t("scenarioStepSend") : step.kind === "delay" ? t("scenarioStepDelay") : step.kind === "expect" ? t("scenarioStepExpect") : t("scenarioStepLoop");
         head.innerHTML = `<span class="sc-idx">#${idx + 1}</span><span class="sc-kind"></span>`;
-        head.querySelector(".sc-kind").textContent = kindLabel;
+        head.querySelector(".sc-kind").textContent = t(scKey(step.kind));
         const badge = document.createElement("span"); badge.className = "sc-badge " + st.state; badge.textContent = st.label; badge.title = st.title || "";
         const del = document.createElement("button"); del.type = "button"; del.className = "btn-del"; del.textContent = "×";
         del.onclick = () => { scSteps.splice(idx, 1); scStatuses.splice(idx, 1); renderScenarioSteps(); };
         head.append(badge, del);
 
-        const row = document.createElement("div"); row.className = "sc-step-row";
-        if (step.kind === "send") {
-            const msel = document.createElement("select");
-            for (const m of transportName() === "dds" ? ["json"] : ["text", "json", "hex"]) msel.append(new Option(m.toUpperCase(), m));
-            msel.value = step.mode || "text"; msel.onchange = () => { step.mode = msel.value; };
-            const pin = document.createElement("input"); pin.className = "grow"; pin.value = step.payload || "";
-            pin.oninput = () => { step.payload = pin.value; };
-            row.append(msel, pin);
-            if (step.to || transportName() === "udp" || transportName() === "dds") {
-                const to = document.createElement("input");
-                to.className = "grow"; to.value = step.to || ""; to.placeholder = t(transportName() === "dds" ? "scenarioDdsTopicPlaceholder" : "udpOverridePlaceholder");
-                to.oninput = () => { step.to = to.value.trim(); };
-                row.append(to);
-            }
-        } else if (step.kind === "delay") {
-            const din = document.createElement("input"); din.type = "number"; din.className = "num"; din.value = String(step.ms || 200);
-            din.oninput = () => { step.ms = Math.max(10, Math.round(Number(din.value)) || 100); };
-            const u = document.createElement("span"); u.textContent = t("scenarioWaitMs");
-            row.append(din, u);
-        } else if (step.kind === "expect") {
-            const esel = document.createElement("select"); esel.append(new Option(t("scenarioMatchText"), "text"), new Option(t("scenarioMatchHex"), "hex"));
-            esel.value = step.match || "text"; esel.onchange = () => { step.match = esel.value; };
-            const pat = document.createElement("input"); pat.className = "grow"; pat.value = step.pattern || "";
-            pat.oninput = () => { step.pattern = pat.value; };
-            const tout = document.createElement("input"); tout.type = "number"; tout.className = "num"; tout.value = String(step.timeout || 1500);
-            tout.oninput = () => { step.timeout = Math.max(100, Math.round(Number(tout.value)) || 1500); };
-            const u = document.createElement("span"); u.textContent = "ms";
-            row.append(esel, pat, tout, u);
-        } else {
-            const cin = document.createElement("input"); cin.type = "number"; cin.className = "num"; cin.value = String(step.count || 2);
-            cin.oninput = () => { step.count = Math.max(1, Math.round(Number(cin.value)) || 1); };
-            const u = document.createElement("span"); u.textContent = t("scenarioLoopTimes");
-            row.append(cin, u);
-        }
-        main.append(head, row);
+        let rows;
+        if (step.kind === "send") rows = scSendRows(step, proto);
+        else if (step.kind === "expect") rows = scExpectRows(step, proto);
+        else if (step.kind === "delay") {
+            const row = document.createElement("div"); row.className = "sc-step-row";
+            row.append(scNumber(step.ms || 200, 10, 100, v => { step.ms = v; }, t("scenarioWaitMs")), scUnit(t("scenarioWaitMs")));
+            rows = [row];
+        } else rows = scLoopRows(step, idx);
+        main.append(head, ...rows);
         li.append(grip, main);
         wireDragRow(li, idx, scDrag, moveScenarioStep);
         list.append(li);
@@ -1675,14 +1783,24 @@ async function toggleRecording(fresh = false) {
     } catch (e) { setRecording(false); showError(e.message); }
 }
 for (const id of ["sc-rec", "sc-append", "rec-quick"]) byId(id).onclick = () => toggleRecording(id === "sc-rec");
-for (const btn of document.querySelectorAll(".sc-addbar [data-add]")) {
-    btn.onclick = () => {
-        const k = btn.dataset.add;
-        scSteps.push(k === "send" ? (transportName() === "dds" ? { kind: k, mode: "json", payload: "{}", to: window.HORAI_DDS?.publishableTopics()[0]?.topic || "" } : { kind: k, mode: "text", payload: "PING", to: "" }) : k === "delay" ? { kind: k, ms: 200 } : k === "expect" ? { kind: k, match: "text", pattern: "echo", timeout: 1500 } : { kind: "loop", count: 2 });
-        renderScenarioSteps();
-    };
+function newScenarioStep(kind) {
+    const proto = transportName(), dds = window.HORAI_DDS;
+    if (kind === "delay") return { kind, ms: 500 };
+    if (kind === "loop") return { kind, count: 2, steps: Math.min(scSteps.length, 1) };
+    if (proto === "dds") {
+        if (kind === "send") {
+            const topic = dds?.publishableTopics()[0]?.topic || "";
+            return { kind, mode: "json", to: topic, payload: topic ? dds.topicSampleJson(topic) : "{}" };
+        }
+        return { kind, match: "text", topic: dds?.subscribableTopics()[0]?.topic || "", pattern: "", timeout: 3000 };
+    }
+    if (kind === "send") return { kind, mode: "text", payload: "PING", to: "" };
+    return { kind, match: "text", pattern: "", timeout: 1500 };
 }
-byId("sc-select").onchange = e => { activeScenarioIdx = Number(e.target.value) || 0; scSteps = structuredClone(scenarios[activeScenarioIdx].steps); scStatuses = []; byId("sc-name").value = scenarios[activeScenarioIdx].name; renderScenarioSteps(); };
+for (const btn of document.querySelectorAll(".sc-addbar [data-add]")) {
+    btn.onclick = () => { scSteps.push(newScenarioStep(btn.dataset.add)); renderScenarioSteps(); };
+}
+byId("sc-select").onchange = e => { if (!scenarios.length) return; activeScenarioIdx = Number(e.target.value) || 0; scSteps = structuredClone(scenarios[activeScenarioIdx].steps); scStatuses = []; byId("sc-name").value = scenarios[activeScenarioIdx].name; renderScenarioSteps(); };
 async function saveScenario(scenario) {
     try { await api("POST", "/scenarios", scenario); await loadScenarios(scenario.name); return true; }
     catch (e) { showError(e.message); return false; }
@@ -1690,14 +1808,15 @@ async function saveScenario(scenario) {
 }
 byId("sc-save").onclick = async () => {
     const name = byId("sc-name").value.trim() || t("scenario");
-    if (await saveScenario({ name, steps: scSteps })) {
+    if (allScenarios.some(s => s.name === name && s.proto !== scProto)) return showError(t("scenarioNameTaken"));
+    if (await saveScenario({ name, proto: scProto, steps: scSteps })) {
         const button = byId("sc-save");
         button.textContent = t("scenarioSaved");
         setTimeout(() => { button.textContent = t("scenarioSave"); }, 1500);
     }
 };
 byId("sc-export").onclick = () => {
-    const blob = new Blob([JSON.stringify({ name: byId("sc-name").value.trim() || "scenario", steps: scSteps }, null, 2)], { type: "application/json" });
+    const blob = new Blob([JSON.stringify({ name: byId("sc-name").value.trim() || "scenario", proto: scProto, steps: scSteps }, null, 2)], { type: "application/json" });
     const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "horai-scenario-" + new Date().toISOString().replace(/[:.]/g, "-") + ".json"; a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 3000);
     byId("sc-menu").hidden = true;
@@ -1707,7 +1826,11 @@ byId("sc-import").onchange = async e => {
     const value = tryParseJson(await f.text()).value;
     e.target.value = "";
     if (!Array.isArray(value?.steps)) return showError(t("errJsonInvalid"));
-    if (await saveScenario({ name: String(value.name || f.name).trim(), steps: value.steps })) {
+    const proto = value.proto || inferScenarioProto(value);
+    if (proto !== scProto) return showError(t("scenarioWrongProto", { proto: proto.toUpperCase() }));
+    const name = String(value.name || f.name).trim();
+    if (allScenarios.some(s => s.name === name && s.proto !== scProto)) return showError(t("scenarioNameTaken"));
+    if (await saveScenario({ name, proto, steps: value.steps })) {
         scSteps = structuredClone(scenarios[activeScenarioIdx].steps); scStatuses = [];
         renderScenarioSteps();
     }
@@ -1948,10 +2071,7 @@ async function init() {
         loadInterfaces(),
         loadFirewall(),
         window.HORAI_SAMPLES.refresh(),
-        moveLocalScenarios().catch(() => {}).then(() => loadScenarios()).then(() => {
-            if (scenarios.length) scSteps = structuredClone(scenarios[0].steps);
-            renderScenarioSteps();
-        }).catch(() => {}),
+        moveLocalScenarios().catch(() => {}).then(() => loadScenarios()).catch(() => {}),
     ]);
     await resumeSession();
     window.HORAI_TUTORIAL.init();

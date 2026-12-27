@@ -20,64 +20,79 @@ window.HORAI_SAMPLES = (function () {
     // Preferred role to open in the main view when a user clicks Start Sample
     const PREFERRED_ROLE = {
         "tcp-request-response": "client",
-        "udp-unicast": "receiver",
-        "udp-broadcast": "receiver-1",
-        "udp-multicast": "receiver-1",
+        "udp-unicast": "sender",
+        "udp-broadcast": "sender",
+        "udp-multicast": "sender",
         "tcp-heartbeat": "client",
         "tcp-framed": "client",
         "dds-sensor": "display",
         "dds-robot": "control-room",
     };
 
-    // Runnable steps per scenario. They are checked against what the attached session receives.
-    // DDS: a `send` publishes JSON to the topic named in `to`; an `expect` matches the received
-    // sample's JSON text.
+    // Runnable steps per scenario, in the step model of their protocol (see session.js):
+    //   TCP: send data, expect the reply · UDP: send a datagram to the target, expect answers from
+    //   receivers · DDS: publish JSON samples to a topic, wait for samples of a topic.
+    // They run on the attached session (see PREFERRED_ROLE).
+    const send = (mode, payload, extra = {}) => ({ kind: "send", mode, payload, ...extra });
+    const expect = (pattern, timeout, extra = {}) => ({ kind: "expect", match: "text", pattern, timeout, ...extra });
+    const order = (n, mode, x, y, extra = {}) => send("json", JSON.stringify({ order_number: n, mode, destination: { x_m: x, y_m: y, heading_deg: 0.0 } }, null, 2), { to: "RobotOrder", ...extra });
     const STEPS = {
+        // client: ask three times (steps 1-2 repeated), then a free text
         "tcp-request-response": [
-            { kind: "send", mode: "text", payload: "READ temperature" },
-            { kind: "expect", match: "text", pattern: "temperature", timeout: 2000 },
-            { kind: "send", mode: "text", payload: "hello" },
-            { kind: "expect", match: "text", pattern: "got \"hello\"", timeout: 2000 },
+            send("text", "READ temperature"),
+            expect("temperature", 2000),
+            { kind: "loop", count: 3, steps: 2 },
+            send("text", "hello"),
+            expect("got \"hello\"", 2000),
         ],
+        // client: only listens, then answers
         "tcp-heartbeat": [
-            { kind: "expect", match: "text", pattern: "HEARTBEAT", timeout: 3000 },
-            { kind: "delay", ms: 1000 },
-            { kind: "expect", match: "text", pattern: "HEARTBEAT", timeout: 3000 },
-            { kind: "send", mode: "text", payload: "ack" },
-            { kind: "expect", match: "text", pattern: "got \"ack\"", timeout: 2000 },
+            expect("HEARTBEAT", 3000),
+            expect("HEARTBEAT", 3000),
+            send("text", "ack"),
+            expect("got \"ack\"", 2000),
         ],
+        // client, 2-byte length framing: one text request, one HEX request
         "tcp-framed": [
-            { kind: "send", mode: "text", payload: "READ temperature" },
-            { kind: "expect", match: "text", pattern: "temperature", timeout: 2000 },
-            { kind: "send", mode: "hex", payload: "68 69" },
-            { kind: "expect", match: "text", pattern: "got \"hi\"", timeout: 2000 },
+            send("text", "READ temperature"),
+            expect("temperature", 2000),
+            send("hex", "68 69"),
+            expect("got \"hi\"", 2000),
         ],
-        // Run on the display (subscriber) session.
-        "dds-sensor": [
-            { kind: "expect", match: "text", pattern: "temperature_c", timeout: 4000 },
-            { kind: "delay", ms: 1000 },
-            { kind: "expect", match: "text", pattern: "humidity_percent", timeout: 4000 },
-        ],
-        // Run on the control-room session: publishes orders, checks the robot state follows.
-        "dds-robot": [
-            { kind: "expect", match: "text", pattern: "robot-1", timeout: 4000 },
-            { kind: "send", mode: "json", to: "RobotOrder", payload: "{\"order_number\":900,\"mode\":\"AUTOMATIC\",\"destination\":{\"x_m\":3.0,\"y_m\":2.0,\"heading_deg\":0.0}}" },
-            { kind: "expect", match: "text", pattern: "AUTOMATIC", timeout: 4000 },
-            { kind: "send", mode: "json", to: "RobotOrder", payload: "{\"order_number\":901,\"mode\":\"PARKED\",\"destination\":{\"x_m\":0.0,\"y_m\":0.0,\"heading_deg\":0.0}}" },
-            { kind: "expect", match: "text", pattern: "PARKED", timeout: 4000 },
-        ],
+        // sender: one datagram to the receiver, then HEX; the receiver answers each
         "udp-unicast": [
-            { kind: "expect", match: "text", pattern: "position", timeout: 3000 },
-            { kind: "delay", ms: 1000 },
-            { kind: "expect", match: "text", pattern: "position", timeout: 3000 },
+            send("text", "ping", { repeat: 3, interval_ms: 300 }),
+            expect("got \"ping\"", 2000, { from: "127.0.0.1" }),
+            { kind: "loop", count: 3, steps: 1 },
+            send("hex", "70 6F 6E 67"),
+            expect("got \"pong\"", 2000),
         ],
+        // sender: one broadcast, answered by both receivers
         "udp-broadcast": [
-            { kind: "expect", match: "text", pattern: "announcement", timeout: 3000 },
-            { kind: "expect", match: "text", pattern: "for everyone", timeout: 3000 },
+            send("text", "hello all"),
+            expect("got \"hello all\"", 2000),
+            { kind: "loop", count: 2, steps: 1 },
         ],
+        // sender: one datagram to the group, answered by both members
         "udp-multicast": [
-            { kind: "expect", match: "text", pattern: "news", timeout: 3000 },
-            { kind: "expect", match: "text", pattern: "for the group", timeout: 3000 },
+            send("text", "hello group"),
+            expect("got \"hello group\"", 2000),
+            { kind: "loop", count: 2, steps: 1 },
+        ],
+        // display (subscriber): three RoomClimate samples arrive
+        "dds-sensor": [
+            expect("temperature_c", 4000, { topic: "RoomClimate" }),
+            { kind: "delay", ms: 500 },
+            expect("humidity_percent", 4000, { topic: "RoomClimate" }),
+            expect("window_open", 4000, { topic: "RoomClimate" }),
+        ],
+        // control room: robot state arrives, an order is published, the state follows; a second order is published 3 times
+        "dds-robot": [
+            expect("robot-1", 4000, { topic: "RobotState" }),
+            order(900, "AUTOMATIC", 3.0, 2.0),
+            expect("AUTOMATIC", 4000, { topic: "RobotState" }),
+            order(901, "PARKED", 0.0, 0.0, { repeat: 3, interval_ms: 500 }),
+            expect("PARKED", 4000, { topic: "RobotState" }),
         ],
     };
 

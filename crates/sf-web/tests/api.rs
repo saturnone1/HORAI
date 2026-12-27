@@ -1137,3 +1137,57 @@ fn status_run_history_and_continued_recordings() {
     let path = format!("/sessions/{a}/record/start?mode=x");
     assert_eq!(server.error("POST", &path, "").0, 400);
 }
+
+/// Clients may send the headers and the body separately. An answer that overtakes the body must
+/// not cost the connection: closing it with unread data resets it, and the answer is lost.
+#[test]
+fn a_late_body_that_no_handler_reads_does_not_break_the_connection() {
+    let server = Server::start();
+    let peer = silent();
+    let id = server.udp_session(peer.local_addr().unwrap());
+    let auth = server.headers();
+    let anonymous = format!("Host: {}\r\n", server.address);
+    let record = format!("/api/v1/sessions/{id}/record");
+
+    for (path, headers, status) in [
+        (format!("{record}/start"), &auth, 200),
+        (format!("{record}/stop"), &auth, 200),
+        ("/api/v1/runs/none/stop".into(), &auth, 404),
+        ("/api/v1/sessions".into(), &anonymous, 401),
+    ] {
+        let mut stream = TcpStream::connect(server.address).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut answer = || {
+            let (mut head, mut length) = (String::new(), 0);
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).map_err(|e| e.to_string())?;
+                if line.trim().is_empty() {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+                head += &line;
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).map_err(|e| e.to_string())?;
+            let status = head.split(' ').nth(1).ok_or("the connection was closed")?;
+            Ok::<u16, String>(status.parse().unwrap())
+        };
+
+        let head = format!("POST {path} HTTP/1.1\r\n{headers}Content-Length: 2\r\n\r\n");
+        stream.write_all(head.as_bytes()).unwrap();
+        // Long enough for a server that does not wait for the body to answer.
+        thread::sleep(Duration::from_millis(200));
+        let _ = stream.write_all(b"{}");
+        assert_eq!(answer(), Ok(status), "{path}");
+
+        let next = format!("GET /api/v1/status HTTP/1.1\r\n{auth}\r\n");
+        let _ = stream.write_all(next.as_bytes());
+        assert_eq!(answer(), Ok(200), "the request after {path}");
+    }
+}

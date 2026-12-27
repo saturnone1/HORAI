@@ -45,7 +45,7 @@ use std::{
 };
 
 /// Largest request. A 1 MiB TCP message needs 3 MiB as `"48 65 .."`.
-const MAX_BODY: usize = 4 << 20;
+pub const MAX_BODY: usize = 4 << 20;
 const DEFAULT_FRAMES: usize = 100;
 const MAX_FRAMES: usize = 1000;
 /// A command without an outcome by then is reported; it may still be sent.

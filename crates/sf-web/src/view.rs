@@ -357,31 +357,36 @@ pub fn page() -> String {
 
                         <!-- Tab 2: Visual Scenario Builder / Runner / Recorder -->
                         <div id="scenario-pane" class="sc-body" hidden>
-                            <div class="sc-top">
-                                <select id="sc-select" class="sel" aria-label="저장된 시나리오 선택"></select>
-                                <input id="sc-name" class="sc-name" value="루프백 기본 검증" aria-label="시나리오 이름" spellcheck="false"/>
-                                <button type="button" id="sc-save" class="btn-soft compact">"저장"</button>
-                                <button type="button" id="sc-export" class="btn-soft compact">"내보내기"</button>
-                                <label class="btn-soft compact file-btn">"불러오기"<input type="file" id="sc-import" accept=".json" hidden/></label>
-                            </div>
-
-                            <div class="sc-runbar">
-                                <button type="button" id="sc-run" class="btn-tx compact">"▶ 실행"</button>
-                                <button type="button" id="sc-pause" class="btn-soft compact" disabled>"일시정지"</button>
-                                <button type="button" id="sc-stop" class="btn-soft compact danger" disabled>"■ 정지"</button>
-                                <button type="button" id="sc-rec" class="btn-soft compact rec-btn" aria-pressed="false">"● 녹화"</button>
+                            <div class="sc-bar">
+                                <div class="sc-identity">
+                                    <select id="sc-select" class="sel" aria-label="저장된 시나리오 선택"></select>
+                                    <input id="sc-name" class="sc-name" value="루프백 기본 검증" aria-label="시나리오 이름" spellcheck="false"/>
+                                </div>
+                                <div class="sc-controls">
+                                    <button type="button" id="sc-run" class="btn-tx compact">"▶ 실행"</button>
+                                    <button type="button" id="sc-pause" class="btn-soft compact" hidden disabled>"일시정지"</button>
+                                    <button type="button" id="sc-stop" class="btn-soft compact danger" hidden disabled>"■ 정지"</button>
+                                    <button type="button" id="sc-rec" class="btn-soft compact rec-btn" aria-pressed="false">"● 녹화"</button>
+                                    <div class="sc-menu-anchor">
+                                        <button type="button" id="sc-menu-btn" class="btn-soft compact" aria-expanded="false" title="저장 · 내보내기 · 불러오기">"⋯"</button>
+                                        <div id="sc-menu" class="sc-menu" hidden>
+                                            <button type="button" id="sc-save">"저장"</button>
+                                            <button type="button" id="sc-export">"JSON 내보내기"</button>
+                                            <label class="sc-menu-file">"JSON 불러오기"<input type="file" id="sc-import" accept=".json" hidden/></label>
+                                        </div>
+                                    </div>
+                                </div>
                                 <span id="sc-summary" class="sc-summary">"준비됨"</span>
                             </div>
 
-                            <div class="sc-addbar">
-                                <span class="strip-lbl">"스텝"</span>
-                                <button type="button" class="btn-soft compact" data-add="send">"+ 송신"</button>
-                                <button type="button" class="btn-soft compact" data-add="delay">"+ 대기"</button>
-                                <button type="button" class="btn-soft compact" data-add="expect">"+ 기대"</button>
-                                <button type="button" class="btn-soft compact" data-add="loop">"+ 반복"</button>
-                            </div>
-
                             <ol id="sc-steps" class="sc-steps"></ol>
+
+                            <div class="sc-addbar">
+                                <button type="button" class="sc-add-btn" data-add="send">"+ 송신"</button>
+                                <button type="button" class="sc-add-btn" data-add="delay">"+ 대기"</button>
+                                <button type="button" class="sc-add-btn" data-add="expect">"+ 기대"</button>
+                                <button type="button" class="sc-add-btn" data-add="loop">"+ 반복"</button>
+                            </div>
                         </div>
                     </section>
 

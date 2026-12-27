@@ -4,12 +4,12 @@
 //! adapter, so [`Framing`] does not apply; a [`Codec`] still turns bytes into a payload.
 //! Loss, duplication and reordering are visible to the caller, not hidden.
 
-use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use sf_core::wire::Codec;
@@ -20,6 +20,8 @@ use sf_core::{
 
 /// Largest datagram payload we accept (IPv4 UDP limit).
 const MAX_DATAGRAM: usize = 65_507;
+/// How long `close` keeps trying to wake the receive thread.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UdpConfig {
@@ -45,12 +47,12 @@ fn default_true() -> bool {
 pub struct UdpTransport {
     caps: Capabilities,
     cfg: UdpConfig,
-    socket: UdpSocket,
+    /// `None` once closed, so that `close` really frees the port.
+    socket: Option<UdpSocket>,
     rx: Receiver<Event>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     local_addr: SocketAddr,
-    closed: bool,
 }
 
 fn resolve(addr: &str) -> Result<SocketAddr> {
@@ -70,6 +72,10 @@ impl UdpTransport {
             socket.join_multicast_v4(group, &Ipv4Addr::UNSPECIFIED)?;
         }
         socket.set_multicast_loop_v4(cfg.multicast_loopback)?;
+        // Never on Windows: an expiring receive there can discard a datagram arriving at that
+        // moment. The thread blocks instead and `close` wakes it with a datagram. Elsewhere the
+        // timeout is lossless and covers sockets a datagram cannot reach (bound to a group).
+        #[cfg(not(windows))]
         socket.set_read_timeout(Some(Duration::from_millis(50)))?;
         if let Some(t) = &cfg.target {
             resolve(t)?; // fail early on a bad default target
@@ -84,8 +90,13 @@ impl UdpTransport {
             .name("sf-udp-recv".into())
             .spawn(move || {
                 let mut buf = vec![0u8; MAX_DATAGRAM + 1];
-                while !stop2.load(Ordering::Relaxed) {
-                    match recv_socket.recv_from(&mut buf) {
+                loop {
+                    let received = recv_socket.recv_from(&mut buf);
+                    // Checked after the receive so the wake-up datagram is not reported.
+                    if stop2.load(Ordering::Acquire) {
+                        break;
+                    }
+                    match received {
                         Ok((n, from)) => {
                             let received_at = SystemTime::now();
                             match codec.decode(buf[..n].to_vec()) {
@@ -132,12 +143,11 @@ impl UdpTransport {
                 supports_multiple_peers: true,
             },
             cfg,
-            socket,
+            socket: Some(socket),
             rx,
             stop,
             thread: Some(thread),
             local_addr,
-            closed: false,
         })
     }
 
@@ -152,9 +162,7 @@ impl Transport for UdpTransport {
     }
 
     fn send(&mut self, endpoint: &str, payload: &Payload, to: Option<&str>) -> Result<()> {
-        if self.closed {
-            return Err(Error::Closed);
-        }
+        let socket = self.socket.as_ref().ok_or(Error::Closed)?;
         if endpoint != self.cfg.endpoint {
             return Err(Error::UnknownEndpoint(endpoint.to_string()));
         }
@@ -173,7 +181,7 @@ impl Transport for UdpTransport {
                 bytes.len()
             )));
         }
-        self.socket.send_to(&bytes, dest)?;
+        socket.send_to(&bytes, dest)?;
         Ok(())
     }
 
@@ -186,16 +194,44 @@ impl Transport for UdpTransport {
     }
 
     fn close(&mut self) -> Result<()> {
-        if self.closed {
+        self.stop.store(true, Ordering::Release);
+        self.socket = None;
+        let Some(thread) = self.thread.take() else {
             return Ok(());
+        };
+        let deadline = Instant::now() + CLOSE_TIMEOUT;
+        while !thread.is_finished() {
+            if Instant::now() >= deadline {
+                // Do not hang the caller; the thread still ends with the next datagram.
+                return Err(Error::Backend(format!(
+                    "receive thread of {} did not stop",
+                    self.local_addr
+                )));
+            }
+            // Repeated because delivery is not guaranteed.
+            wake(self.local_addr);
+            thread::sleep(Duration::from_millis(1));
         }
-        self.closed = true;
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
+        let _ = thread.join();
         Ok(())
     }
+}
+
+/// Ends a blocking receive on `local` by sending it an empty datagram.
+fn wake(mut local: SocketAddr) {
+    let any: IpAddr = if local.is_ipv4() {
+        Ipv4Addr::UNSPECIFIED.into()
+    } else {
+        Ipv6Addr::UNSPECIFIED.into()
+    };
+    if local.ip().is_unspecified() {
+        local.set_ip(if local.is_ipv4() {
+            Ipv4Addr::LOCALHOST.into()
+        } else {
+            Ipv6Addr::LOCALHOST.into()
+        });
+    }
+    let _ = UdpSocket::bind((any, 0)).and_then(|socket| socket.send_to(&[], local));
 }
 
 impl Drop for UdpTransport {
@@ -354,5 +390,118 @@ mod tests {
             panic!("no multicast message")
         };
         assert_eq!(m.payload, Payload::Bytes(b"mc".to_vec()));
+    }
+
+    fn loopback(bind: &str) -> UdpTransport {
+        UdpTransport::open(UdpConfig {
+            endpoint: "dgram".into(),
+            bind: bind.into(),
+            target: None,
+            multicast_groups: vec![],
+            multicast_loopback: true,
+            codec: Codec::Raw,
+        })
+        .unwrap()
+    }
+
+    fn count_messages(t: &mut UdpTransport, expected: usize) -> usize {
+        let mut got = 0;
+        while got < expected {
+            match t.poll(Duration::from_secs(2)).unwrap() {
+                Some(Event::Message(_)) => got += 1,
+                Some(other) => panic!("{other:?}"),
+                None => break,
+            }
+        }
+        got
+    }
+
+    /// Windows can lose a datagram that arrives just as a timed receive expires. Spraying many
+    /// idle sockets while the gap sweeps over the old 50 ms timeout (62.5 ms in clock ticks) hits
+    /// that instant: with the timeout in place each run lost several of these 8,000 datagrams.
+    #[test]
+    fn datagrams_after_idle_gaps_are_never_lost() {
+        const ROUNDS: u64 = 40;
+        let mut receivers: Vec<_> = (0..200).map(|_| loopback("127.0.0.1:0")).collect();
+        let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let mut next = Instant::now();
+        for round in 0..ROUNDS {
+            for receiver in &receivers {
+                sender.send_to(b"x", receiver.local_addr()).unwrap();
+            }
+            next += Duration::from_micros(50_000 + (round * 379) % 16_000);
+            // Sleeping up to the deadline would align every send with the clock tick.
+            while Instant::now() < next {
+                if next - Instant::now() > Duration::from_millis(20) {
+                    thread::sleep(Duration::from_millis(1));
+                } else {
+                    std::hint::spin_loop();
+                }
+            }
+        }
+        let got: Vec<_> = receivers
+            .iter_mut()
+            .map(|r| count_messages(r, ROUNDS as usize))
+            .collect();
+        assert_eq!(got.iter().sum::<usize>(), 200 * ROUNDS as usize);
+    }
+
+    /// Windows of 32 keep the OS receive buffer from overflowing, which would be a real loss.
+    #[test]
+    fn rapid_datagrams_arrive_complete_and_in_order() {
+        let mut receiver = loopback("127.0.0.1:0");
+        let mut sender = loopback("127.0.0.1:0");
+        let to = receiver.local_addr().to_string();
+        for window in 0..625u32 {
+            let numbers = window * 32..(window + 1) * 32;
+            for n in numbers.clone() {
+                let payload = Payload::Bytes(n.to_be_bytes().to_vec());
+                sender.send("dgram", &payload, Some(&to)).unwrap();
+            }
+            for n in numbers {
+                match receiver.poll(Duration::from_secs(2)).unwrap() {
+                    Some(Event::Message(m)) => {
+                        assert_eq!(m.payload, Payload::Bytes(n.to_be_bytes().to_vec()));
+                    }
+                    other => panic!("datagram {n}: {other:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn close_wakes_an_idle_receiver_and_frees_the_port() {
+        let start = Instant::now();
+        for bind in ["127.0.0.1:0", "0.0.0.0:0"] {
+            for round in 0..20 {
+                let mut t = loopback(bind);
+                let address = t.local_addr();
+                if round % 2 == 0 {
+                    // Let the receiver block first; odd rounds close while it is starting.
+                    thread::sleep(Duration::from_millis(20));
+                }
+                t.close().unwrap();
+                t.close().unwrap();
+                assert!(matches!(
+                    t.send("dgram", &Payload::Bytes(vec![1]), Some("127.0.0.1:9")),
+                    Err(Error::Closed)
+                ));
+                // The old transport is still alive here: close alone must free the port.
+                let mut again = loopback(&address.to_string());
+                assert_eq!(again.local_addr(), address);
+                let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+                peer.send_to(b"hi", ("127.0.0.1", address.port())).unwrap();
+                assert_eq!(count_messages(&mut again, 1), 1);
+            }
+        }
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn empty_datagrams_from_peers_are_still_delivered() {
+        let mut receiver = loopback("127.0.0.1:0");
+        let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+        peer.send_to(b"", receiver.local_addr()).unwrap();
+        assert_eq!(count_messages(&mut receiver, 1), 1);
     }
 }

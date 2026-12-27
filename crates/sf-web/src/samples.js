@@ -262,7 +262,10 @@ window.HORAI_SAMPLES = (function () {
                 stepsBtn.dataset.sampleAction = "steps";
                 stepsBtn.textContent = t("sampleLoadSteps");
                 stepsBtn.title = t("sampleStepsLoaded");
-                stepsBtn.onclick = () => {
+                stepsBtn.onclick = async () => {
+                    if (s.transport === "dds" && s.documents?.length && !H().getSession().live && !window.HORAI_DDS?.state.documents.length) {
+                        await window.HORAI_DDS.loadServerDocuments(s.documents).catch(() => {});
+                    }
                     if (H().loadScenarioSteps(t(`sample_${s.id}_name`), STEPS[s.id])) {
                         closeDrawer();
                         window.HORAI_TUTORIAL?.notifyEvent("steps_loaded", { id: s.id });

@@ -1386,15 +1386,17 @@ fn dds_page_assets_and_i18n_are_served_cleanly() {
     let host = format!("Host: {}\r\n", server.address);
     let page = server.with_headers("GET", "/", &host, "");
     assert_eq!(page.status, 200);
-    // Dedicated DDS workspace, settings-dds, direct topic input, samples drawer, unified tutorial modal
+    // Dedicated DDS workspace, settings-dds, topic select & structured form, samples drawer, unified tutorial modal
     for required in [
         "dds-workspace-top",
         "dds-setup-card",
         "dds-live-bar",
         "dds-qos-mismatch",
         "settings-dds",
-        "dds-pub-topic-list",
-        "dds-pub-fill",
+        "select id=\"dds-pub-topic\"",
+        "dds-form-wrap",
+        "dds-fields",
+        "dds-guide-setup",
         "insp-dds-wrap",
         "samples-drawer",
         "udp-mode-seg",
@@ -1409,6 +1411,13 @@ fn dds_page_assets_and_i18n_are_served_cleanly() {
         "/i18n-data.js",
     ] {
         assert!(page.body.contains(required), "missing {required} in /");
+    }
+    // Forced text topic input and datalist must not be present
+    for forbidden in ["dds-pub-topic-list", "dds-pub-fill"] {
+        assert!(
+            !page.body.contains(forbidden),
+            "forbidden legacy element {forbidden} still in /"
+        );
     }
     // The main screen carries labels, not explanations or role tags.
     for forbidden in ["flow-guide", "role-tag", "pane-cap"] {

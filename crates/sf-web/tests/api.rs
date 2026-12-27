@@ -1032,6 +1032,14 @@ fn a_tcp_server_session_and_a_multicast_session() {
     assert_eq!(info["profile"]["multicast"], json!(["239.255.12.34"]));
     for (body, field) in [
         (json!({"transport":"tcp","role":"server"}), "bind"),
+        (
+            json!({"transport":"udp","bind":"0.0.0.0:0","target":"127.0.0.1:9","interface":"x"}),
+            "interface",
+        ),
+        (
+            json!({"transport":"dds","documents":[],"topics":[{"topic":"T","direction":"x"}]}),
+            "topics",
+        ),
         (json!({"transport":"tcp","role":"x"}), "role"),
         (
             json!({"transport":"udp","bind":"0.0.0.0:0","target":"127.0.0.1:9","multicast":["x"]}),
@@ -1190,4 +1198,311 @@ fn a_late_body_that_no_handler_reads_does_not_break_the_connection() {
         let _ = stream.write_all(next.as_bytes());
         assert_eq!(answer(), Ok(200), "the request after {path}");
     }
+}
+
+const SENSOR_TOPICS: &str = include_str!("../../../docs/samples/sensor_topics.xml");
+const SENSOR_QOS: &str = include_str!("../../../docs/samples/sensor_qos.xml");
+
+#[test]
+fn dds_by_topic_from_two_documents() {
+    let server = Server::start();
+    let documents = json!([
+        {"name":"topics.xml","content":SENSOR_TOPICS},
+        {"name":"qos.xml","content":SENSOR_QOS},
+    ]);
+    let found = server.post("/dds/documents", json!({"documents":documents}));
+    assert_eq!(found["topics"][0]["name"], "RoomClimate");
+    assert_eq!(found["qos_profiles"][0]["name"], "HomeQos::Periodic");
+    assert_eq!(found["problems"], json!([]));
+
+    let info = server.post(
+        "/sessions",
+        json!({"transport":"dds","documents":documents,"domain":94,"local_only":true,
+            "topics":[{"topic":"RoomClimate","direction":"both","qos":"HomeQos::Periodic"}]}),
+    );
+    let id = info["id"].as_str().unwrap();
+    let topics = server.get(&format!("/sessions/{id}/topics"));
+    assert_eq!(topics["domain"], 94);
+    assert_eq!(topics["topics"][0]["publish"]["reliability"], "best_effort");
+    let mut events = server.events(&format!("/sessions/{id}/events"), None);
+    while server.get(&format!("/sessions/{id}"))["endpoints"][0]["matched"] != 1 {
+        thread::sleep(Duration::from_millis(50));
+    }
+    let mut sample = json!({"sequence":7,"room":"attic","temperature_c":20.5,
+        "humidity_percent":41.0,"window_open":true});
+    let send = format!("/sessions/{id}/send");
+    server.post(&send, json!({"json":sample,"to":"RoomClimate"}));
+    let frame = loop {
+        // Notices about matched subscribers come in between.
+        let (_, _, event) = events.next().unwrap();
+        if event["dir"] == "rx" {
+            break event;
+        }
+    };
+    assert_eq!(frame["dds"]["topic"], "RoomClimate");
+    let value: Value = serde_json::from_str(frame["text"].as_str().unwrap()).unwrap();
+    assert_eq!(value["room"], "attic");
+
+    // A value that does not fit is refused with the name of the member.
+    sample["sequence"] = "many".into();
+    let body = json!({"json":sample}).to_string();
+    let (status, _, error) = server.error("POST", &send, &body);
+    assert_eq!(status, 422, "{error}");
+    assert!(error["message"].as_str().unwrap().contains("sequence"));
+
+    // Sessions of the other kinds have no topics.
+    let udp = server.udp_session(silent().local_addr().unwrap());
+    let (status, code, _) = server.error("GET", &format!("/sessions/{udp}/topics"), "");
+    assert_eq!((status, code.as_str()), (409, "no_topics"));
+}
+
+#[test]
+fn problems_in_documents_are_told_with_their_place() {
+    let server = Server::start();
+    let broken = "<dds>\n  <types>\n    <struct name=\"A\">\n</dds>";
+    let found = server.post(
+        "/dds/documents",
+        json!({"documents":[{"name":"a.xml","content":broken}]}),
+    );
+    let problem = &found["problems"][0];
+    assert_eq!(
+        (&problem["severity"], &problem["document"]),
+        (&json!("error"), &json!("a.xml"))
+    );
+    assert!(problem["line"].as_u64().unwrap() >= 3, "{problem}");
+
+    let body = json!({"documents":[{"name":"../a.xml"}]}).to_string();
+    let (status, _, error) = server.error("POST", "/dds/documents", &body);
+    assert_eq!(
+        (status, &error["field"]),
+        (400, &json!("documents[0].name"))
+    );
+    let body = json!({"documents":[{"name":"nowhere.xml"}]}).to_string();
+    assert_eq!(server.error("POST", "/dds/documents", &body).0, 404);
+
+    let document = json!([{"name":"a.xml","content":SENSOR_TOPICS}]);
+    for (body, field) in [
+        (
+            json!({"transport":"dds","documents":[],"topics":[{"topic":"T"}]}),
+            "documents",
+        ),
+        (
+            json!({"transport":"dds","documents":document,"topics":[]}),
+            "topics",
+        ),
+        (
+            json!({"transport":"dds","documents":document,"domain":233,"topics":[{"topic":"RoomClimate"}]}),
+            "domain",
+        ),
+    ] {
+        let (status, _, error) = server.error("POST", "/sessions", &body.to_string());
+        assert_eq!((status, &error["field"]), (400, &json!(field)), "{error}");
+    }
+}
+
+#[test]
+fn samples_start_and_stop_over_http() {
+    let server = Server::start();
+    let list = server.get("/samples");
+    assert_eq!(list["samples"].as_array().unwrap().len(), 6);
+    assert!(list["samples"][0]["running"].is_null());
+    let started = server.post("/samples/udp-broadcast/start", json!({}));
+    assert_eq!(started["sessions"].as_array().unwrap().len(), 3);
+    let sender = started["sessions"][2]["session_id"].as_str().unwrap();
+    let mut events = server.events(&format!("/sessions/{sender}/events"), None);
+    while events.frame()["dir"] != "rx" {}
+    assert_eq!(
+        server.get(&format!("/sessions/{sender}"))["sample"],
+        "udp-broadcast/sender"
+    );
+    let stopped = server.post("/samples/udp-broadcast/stop", json!({}));
+    assert_eq!(stopped, json!({"stopped": true}));
+    assert_eq!(server.get("/status")["active_sessions"], 0);
+
+    let partner = server.post(
+        "/samples/tcp-request-response/start?partner_only=true",
+        json!({}),
+    );
+    server.post("/sessions", partner["profile"].clone());
+    assert_eq!(server.get("/status")["active_sessions"], 2);
+    server.post("/samples/tcp-request-response/stop", json!({}));
+    assert_eq!(server.error("POST", "/samples/nope/start", "{}").0, 404);
+    assert_eq!(server.error("POST", "/samples/nope/stop", "{}").0, 404);
+}
+
+#[test]
+fn broadcast_needs_to_be_asked_for() {
+    let server = Server::start();
+    let info = server.post(
+        "/sessions",
+        json!({"transport":"udp","bind":"127.0.0.1:0","target":"127.255.255.255:9","broadcast":true}),
+    );
+    assert_eq!(info["profile"]["broadcast"], true);
+    let verdict = server.get("/firewall");
+    assert!(verdict["udp"].is_string(), "{verdict}");
+    let interfaces = server.get("/interfaces");
+    let local = interfaces.as_array().unwrap();
+    assert!(
+        local.iter().any(|i| i["broadcast"].is_string()),
+        "{interfaces}"
+    );
+}
+
+#[test]
+fn dds_page_assets_and_i18n_are_served_cleanly() {
+    let server = Server::start();
+    let host = format!("Host: {}\r\n", server.address);
+    let page = server.with_headers("GET", "/", &host, "");
+    assert_eq!(page.status, 200);
+    // Dedicated DDS workspace, samples strip, UDP modes, broadcast modal, tutorial modal
+    for required in [
+        "dds-workspace-top",
+        "dds-setup-card",
+        "dds-live-bar",
+        "dds-qos-mismatch",
+        "insp-dds-wrap",
+        "samples-strip",
+        "udp-mode-seg",
+        "broadcast-modal",
+        "tut-welcome-modal",
+        "tut-prompt-banner",
+        "/dds.js",
+        "/samples.js",
+        "/tutorial.js",
+        "/i18n.js",
+        "/i18n-data.js",
+    ] {
+        assert!(page.body.contains(required), "missing {required} in /");
+    }
+    // Removed confusing labels must not appear anywhere on the page
+    for forbidden in ["스키마 읽기", "로컬 미리보기"] {
+        assert!(
+            !page.body.contains(forbidden),
+            "forbidden label {forbidden} still in /"
+        );
+    }
+
+    // All JS bundles served with 200
+    for asset in [
+        "/i18n-data.js",
+        "/i18n.js",
+        "/dds.js",
+        "/samples.js",
+        "/tutorial.js",
+        "/session.js",
+        "/style.css",
+    ] {
+        let reply = server.with_headers("GET", asset, &host, "");
+        assert_eq!(reply.status, 200, "asset {asset}");
+        assert!(!reply.body.is_empty(), "empty asset {asset}");
+    }
+
+    // Verify KO and EN i18n dictionaries have matching keys
+    let ko: serde_json::Map<String, Value> =
+        serde_json::from_str(include_str!("../src/ko.json")).unwrap();
+    let en: serde_json::Map<String, Value> =
+        serde_json::from_str(include_str!("../src/en.json")).unwrap();
+    let ko_keys: std::collections::BTreeSet<_> = ko.keys().collect();
+    let en_keys: std::collections::BTreeSet<_> = en.keys().collect();
+    assert_eq!(ko_keys, en_keys, "ko.json and en.json keys diverged");
+}
+
+#[test]
+fn dds_qos_mismatch_and_topic_only_document_work_over_http() {
+    let server = Server::start();
+    let robot_topics = include_str!("../../../docs/samples/robot_topics.xml");
+    let robot_qos = include_str!("../../../docs/samples/robot_qos.xml");
+    let docs = json!([
+        {"name":"robot_topics.xml","content":robot_topics},
+        {"name":"robot_qos.xml","content":robot_qos},
+    ]);
+
+    // Incompatible QoS: BestEffort writer vs Reliable reader on the same domain & topic
+    let pub_sess = server.post(
+        "/sessions",
+        json!({
+            "transport": "dds",
+            "documents": docs,
+            "domain": 95,
+            "local_only": true,
+            "topics": [{"topic": "RobotState", "direction": "publish", "qos": "RobotQos::BestEffort"}]
+        }),
+    );
+    let sub_sess = server.post(
+        "/sessions",
+        json!({
+            "transport": "dds",
+            "documents": docs,
+            "domain": 95,
+            "local_only": true,
+            "topics": [{"topic": "RobotState", "direction": "subscribe", "qos": "RobotQos::Reliable"}]
+        }),
+    );
+    let sub_id = sub_sess["id"].as_str().unwrap();
+    let mut saw_mismatch = false;
+    for _ in 0..60 {
+        let info = server.get(&format!("/sessions/{sub_id}"));
+        if info["endpoints"].as_array().is_some_and(|eps| {
+            eps.iter().any(|ep| {
+                ep["refused"].as_u64().unwrap_or(0) > 0
+                    && ep["refused_policies"]
+                        .as_array()
+                        .is_some_and(|p| p.iter().any(|x| x == "reliability"))
+            })
+        }) {
+            saw_mismatch = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(saw_mismatch, "expected reliability QoS mismatch");
+    server.call("DELETE", &format!("/sessions/{}", pub_sess["id"].as_str().unwrap()), "");
+    server.call("DELETE", &format!("/sessions/{sub_id}"), "");
+
+    // Topic-only document without any participant/writer/reader still prepares entities itself
+    let minimal = r#"<dds><types><struct name="Note"><member name="text" type="string"/></struct></types>
+        <domain_library name="D"><domain name="D" domain_id="96">
+            <register_type name="Note" type_ref="Note"/>
+            <topic name="Notes" register_type_ref="Note"/>
+        </domain></domain_library></dds>"#;
+    let catalog = server.post(
+        "/dds/documents",
+        json!({"documents":[{"name":"minimal.xml","content":minimal}]}),
+    );
+    assert_eq!(catalog["participants"].as_array().unwrap().len(), 0);
+    assert_eq!(catalog["topics"][0]["name"], "Notes");
+    let sess = server.post(
+        "/sessions",
+        json!({
+            "transport": "dds",
+            "documents": [{"name":"minimal.xml","content":minimal}],
+            "domain": 96,
+            "local_only": true,
+            "topics": [{"topic": "Notes", "direction": "both"}]
+        }),
+    );
+    let id = sess["id"].as_str().unwrap();
+    while server.get(&format!("/sessions/{id}"))["endpoints"]
+        .as_array()
+        .is_none_or(|eps| !eps.iter().any(|e| e["matched"].as_u64().unwrap_or(0) >= 1))
+    {
+        thread::sleep(Duration::from_millis(50));
+    }
+    server.post(
+        &format!("/sessions/{id}/send"),
+        json!({"json": {"text": "prepared automatically"}, "to": "Notes"}),
+    );
+    let mut got = false;
+    for _ in 0..40 {
+        let frames = server.get(&format!("/sessions/{id}/frames"));
+        if frames["frames"]
+            .as_array()
+            .is_some_and(|fs| fs.iter().any(|f| f["dir"] == "rx" && f["text"].as_str().unwrap_or("").contains("prepared automatically")))
+        {
+            got = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(got, "expected sample on auto-prepared topic-only session");
 }

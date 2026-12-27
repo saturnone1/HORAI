@@ -1,0 +1,219 @@
+"use strict";
+
+// Per-protocol Ready-to-Run Samples strip (TCP, UDP Unicast/Broadcast/Multicast, DDS Sensor/Robot).
+// One click opens both ends on loopback and attaches to the receiving/interesting end;
+// one click stops and cleans up all sessions of that sample.
+
+window.HORAI_SAMPLES = (function () {
+    const byId = id => document.getElementById(id);
+    const t = (k, p) => window.HORAI_I18N.t(k, p);
+    const H = () => window.HORAI;
+
+    let catalog = []; // SampleView[] from GET /api/v1/samples
+    let sessionsById = new Map(); // live stats from GET /api/v1/sessions
+    let busyId = null;
+
+    // Preferred role to open in the main view when a user clicks Start Sample
+    const PREFERRED_ROLE = {
+        "tcp-request-response": "client",
+        "udp-unicast": "receiver",
+        "udp-broadcast": "receiver-1",
+        "udp-multicast": "receiver-1",
+        "dds-sensor": "display",
+        "dds-robot": "control-room",
+    };
+
+    function roleLabel(role) {
+        const key = "role_" + role;
+        const res = t(key);
+        return res !== key ? res : role;
+    }
+
+    async function refresh(allSessions = null) {
+        try {
+            const [res, sessRes] = await Promise.all([
+                H().api("GET", "/samples"),
+                allSessions ? Promise.resolve({ sessions: allSessions }) : H().api("GET", "/sessions"),
+            ]);
+            catalog = res.samples || [];
+            sessionsById = new Map((sessRes.sessions || []).map(s => [s.id, s]));
+            render();
+            return catalog;
+        } catch {
+            return catalog;
+        }
+    }
+
+    function getSample(id) {
+        return catalog.find(s => s.id === id) || null;
+    }
+
+    function getRunning(id) {
+        return getSample(id)?.running || null;
+    }
+
+    function getSessionStats(sessionId) {
+        return sessionsById.get(sessionId)?.stats || null;
+    }
+
+    async function startSample(id) {
+        if (busyId) return;
+        busyId = id;
+        render();
+        H().showError("");
+        try {
+            const started = await H().api("POST", `/samples/${encodeURIComponent(id)}/start`, {});
+            await refresh();
+            const preferred = PREFERRED_ROLE[id];
+            const pick = started.sessions.find(s => s.role === preferred) || started.sessions[0];
+            if (pick) {
+                const info = await H().api("GET", `/sessions/${encodeURIComponent(pick.session_id)}`);
+                // For DDS samples, also load their documents into the setup panel so the user can inspect them
+                const sampleInfo = getSample(id);
+                if (sampleInfo?.transport === "dds" && sampleInfo.documents?.length) {
+                    window.HORAI_DDS?.loadServerDocuments(sampleInfo.documents).catch(() => {});
+                }
+                H().openSessionInfo(info, false);
+            }
+            window.HORAI_TUTORIAL?.notifyEvent("sample_started", { id });
+        } catch (e) {
+            H().showError(`${t("errFailed")} (${e.message})`);
+        } finally {
+            busyId = null;
+            render();
+        }
+    }
+
+    async function stopSample(id) {
+        if (busyId) return;
+        busyId = id;
+        render();
+        try {
+            const running = getRunning(id);
+            const currentId = H().getSession()?.id;
+            const watchingThis = running?.sessions?.some(s => s.session_id === currentId);
+            await H().api("POST", `/samples/${encodeURIComponent(id)}/stop`, {});
+            if (watchingThis) H().leaveSession();
+            await refresh();
+            window.HORAI_TUTORIAL?.notifyEvent("sample_stopped", { id });
+        } catch (e) {
+            H().showError(e.message);
+        } finally {
+            busyId = null;
+            render();
+        }
+    }
+
+    async function watchSession(sessionId) {
+        try {
+            const info = await H().api("GET", `/sessions/${encodeURIComponent(sessionId)}`);
+            H().openSessionInfo(info, false);
+            render();
+        } catch (e) {
+            H().showError(e.message);
+        }
+    }
+
+    function render() {
+        const listEl = byId("samples-list");
+        if (!listEl) return;
+        const proto = H()?.getTransport?.() || "tcp";
+        const currentSessionId = H()?.getSession?.()?.id;
+        const items = catalog.filter(s => s.transport === proto);
+        listEl.replaceChildren();
+
+        for (const s of items) {
+            const card = document.createElement("div");
+            card.className = "sample-card" + (s.running ? " running" : "");
+            card.dataset.sampleId = s.id;
+
+            const top = document.createElement("div");
+            top.className = "sample-top";
+            const infoWrap = document.createElement("div");
+            infoWrap.className = "sample-info";
+            const titleRow = document.createElement("div");
+            titleRow.className = "sample-title-row";
+            const title = document.createElement("strong");
+            title.textContent = t(`sample_${s.id}_name`);
+            titleRow.append(title);
+            if (s.running) {
+                const badge = document.createElement("span");
+                badge.className = "sample-run-badge";
+                badge.textContent = t("sampleRunning");
+                titleRow.append(badge);
+            }
+            const desc = document.createElement("p");
+            desc.className = "sample-about";
+            desc.textContent = t(`sample_${s.id}_about`);
+            infoWrap.append(titleRow, desc);
+
+            const acts = document.createElement("div");
+            acts.className = "sample-acts";
+            if (s.transport === "dds" && s.documents?.length) {
+                const loadBtn = document.createElement("button");
+                loadBtn.type = "button";
+                loadBtn.className = "btn-soft compact";
+                loadBtn.textContent = t("sampleLoadDocs");
+                loadBtn.disabled = busyId === s.id;
+                loadBtn.onclick = () => window.HORAI_DDS.loadServerDocuments(s.documents);
+                acts.append(loadBtn);
+            }
+            const toggleBtn = document.createElement("button");
+            toggleBtn.type = "button";
+            toggleBtn.className = s.running ? "btn-soft compact danger" : "btn-tx compact";
+            toggleBtn.dataset.sampleAction = s.running ? "stop" : "start";
+            toggleBtn.textContent = s.running ? t("sampleStop") : t("sampleStart");
+            toggleBtn.disabled = busyId === s.id;
+            toggleBtn.onclick = () => s.running ? stopSample(s.id) : startSample(s.id);
+            acts.append(toggleBtn);
+            top.append(infoWrap, acts);
+            card.append(top);
+
+            if (s.running?.sessions?.length) {
+                const rolesRow = document.createElement("div");
+                rolesRow.className = "sample-roles";
+                for (const rs of s.running.sessions) {
+                    const chip = document.createElement("button");
+                    chip.type = "button";
+                    chip.className = "chip sample-role-chip" + (rs.session_id === currentSessionId ? " active" : "");
+                    chip.dataset.role = rs.role;
+                    const lbl = document.createElement("b");
+                    lbl.textContent = roleLabel(rs.role);
+                    chip.append(lbl);
+                    const st = getSessionStats(rs.session_id);
+                    if (st) {
+                        const stat = document.createElement("span");
+                        if (rs.role.startsWith("receiver") || rs.role === "display" || rs.role === "server") {
+                            stat.textContent = t("sampleRxBadge", { n: st.rx });
+                        } else if (rs.role === "sender" || rs.role === "sensor") {
+                            stat.textContent = t("sampleTxBadge", { n: st.tx });
+                        } else {
+                            stat.textContent = `${t("sampleRxBadge", { n: st.rx })} · ${t("sampleTxBadge", { n: st.tx })}`;
+                        }
+                        chip.append(stat);
+                    }
+                    chip.onclick = () => watchSession(rs.session_id);
+                    rolesRow.append(chip);
+                }
+                card.append(rolesRow);
+            }
+
+            listEl.append(card);
+        }
+    }
+
+    function init() {
+        window.HORAI_I18N.onLangChange(render);
+    }
+
+    return {
+        init,
+        refresh,
+        render,
+        startSample,
+        stopSample,
+        getSample,
+        getRunning,
+        getSessionStats,
+    };
+})();

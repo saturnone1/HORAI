@@ -14,25 +14,20 @@ const DOWN: &str =
     r#"<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg>"#;
 const SEND: &str =
     r#"<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l16-8-6 16-3-7z"/></svg>"#;
-const SLIDERS: &str = r#"<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16M9 7v0M15 17v0"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg>"#;
+const SLIDERS: &str = r#"<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg>"#;
 const HELP: &str = r#"<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 014.3 1.7c0 1.5-2 2-2 3.3M12 17.5h.01"/></svg>"#;
 
 #[component]
-fn DrawerField(name: &'static str, label: String, value: &'static str) -> impl IntoView {
+fn DrawerField(
+    name: &'static str,
+    label_key: &'static str,
+    label: String,
+    value: &'static str,
+) -> impl IntoView {
     view! {
         <label class="tf">
-            <span>{label}</span>
-            <input name=name value=value required autocomplete="off" spellcheck="false"/>
-        </label>
-    }
-}
-
-#[component]
-fn Filter(value: &'static str, label: String, checked: bool) -> impl IntoView {
-    view! {
-        <label>
-            <input type="radio" name="filter" value=value checked=checked/>
-            <span>{label}<b id=format!("count-{value}")>"0"</b></span>
+            <span data-i18n=label_key>{label}</span>
+            <input name=name value=value autocomplete="off" spellcheck="false"/>
         </label>
     }
 }
@@ -53,13 +48,18 @@ pub fn page() -> String {
             <meta name="theme-color" content="#0d0f12"/>
             <script src="/theme.js"></script>
             <link rel="stylesheet" href="/style.css"/>
+            <script defer src="/i18n-data.js"></script>
+            <script defer src="/i18n.js"></script>
+            <script defer src="/dds.js"></script>
+            <script defer src="/samples.js"></script>
+            <script defer src="/tutorial.js"></script>
             <script defer src="/session.js"></script>
         </head>
-        <body data-dds="true" data-dds-connext=dds_connext.to_string() data-labels=KO>
-        <a class="skip" href="#bench">{t("skip")}</a>
+        <body data-dds="true" data-dds-connext=dds_connext.to_string() data-proto="tcp">
+        <a class="skip" href="#bench" data-i18n="skip">{t("skip")}</a>
         <div class="app">
-            <form id="setup" class="top-form">
-                <!-- Single Slim Command Bar -->
+            <form id="setup" class="top-form" novalidate>
+                <!-- Top Command Bar -->
                 <header class="bezel">
                     <div class="brand">
                         <span class="brand-mark" inner_html=LOGO></span>
@@ -67,33 +67,44 @@ pub fn page() -> String {
                     </div>
 
                     <fieldset id="profile" class="bezel-controls">
-                        <div class="seg" id="transport-seg" role="radiogroup" aria-label=t("transport")>
+                        <div class="seg" id="transport-seg" role="radiogroup" data-i18n-aria="transport" aria-label=t("transport")>
                             <label><input type="radio" name="transport" value="tcp" checked/><span>"TCP"</span></label>
                             <label><input type="radio" name="transport" value="udp"/><span>"UDP"</span></label>
                             <label><input type="radio" name="transport" value="dds"/><span>"DDS"</span></label>
                         </div>
 
+                        <div class="seg" id="tcp-role-seg" role="radiogroup" data-i18n-aria="tcpRole" aria-label=t("tcpRole")>
+                            <label><input type="radio" name="tcp_role" value="client" checked/><span data-i18n="tcpRoleClient">{t("tcpRoleClient")}</span></label>
+                            <label><input type="radio" name="tcp_role" value="server"/><span data-i18n="tcpRoleServer">{t("tcpRoleServer")}</span></label>
+                        </div>
+
+                        <div class="seg" id="udp-mode-seg" role="radiogroup" data-i18n-aria="udpMode" aria-label=t("udpMode") hidden>
+                            <label><input type="radio" name="udp_mode" value="unicast" checked/><span data-i18n="udpUnicast">{t("udpUnicast")}</span></label>
+                            <label><input type="radio" name="udp_mode" value="broadcast"/><span data-i18n="udpBroadcast">{t("udpBroadcast")}</span></label>
+                            <label><input type="radio" name="udp_mode" value="multicast"/><span data-i18n="udpMulticast">{t("udpMulticast")}</span></label>
+                        </div>
+
                         <div class="endpoint-group" id="endpoint-group">
-                            <label id="adapter-wrap" class="adapter-bar" title="송수신에 바인딩할 네트워크 어댑터 선택">
-                                <select id="adapter-select" aria-label="네트워크 어댑터">
-                                    <option value="0.0.0.0">"0.0.0.0 (전체)"</option>
-                                    <option value="127.0.0.1">"127.0.0.1 (Loopback)"</option>
+                            <label id="adapter-wrap" class="adapter-bar" data-i18n-title="adapterLabel" title=t("adapterLabel")>
+                                <select id="adapter-select" data-i18n-aria="adapterLabel" aria-label=t("adapterLabel")>
+                                    <option value="127.0.0.1">{t("adapterLoopback")}</option>
+                                    <option value="0.0.0.0">{t("adapterAny")}</option>
                                 </select>
                             </label>
                             <fieldset id="network" class="endpoint-bar">
-                                <input id="target-input" name="target" value="127.0.0.1:9000" aria-label=t("target") required autocomplete="off" spellcheck="false"/>
+                                <input id="target-input" name="target" value="127.0.0.1:9000" aria-label=t("target") autocomplete="off" spellcheck="false"/>
                             </fieldset>
                         </div>
                     </fieldset>
 
                     <button id="connect" class="btn-latch" type="submit">
                         <i class="led" id="status-led"></i>
-                        <span id="connect-label">{t("connect")}</span>
+                        <span id="connect-label">{t("connectTcpClient")}</span>
                     </button>
 
-                    <button type="button" id="opts-toggle" class="btn-soft opts-btn" aria-expanded="false" title="프로토콜 세부 옵션 및 최근 연결">
+                    <button type="button" id="opts-toggle" class="btn-soft opts-btn" aria-expanded="false">
                         <span class="ico" inner_html=SLIDERS></span>
-                        <span id="opts-summary">"옵션 · LF"</span>
+                        <span id="opts-summary">{format!("{} · LF", t("optsBtn"))}</span>
                     </button>
 
                     <output id="status" class="status-readout" role="status" aria-live="polite" data-state="idle">
@@ -101,120 +112,254 @@ pub fn page() -> String {
                         <span id="status-text">{t("idle")}</span>
                     </output>
 
-                    <div class="bezel-telemetry" role="group" aria-label=t("workspace")>
-                        <div class="tel-item tx"><span>{t("statTx")}</span><b id="st-tx">"0"</b><small id="st-txb">"0 B"</small></div>
-                        <div class="tel-item rx"><span>{t("statRx")}</span><b id="st-rx">"0"</b><small id="st-rxb">"0 B"</small></div>
-                        <div class="tel-item"><span>{t("statRate")}</span><b id="st-rate">"0"</b><small>{t("unitRate")}</small></div>
-                        <div class="tel-item"><span>{t("statUptime")}</span><b id="st-up">"–"</b></div>
+                    <div class="bezel-telemetry" role="group" data-i18n-aria="workspace" aria-label=t("workspace")>
+                        <div class="tel-item tx"><span id="tel-tx-lbl">{t("statTx")}</span><b id="st-tx">"0"</b><small id="st-txb">"0 B"</small></div>
+                        <div class="tel-item rx"><span id="tel-rx-lbl">{t("statRx")}</span><b id="st-rx">"0"</b><small id="st-rxb">"0 B"</small></div>
+                        <div class="tel-item"><span data-i18n="statRate">{t("statRate")}</span><b id="st-rate">"0"</b><small data-i18n="unitRate">{t("unitRate")}</small></div>
+                        <div class="tel-item"><span data-i18n="statUptime">{t("statUptime")}</span><b id="st-up">"–"</b></div>
                         <svg class="spark" viewBox="0 0 64 18" aria-hidden="true">
                             <polyline id="spark-line" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="0,16 64,16"/>
                         </svg>
                     </div>
 
-                    <button type="button" id="help-tour" class="btn-icon" title="튜토리얼 투어 다시 보기" aria-label="튜토리얼 투어 다시 보기" inner_html=HELP></button>
-                    <button type="button" id="theme" class="btn-icon" title=t("theme") aria-label=t("theme") inner_html=SUN></button>
+                    <div class="bezel-util">
+                        <button type="button" id="help-tour" class="btn-soft compact" data-i18n-title="guideBtnTitle" title=t("guideBtnTitle")>
+                            <span class="ico" inner_html=HELP></span>
+                            <span data-i18n="guideBtn">{t("guideBtn")}</span>
+                        </button>
+                        <button type="button" id="lang-toggle" class="btn-soft compact lang-btn" data-i18n="langToggle" data-i18n-title="langToggleTitle" title=t("langToggleTitle")>{t("langToggle")}</button>
+                        <button type="button" id="theme" class="btn-icon" data-i18n-title="theme" data-i18n-aria="theme" title=t("theme") aria-label=t("theme") inner_html=SUN></button>
+                    </div>
                 </header>
 
-                <!-- Collapsible Sub-Strip (Error always visible when active; Options drawer on demand or DDS) -->
+                <!-- Sub-Strip: Errors, Firewall, Tutorial Prompt, Samples, Options, DDS Setup -->
                 <div class="sub-strip">
                     <div id="error" class="err-banner" role="alert" hidden>
                         <span id="error-text" class="cause"></span>
-                        <button type="button" id="error-close" title=t("dismiss") aria-label=t("dismiss") inner_html=CLOSE></button>
+                        <button type="button" id="error-close" data-i18n-title="dismiss" data-i18n-aria="dismiss" title=t("dismiss") aria-label=t("dismiss") inner_html=CLOSE></button>
                     </div>
 
+                    <div id="firewall-banner" class="warn-banner" role="status" hidden>
+                        <strong data-i18n="firewallWarnTitle">{t("firewallWarnTitle")}</strong>
+                        <span id="firewall-text"></span>
+                    </div>
+
+                    <div id="tut-prompt-banner" class="prompt-banner" hidden>
+                        <span id="tut-prompt-text"></span>
+                        <div class="prompt-acts">
+                            <button type="button" id="tut-prompt-start" class="btn-tx compact"></button>
+                            <button type="button" id="tut-prompt-dismiss" class="btn-soft compact" data-i18n="tutPromptDismiss">{t("tutPromptDismiss")}</button>
+                        </div>
+                    </div>
+
+                    <!-- Per-protocol Ready-to-Run Samples -->
+                    <section id="samples-strip" class="samples-strip" aria-label=t("samplesTitle")>
+                        <div class="samples-head">
+                            <span class="strip-lbl" data-i18n="samplesTitle">{t("samplesTitle")}</span>
+                            <span class="samples-note" data-i18n="samplesLoopbackNote">{t("samplesLoopbackNote")}</span>
+                        </div>
+                        <div id="samples-list" class="samples-list"></div>
+                    </section>
+
                     <div id="sessions-box" class="sessions-strip" hidden>
-                        <span class="strip-lbl">{t("openSessions")}</span>
+                        <span class="strip-lbl" data-i18n="openSessions">{t("openSessions")}</span>
                         <div id="sessions" class="saved-chips"></div>
                     </div>
 
+                    <!-- TCP & UDP Options Drawer (Never shown on DDS) -->
                     <div id="opts-drawer" class="opts-drawer" hidden>
                         <fieldset id="tcp-drawer" class="transport-drawer">
-                            <span class="strip-lbl">"프레이밍"</span>
-                            <div class="seg" role="radiogroup" aria-label="TCP 프레이밍">
+                            <span class="strip-lbl" data-i18n="tcpFraming">{t("tcpFraming")}</span>
+                            <div class="seg" role="radiogroup" data-i18n-aria="tcpFraming" aria-label=t("tcpFraming")>
                                 <label><input type="radio" name="framing" value="lf" checked/><span>"LF (\\n)"</span></label>
                                 <label><input type="radio" name="framing" value="crlf"/><span>"CRLF"</span></label>
                                 <label><input type="radio" name="framing" value="raw"/><span>"Raw"</span></label>
                                 <label><input type="radio" name="framing" value="len2be"/><span>"Len-2B"</span></label>
                                 <label><input type="radio" name="framing" value="len4be"/><span>"Len-4B"</span></label>
                             </div>
-                            <span class="drawer-note" id="tcp-framing-note">"줄바꿈(0x0A)으로 프레임을 구분합니다."</span>
+                            <span class="drawer-note" id="tcp-framing-note">{t("tcpFramingLfNote")}</span>
                         </fieldset>
 
                         <fieldset id="udp" class="transport-drawer" hidden disabled>
-                            <DrawerField name="bind" label=t("bind") value="127.0.0.1:0"/>
-                            <span class="drawer-note">{t("udpHelp")}</span>
-                            <span class="mtu-pill" id="mtu-pill">"MTU 안전 (0 / 1,472 B)"</span>
-                        </fieldset>
-
-                        <fieldset id="dds" class="transport-drawer" hidden disabled>
-                            <DrawerField name="xml" label=t("xmlLabel") value="DDSSim.xml"/>
-                            <button type="button" id="dds-load-xml" class="btn-soft compact">"스키마 읽기"</button>
-                            <label class="btn-soft compact file-btn">"로컬 미리보기"<input type="file" id="dds-xml-file" accept=".xml,.idl,.msg" hidden/></label>
-                            <button type="button" id="dds-sample-xml" class="btn-soft compact">"샘플"</button>
-                            <label class="tf"><span>"타입"</span><select id="dds-type-select" class="sel"></select></label>
-                            <output id="dds-binding" class="drawer-note"></output>
-                            <DrawerField name="participant" label=t("participant") value="App::Node"/>
-                            <DrawerField name="writer" label=t("writer") value="P::W"/>
-                            <DrawerField name="reader" label=t("reader") value="S::R"/>
-                            <span class="mtu-pill">{if dds_connext { t("ddsConnext") } else { t("disabled") }}</span>
+                            <DrawerField name="bind" label_key="bind" label=t("bind") value="127.0.0.1:0"/>
+                            <div id="udp-bc-bar" class="udp-sub-bar" hidden>
+                                <span class="drawer-note" data-i18n="udpBroadcastAutoNote">{t("udpBroadcastAutoNote")}</span>
+                                <button type="button" id="udp-bc-loopback" class="btn-soft compact" data-i18n="udpBroadcastLoopbackBtn">{t("udpBroadcastLoopbackBtn")}</button>
+                                <span id="udp-bc-real-warn" class="udp-real-warn" hidden></span>
+                            </div>
+                            <div id="udp-mcast-bar" class="udp-sub-bar" hidden>
+                                <label class="tf">
+                                    <span data-i18n="udpMulticastGroup">{t("udpMulticastGroup")}</span>
+                                    <input id="udp-mcast-group" value="239.255.77.1" data-i18n-placeholder="udpMulticastPlaceholder" placeholder=t("udpMulticastPlaceholder") autocomplete="off" spellcheck="false"/>
+                                </label>
+                            </div>
+                            <span class="mtu-pill" id="mtu-pill">{t("udpMtuSafe")}</span>
                         </fieldset>
 
                         <div id="saved-box" class="saved-strip" hidden>
-                            <span class="strip-lbl">{t("saved")}</span>
+                            <span class="strip-lbl" data-i18n="saved">{t("saved")}</span>
                             <div id="saved" class="saved-chips"></div>
-                            <span class="lock-pill" id="locked" hidden>{t("lockedHint")}</span>
+                            <span class="lock-pill" id="locked" data-i18n="lockedHint" hidden>{t("lockedHint")}</span>
                         </div>
                     </div>
+
+                    <!-- Dedicated DDS Workspace Top: Document Setup + Live Topic Health -->
+                    <section id="dds-workspace-top" class="dds-workspace-top" hidden>
+                        <!-- Live Connected DDS Session Health Bar -->
+                        <div id="dds-live-bar" class="dds-live-bar" hidden>
+                            <div class="dds-live-head">
+                                <span class="dds-domain-pill" id="dds-live-domain">"Domain 0"</span>
+                                <span class="tag-soft" id="dds-live-scope"></span>
+                                <div id="dds-topic-pills" class="dds-topic-pills"></div>
+                                <div class="dds-live-acts">
+                                    <button type="button" id="dds-live-qos-toggle" class="btn-soft compact" data-i18n="ddsSessionQosBtn">{t("ddsSessionQosBtn")}</button>
+                                </div>
+                            </div>
+                            <div id="dds-qos-mismatch" class="dds-mismatch-banner" role="alert" hidden></div>
+                            <div id="dds-live-qos-drawer" class="dds-live-qos-drawer" hidden></div>
+                        </div>
+
+                        <!-- Step 1: QoS & Topic Documents, Discovered Entities, Effective QoS -->
+                        <div id="dds-setup-card" class="dds-setup-card">
+                            <div class="dds-setup-head">
+                                <div class="dds-setup-title-wrap">
+                                    <strong data-i18n="ddsSetupTitle">{t("ddsSetupTitle")}</strong>
+                                    <span id="dds-setup-summary" class="dds-setup-summary">{t("ddsDocNone")}</span>
+                                </div>
+                                <button type="button" id="dds-setup-collapse" class="btn-soft compact" aria-expanded="true" data-i18n="ddsSetupCollapse">{t("ddsSetupCollapse")}</button>
+                            </div>
+
+                            <div id="dds-setup-body" class="dds-setup-body">
+                                <div class="dds-doc-bar">
+                                    <label class="btn-soft compact file-btn">
+                                        <span data-i18n="ddsDocTopicBtn">{t("ddsDocTopicBtn")}</span>
+                                        <input type="file" id="dds-file-topic" accept=".xml,.idl,.msg" hidden/>
+                                    </label>
+                                    <label class="btn-soft compact file-btn">
+                                        <span data-i18n="ddsDocQosBtn">{t("ddsDocQosBtn")}</span>
+                                        <input type="file" id="dds-file-qos" accept=".xml" hidden/>
+                                    </label>
+                                    <label class="btn-soft compact file-btn">
+                                        <span data-i18n="ddsDocExtraBtn">{t("ddsDocExtraBtn")}</span>
+                                        <input type="file" id="dds-file-extra" accept=".xml,.idl,.msg" multiple hidden/>
+                                    </label>
+                                    <button type="button" id="dds-doc-clear" class="btn-soft compact danger" data-i18n="ddsDocClearBtn" hidden>{t("ddsDocClearBtn")}</button>
+
+                                    <div class="dds-doc-quick">
+                                        <span class="strip-lbl" data-i18n="ddsDocQuickLabel">{t("ddsDocQuickLabel")}</span>
+                                        <button type="button" class="chip" data-dds-docs="sensor_topics.xml,sensor_qos.xml" data-i18n="sample_dds-sensor_name">{t("sample_dds-sensor_name")}</button>
+                                        <button type="button" class="chip" data-dds-docs="robot_topics.xml,robot_qos.xml" data-i18n="sample_dds-robot_name">{t("sample_dds-robot_name")}</button>
+                                        <button type="button" class="chip" data-dds-docs="horai_sample.idl">"horai_sample.idl"</button>
+                                    </div>
+                                </div>
+                                <p class="dds-note" data-i18n="ddsDocHintSingleOrSplit">{t("ddsDocHintSingleOrSplit")}</p>
+                                <div id="dds-doc-list" class="dds-doc-list"></div>
+                                <div id="dds-problems" class="dds-problems" role="region" hidden></div>
+
+                                <div id="dds-discovered" class="dds-discovered" hidden>
+                                    <div class="dds-cat-bar">
+                                        <div class="dds-cat-tabs" role="tablist">
+                                            <button type="button" id="dds-tab-topics" class="cat-tab active" role="tab" aria-selected="true"></button>
+                                            <button type="button" id="dds-tab-participants" class="cat-tab" role="tab" aria-selected="false"></button>
+                                            <button type="button" id="dds-tab-qos" class="cat-tab" role="tab" aria-selected="false"></button>
+                                        </div>
+                                        <div class="dds-domain-row">
+                                            <label class="tf">
+                                                <span data-i18n="ddsDomainLabel">{t("ddsDomainLabel")}</span>
+                                                <select id="dds-domain-select" class="sel"></select>
+                                            </label>
+                                            <input id="dds-domain-input" type="number" min="0" max="232" value="0" class="num-sm" data-i18n-aria="ddsDomainLabel" aria-label=t("ddsDomainLabel")/>
+                                            <label class="dds-local-chk" data-i18n-title="ddsLocalOnlyHint" title=t("ddsLocalOnlyHint")>
+                                                <input type="checkbox" id="dds-local-only" checked/>
+                                                <span data-i18n="ddsLocalOnlyLabel">{t("ddsLocalOnlyLabel")}</span>
+                                            </label>
+                                            <button type="button" id="dds-connect-btn" class="btn-latch compact">{t("connectDds")}</button>
+                                        </div>
+                                    </div>
+
+                                    <div id="dds-pane-topics" class="dds-cat-pane">
+                                        <div class="dds-table-wrap">
+                                            <table class="dds-topic-table">
+                                                <thead>
+                                                    <tr>
+                                                        <th data-i18n="ddsColUse">{t("ddsColUse")}</th>
+                                                        <th data-i18n="ddsColTopicName">{t("ddsColTopicName")}</th>
+                                                        <th data-i18n="ddsColTypeName">{t("ddsColTypeName")}</th>
+                                                        <th data-i18n="ddsColDirection">{t("ddsColDirection")}</th>
+                                                        <th data-i18n="ddsColQosProfile">{t("ddsColQosProfile")}</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody id="dds-topic-rows"></tbody>
+                                            </table>
+                                        </div>
+                                    </div>
+
+                                    <div id="dds-pane-participants" class="dds-cat-pane" hidden></div>
+                                    <div id="dds-pane-qos" class="dds-cat-pane" hidden></div>
+
+                                    <div id="dds-effective-qos" class="dds-effective-qos">
+                                        <div class="dds-eq-head">
+                                            <strong data-i18n="ddsEffectiveQosTitle">{t("ddsEffectiveQosTitle")}</strong>
+                                            <span class="dds-note" data-i18n="ddsEffectiveQosHint">{t("ddsEffectiveQosHint")}</span>
+                                        </div>
+                                        <div id="dds-effective-qos-body"></div>
+                                        <p class="dds-note" data-i18n="ddsUnsupportedQosNote">{t("ddsUnsupportedQosNote")}</p>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </section>
                 </div>
             </form>
 
+            <!-- Main Split Workbench -->
             <main id="bench" class="deck" tabindex="-1">
                 <section id="logpane" class="pane-stream">
-                    <!-- Stream Toolbar + Integrated Display Filter -->
                     <div class="toolbar">
-                        <div class="seg filters" role="radiogroup" aria-label=t("filter")>
-                            <Filter value="all" label=t("filterAll") checked=true/>
-                            <Filter value="rx" label=t("filterRx") checked=false/>
-                            <Filter value="tx" label=t("filterTx") checked=false/>
+                        <div class="seg filters" role="radiogroup" data-i18n-aria="filter" aria-label=t("filter")>
+                            <label><input type="radio" name="filter" value="all" checked/><span><span data-i18n="filterAll">{t("filterAll")}</span><b id="count-all">"0"</b></span></label>
+                            <label><input type="radio" name="filter" value="rx"/><span><span id="filter-lbl-rx">{t("filterRx")}</span><b id="count-rx">"0"</b></span></label>
+                            <label><input type="radio" name="filter" value="tx"/><span><span id="filter-lbl-tx">{t("filterTx")}</span><b id="count-tx">"0"</b></span></label>
                         </div>
-                        <div class="seg" id="views" role="radiogroup" aria-label=t("view")>
+
+                        <!-- TCP/UDP ASCII/HEX Toggle (hidden on DDS) -->
+                        <div class="seg" id="views" role="radiogroup" data-i18n-aria="view" aria-label=t("view")>
                             <label><input type="radio" name="view" value="text" checked/><span>"ASCII"</span></label>
                             <label><input type="radio" name="view" value="hex"/><span>"HEX"</span></label>
                         </div>
 
-                        <!-- Unified Wireshark Display Filter Pill -->
+                        <!-- TCP/UDP Byte Display Filter (hidden on DDS) -->
                         <div class="filter-unified" id="filter-wrap">
                             <i class="f-dot" aria-hidden="true"></i>
-                            <input id="query" type="text" placeholder="디스플레이 필터 (예: tcp && frame.len > 20)  Ctrl+/" aria-label="디스플레이 필터" autocomplete="off" spellcheck="false"/>
+                            <input id="query" type="text" data-i18n-placeholder="displayFilterPlaceholder" placeholder=t("displayFilterPlaceholder") data-i18n-aria="displayFilterPlaceholder" aria-label=t("displayFilterPlaceholder") autocomplete="off" spellcheck="false"/>
                             <span id="filter-err" class="filter-err" hidden></span>
-                            <button type="button" id="filter-clear" class="f-btn" title="필터 지우기" hidden>"×"</button>
-                            <button type="button" id="filter-apply" class="f-btn" hidden>"적용"</button>
+                            <button type="button" id="filter-clear" class="f-btn" data-i18n-title="filterClear" title=t("filterClear") hidden>"×"</button>
+                            <button type="button" id="filter-apply" class="f-btn" hidden>"OK"</button>
                             <div class="expr-anchor">
-                                <button type="button" id="expr-btn" class="f-expr">"Expression"</button>
+                                <button type="button" id="expr-btn" class="f-expr" data-i18n="filterHelperBtn">{t("filterHelperBtn")}</button>
                                 <div id="expr-pop" class="expr-pop" hidden>
-                                    <div class="expr-title">"디스플레이 필터 도우미"</div>
+                                    <div class="expr-title" data-i18n="filterHelperTitle">{t("filterHelperTitle")}</div>
                                     <div class="expr-group">
-                                        <span>"프로토콜 · 방향"</span>
+                                        <span data-i18n="filterGroupProto">{t("filterGroupProto")}</span>
                                         <div class="expr-chips">
                                             <button type="button" data-expr="tcp">"tcp"</button>
                                             <button type="button" data-expr="udp">"udp"</button>
-                                            <button type="button" data-expr="dds">"dds"</button>
                                             <button type="button" data-expr="rx">"rx"</button>
                                             <button type="button" data-expr="tx">"tx"</button>
                                         </div>
                                     </div>
                                     <div class="expr-group">
-                                        <span>"자주 쓰는 표현식"</span>
+                                        <span data-i18n="filterGroupCommon">{t("filterGroupCommon")}</span>
                                         <div class="expr-chips">
                                             <button type="button" data-expr="tcp && frame.len > 20">"tcp && frame.len > 20"</button>
                                             <button type="button" data-expr="udp.port == 9001">"udp.port == 9001"</button>
                                             <button type="button" data-expr="ip.addr == 127.0.0.1">"ip.addr == 127.0.0.1"</button>
-                                            <button type="button" data-expr="rx && payload contains &quot;echo&quot;">"rx && payload contains \"echo\""</button>
+                                            <button type="button" data-expr="rx && payload contains &quot;temperature&quot;">"rx && payload contains \"temperature\""</button>
                                             <button type="button" data-expr="hex contains &quot;ff 00&quot;">"hex contains \"ff 00\""</button>
                                         </div>
                                     </div>
                                     <div class="expr-group">
-                                        <span>"연산자"</span>
+                                        <span data-i18n="filterGroupOps">{t("filterGroupOps")}</span>
                                         <div class="expr-chips">
                                             <button type="button" data-ins=" && ">"&&"</button>
                                             <button type="button" data-ins=" || ">"||"</button>
@@ -229,23 +374,32 @@ pub fn page() -> String {
                             </div>
                         </div>
 
+                        <!-- DDS Topic Filter & Plain Search (shown ONLY on DDS) -->
+                        <div class="dds-filter-bar" id="dds-filter-bar" hidden>
+                            <div id="dds-topic-filter-chips" class="saved-chips" hidden></div>
+                            <input id="dds-search" type="search" class="dds-search" data-i18n-placeholder="ddsSearchPlaceholder" placeholder=t("ddsSearchPlaceholder") autocomplete="off" spellcheck="false"/>
+                        </div>
+
                         <div class="stream-acts">
-                            <span class="count-num" id="total" title=t("totalHint")>"0"</span>
-                            <button type="button" id="rec-quick" class="btn-soft rec-btn" title="수동 송수신을 시나리오 스텝으로 자동 기록" aria-pressed="false">"● 녹화"</button>
-                            <button type="button" id="pause" class="btn-soft" title=t("pauseHint") aria-pressed="false">
+                            <span class="count-num" id="total" data-i18n-title="totalHint" title=t("totalHint")>"0"</span>
+                            <button type="button" id="rec-quick" class="btn-soft rec-btn" data-i18n-title="recQuickTitle" title=t("recQuickTitle") aria-pressed="false">{t("recStart")}</button>
+                            <button type="button" id="pause" class="btn-soft" data-i18n-title="pauseHint" title=t("pauseHint") aria-pressed="false">
                                 <span class="ico" inner_html=PAUSE></span><span id="pause-text">{t("pause")}</span>
                             </button>
-                            <button type="button" id="export" class="btn-soft" title=t("exportHint") disabled>
-                                <span class="ico" inner_html=EXPORT></span><span>{t("export")}</span>
+                            <button type="button" id="export" class="btn-soft" data-i18n-title="exportHint" title=t("exportHint") disabled>
+                                <span class="ico" inner_html=EXPORT></span><span id="export-label">{t("export")}</span>
                             </button>
-                            <button type="button" id="clear" class="btn-soft danger" title=t("clearHint") disabled>
+                            <button type="button" id="clear" class="btn-soft danger" data-i18n-title="clearHint" title=t("clearHint") disabled>
                                 <span class="ico" inner_html=TRASH></span>
                             </button>
                         </div>
                     </div>
 
-                    <div class="stream-head" aria-hidden="true">
-                        <span></span><span>{t("colDir")}</span><span>{t("colTime")}</span><span>{t("colPeer")}</span><span>{t("colSize")}</span><span>{t("colBody")}</span>
+                    <div id="stream-head-bytes" class="stream-head byte-cols" aria-hidden="true">
+                        <span></span><span data-i18n="colDir">{t("colDir")}</span><span data-i18n="colTime">{t("colTime")}</span><span data-i18n="colPeer">{t("colPeer")}</span><span data-i18n="colSize">{t("colSize")}</span><span data-i18n="colBody">{t("colBody")}</span>
+                    </div>
+                    <div id="stream-head-dds" class="stream-head dds-cols" aria-hidden="true" hidden>
+                        <span></span><span data-i18n="colDir">{t("colDir")}</span><span data-i18n="colTime">{t("colTime")}</span><span data-i18n="colTopic">{t("colTopic")}</span><span data-i18n="colFields">{t("colFields")}</span><span data-i18n="colInstance">{t("colInstance")}</span>
                     </div>
 
                     <div class="stream-scroll" id="scroll">
@@ -258,72 +412,78 @@ pub fn page() -> String {
                     </div>
                 </section>
 
-                <div id="split" class="split-v" role="separator" aria-orientation="vertical" tabindex="0" title=t("splitHint") aria-label=t("splitHint")></div>
+                <div id="split" class="split-v" role="separator" aria-orientation="vertical" tabindex="0"></div>
 
                 <aside id="side" class="pane-right">
                     <section id="composer" class="gen-pane">
                         <div class="pane-head">
-                            <div class="seg" id="deck-tabs" role="tablist" aria-label="작업 모드">
-                                <label><input type="radio" name="decktab" value="gen" checked/><span>{t("compose")}</span></label>
-                                <label><input type="radio" name="decktab" value="scenario"/><span>{t("scenario")}<b id="sc-count">"0"</b></span></label>
+                            <div class="seg" id="deck-tabs" role="tablist">
+                                <label><input type="radio" name="decktab" value="gen" checked/><span data-i18n="compose">{t("compose")}</span></label>
+                                <label><input type="radio" name="decktab" value="scenario"/><span><span data-i18n="scenario">{t("scenario")}</span><b id="sc-count">"0"</b></span></label>
                             </div>
-                            <div class="seg" id="modes" role="radiogroup" aria-label="페이로드 형식">
-                                <label id="mode-form-wrap" hidden><input type="radio" name="mode" value="form"/><span>{t("modeForm")}</span></label>
-                                <label id="mode-text-wrap"><input type="radio" name="mode" value="text" checked/><span>{t("modeText")}</span></label>
-                                <label id="mode-json-wrap"><input type="radio" name="mode" value="json"/><span>{t("modeJson")}</span></label>
-                                <label id="mode-hex-wrap"><input type="radio" name="mode" value="hex"/><span>"HEX"</span></label>
-                                <label id="mode-builder-wrap"><input type="radio" name="mode" value="builder"/><span>"빌더"</span></label>
+                            <h3 id="dds-composer-title" data-i18n="ddsPublishTitle" hidden>{t("ddsPublishTitle")}</h3>
+                            <div class="seg" id="modes" role="radiogroup">
+                                <label id="mode-form-wrap" hidden><input type="radio" name="mode" value="form"/><span data-i18n="modeForm">{t("modeForm")}</span></label>
+                                <label id="mode-text-wrap"><input type="radio" name="mode" value="text" checked/><span data-i18n="modeText">{t("modeText")}</span></label>
+                                <label id="mode-json-wrap"><input type="radio" name="mode" value="json"/><span data-i18n="modeJson">{t("modeJson")}</span></label>
+                                <label id="mode-hex-wrap"><input type="radio" name="mode" value="hex"/><span data-i18n="modeHex">{t("modeHex")}</span></label>
+                                <label id="mode-builder-wrap"><input type="radio" name="mode" value="builder"/><span data-i18n="modeBuilder">{t("modeBuilder")}</span></label>
                             </div>
                             <span class="meta" id="gen-meta"><span id="bytes">"0 B"</span>" "<span id="codec">"LF"</span></span>
                         </div>
 
-                        <!-- Tab 1: Protocol-Tailored Generator + ComAnalyzer HEX/Builder -->
                         <form id="compose" class="gen-body">
                             <div id="udp-override-bar" class="override-bar" hidden>
-                                <label for="udp-to">"대상 오버라이드"</label>
-                                <input id="udp-to" placeholder="비워두면 기본 TARGET 사용 (예: 127.0.0.1:9002)" autocomplete="off" spellcheck="false"/>
+                                <label for="udp-to" data-i18n="udpOverrideLabel">{t("udpOverrideLabel")}</label>
+                                <input id="udp-to" data-i18n-placeholder="udpOverridePlaceholder" placeholder=t("udpOverridePlaceholder") autocomplete="off" spellcheck="false"/>
+                            </div>
+
+                            <div id="dds-pub-topic-bar" class="override-bar" hidden>
+                                <label for="dds-pub-topic" data-i18n="ddsPublishTopic">{t("ddsPublishTopic")}</label>
+                                <select id="dds-pub-topic" class="sel grow"></select>
                             </div>
 
                             <div id="json-tools" class="json-tools" hidden>
-                                <span id="json-valid" class="valid-pill">"JSON 유효"</span>
-                                <button type="button" id="json-format" class="btn-soft compact">"정렬"</button>
-                                <button type="button" id="json-minify" class="btn-soft compact">"압축"</button>
+                                <span id="json-valid" class="valid-pill">{t("jsonValid")}</span>
+                                <button type="button" id="json-format" class="btn-soft compact" data-i18n="jsonFormat">{t("jsonFormat")}</button>
+                                <button type="button" id="json-minify" class="btn-soft compact" data-i18n="jsonMinify">{t("jsonMinify")}</button>
                             </div>
 
                             <div id="dds-form-wrap" class="dds-form-wrap" hidden>
-                                <div class="dds-form-head">
-                                    <span id="dds-schema-badge" class="schema-badge">"샘플 스키마"</span>
-                                    <button type="button" id="dds-reset-fields" class="btn-soft compact">"기본값"</button>
+                                <div id="dds-form-head" class="dds-form-head">
+                                    <span id="dds-schema-badge" class="schema-badge"></span>
+                                    <button type="button" id="dds-reset-fields" class="btn-soft compact" data-i18n="ddsResetForm">{t("ddsResetForm")}</button>
                                 </div>
-                                <div id="dds-fields" class="dds-fields"></div>
+                                <p id="dds-no-pub-note" class="dds-note" data-i18n="ddsNoPublishTopics" hidden>{t("ddsNoPublishTopics")}</p>
+                                <div id="dds-fields" class="dds-fields-tree"></div>
                             </div>
 
                             <div id="hex-dual-wrap" class="hex-dual-wrap" hidden>
                                 <div class="dual-col">
-                                    <span class="dual-lbl">"HEX 바이트 (02 48 69 03 또는 02486903)"</span>
+                                    <span class="dual-lbl" data-i18n="hexLabel">{t("hexLabel")}</span>
                                     <textarea id="hex-in" spellcheck="false" autocomplete="off" placeholder="02 31 36 54 0D 03"></textarea>
                                 </div>
                                 <div class="dual-col">
-                                    <span class="dual-lbl">"ASCII · 제어문자 실시간 동기화"</span>
-                                    <input id="ascii-in" spellcheck="false" autocomplete="off" placeholder="ASCII 입력 시 HEX 자동 변환"/>
+                                    <span class="dual-lbl" data-i18n="asciiLabel">{t("asciiLabel")}</span>
+                                    <input id="ascii-in" spellcheck="false" autocomplete="off" data-i18n-placeholder="asciiPlaceholder" placeholder=t("asciiPlaceholder")/>
                                     <div id="ctrl-preview" class="ctrl-preview"></div>
                                 </div>
                             </div>
 
                             <div id="builder-wrap" class="builder-wrap" hidden>
                                 <div class="builder-add">
-                                    <span class="strip-lbl">"블록"</span>
-                                    <button type="button" class="btn-soft compact" data-badd="ctrl">"+ 제어"</button>
-                                    <button type="button" class="btn-soft compact" data-badd="hex">"+ HEX"</button>
-                                    <button type="button" class="btn-soft compact" data-badd="int">"+ 정수"</button>
-                                    <button type="button" class="btn-soft compact" data-badd="str">"+ 문자열"</button>
+                                    <span class="strip-lbl" data-i18n="builderBlocks">{t("builderBlocks")}</span>
+                                    <button type="button" class="btn-soft compact" data-badd="ctrl" data-i18n="builderAddCtrl">{t("builderAddCtrl")}</button>
+                                    <button type="button" class="btn-soft compact" data-badd="hex" data-i18n="builderAddHex">{t("builderAddHex")}</button>
+                                    <button type="button" class="btn-soft compact" data-badd="int" data-i18n="builderAddInt">{t("builderAddInt")}</button>
+                                    <button type="button" class="btn-soft compact" data-badd="str" data-i18n="builderAddStr">{t("builderAddStr")}</button>
                                 </div>
                                 <ol id="builder-blocks" class="builder-blocks"></ol>
                                 <div class="builder-preview" id="builder-preview"></div>
                             </div>
 
                             <div id="checksum-bar" class="checksum-bar" hidden>
-                                <select id="ck-algo" class="sel" aria-label="체크섬 알고리즘">
+                                <select id="ck-algo" class="sel">
                                     <option value="sum8">"Sum8"</option>
                                     <option value="sum16">"Sum16"</option>
                                     <option value="xor">"XOR (BCC)"</option>
@@ -331,85 +491,101 @@ pub fn page() -> String {
                                     <option value="crc16c">"CRC16-CCITT"</option>
                                 </select>
                                 <span id="ck-val" class="ck-val">"00 00"</span>
-                                <button type="button" id="ck-insert" class="btn-soft compact">"+ 삽입"</button>
-                                <label class="ck-auto"><input type="checkbox" id="ck-auto"/><span>"자동 첨부"</span></label>
+                                <button type="button" id="ck-insert" class="btn-soft compact" data-i18n="checksumInsert">{t("checksumInsert")}</button>
+                                <label class="ck-auto"><input type="checkbox" id="ck-auto"/><span data-i18n="checksumAuto">{t("checksumAuto")}</span></label>
                             </div>
 
-                            <textarea id="message" name="message" aria-label=t("compose") placeholder=t("message") spellcheck="false" autocomplete="off"></textarea>
+                            <textarea id="message" name="message" data-i18n-aria="compose" aria-label=t("compose") placeholder=t("message") spellcheck="false" autocomplete="off"></textarea>
                             <p class="field-error" id="compose-error" hidden></p>
 
                             <div class="gen-actions">
-                                <div class="repeat-inline" title=t("repeatHelp")>
-                                    <span>{t("repeat")}</span>
-                                    <input id="interval" type="number" inputmode="numeric" min="20" step="10" value="1000" aria-label=t("interval") autocomplete="off"/>
+                                <div class="repeat-inline" data-i18n-title="repeatHelp" title=t("repeatHelp")>
+                                    <span data-i18n="repeat">{t("repeat")}</span>
+                                    <input id="interval" type="number" inputmode="numeric" min="20" step="10" value="1000" data-i18n-aria="interval" aria-label=t("interval") autocomplete="off"/>
                                     <span>"ms ×"</span>
-                                    <input id="times" type="number" inputmode="numeric" min="0" step="1" value="0" aria-label=t("times") autocomplete="off"/>
+                                    <input id="times" type="number" inputmode="numeric" min="0" step="1" value="0" data-i18n-aria="times" aria-label=t("times") autocomplete="off"/>
                                     <button type="button" id="repeat-go" class="btn-soft compact" disabled>{t("repeatStart")}</button>
                                     <span id="repeat-state" class="rep-state"></span>
                                 </div>
-                                <span id="send-hint" class="connect-hint">"먼저 연결하세요"</span>
+                                <span id="send-hint" class="connect-hint">{t("sendHintConnect")}</span>
                                 <button id="send" class="btn-tx" type="submit" disabled>
-                                    <span>{t("send")}</span><span class="ico" inner_html=SEND></span>
+                                    <span id="send-label">{t("send")}</span><span class="ico" inner_html=SEND></span>
                                 </button>
                             </div>
 
-                            <div class="recent-strip">
-                                <span class="lbl">{t("recent")}</span>
+                            <div id="recent-strip" class="recent-strip">
+                                <span class="lbl" data-i18n="recent">{t("recent")}</span>
                                 <ul id="recent-list" class="recent-chips"></ul>
-                                <span id="recent-empty" class="recent-empty">{t("recentEmpty")}</span>
-                                <button type="button" id="recent-clear" class="link-btn" hidden>{t("forget")}</button>
+                                <span id="recent-empty" class="recent-empty" data-i18n="recentEmpty">{t("recentEmpty")}</span>
+                                <button type="button" id="recent-clear" class="link-btn" data-i18n="forget" hidden>{t("forget")}</button>
                             </div>
                         </form>
 
-                        <!-- Tab 2: Visual Scenario Builder / Runner / Recorder -->
+                        <!-- TCP & UDP Scenario Builder (Completely hidden on DDS) -->
                         <div id="scenario-pane" class="sc-body" hidden>
                             <div class="sc-bar">
                                 <div class="sc-identity">
-                                    <select id="sc-select" class="sel" aria-label="저장된 시나리오 선택"></select>
-                                    <input id="sc-name" class="sc-name" value="루프백 기본 검증" aria-label="시나리오 이름" spellcheck="false"/>
+                                    <select id="sc-select" class="sel"></select>
+                                    <input id="sc-name" class="sc-name" value="루프백 기본 검증" spellcheck="false"/>
                                 </div>
                                 <div class="sc-controls">
-                                    <button type="button" id="sc-run" disabled class="btn-tx compact">"▶ 실행"</button>
-                                    <button type="button" id="sc-pause" class="btn-soft compact" hidden disabled>"일시정지"</button>
-                                    <button type="button" id="sc-stop" class="btn-soft compact danger" hidden disabled>"■ 정지"</button>
-                                    <button type="button" id="sc-rec" class="btn-soft compact rec-btn" aria-pressed="false">"● 녹화"</button>
-                                    <button type="button" id="sc-append" class="btn-soft compact">"이어 녹화"</button>
-                                    <button type="button" id="sc-save" class="btn-soft compact">"저장"</button>
+                                    <button type="button" id="sc-run" disabled class="btn-tx compact" data-i18n="scenarioRun">{t("scenarioRun")}</button>
+                                    <button type="button" id="sc-pause" class="btn-soft compact" hidden disabled>{t("scenarioPause")}</button>
+                                    <button type="button" id="sc-stop" class="btn-soft compact danger" hidden disabled data-i18n="scenarioStop">{t("scenarioStop")}</button>
+                                    <button type="button" id="sc-rec" class="btn-soft compact rec-btn" aria-pressed="false">{t("recNew")}</button>
+                                    <button type="button" id="sc-append" class="btn-soft compact" data-i18n="recAppend">{t("recAppend")}</button>
+                                    <button type="button" id="sc-save" class="btn-soft compact" data-i18n="scenarioSave">{t("scenarioSave")}</button>
                                     <div class="sc-menu-anchor">
-                                        <button type="button" id="sc-menu-btn" class="btn-soft compact" aria-expanded="false" title="내보내기 · 불러오기">"⋯"</button>
+                                        <button type="button" id="sc-menu-btn" class="btn-soft compact" aria-expanded="false">"⋯"</button>
                                         <div id="sc-menu" class="sc-menu" hidden>
-                                            <button type="button" id="sc-export">"JSON 내보내기"</button>
-                                            <label class="sc-menu-file">"JSON 불러오기"<input type="file" id="sc-import" accept=".json" hidden/></label>
+                                            <button type="button" id="sc-export" data-i18n="scenarioExport">{t("scenarioExport")}</button>
+                                            <label class="sc-menu-file"><span data-i18n="scenarioImport">{t("scenarioImport")}</span><input type="file" id="sc-import" accept=".json" hidden/></label>
                                         </div>
                                     </div>
                                 </div>
-                                <span id="run-hint" class="connect-hint">"먼저 연결하세요"</span>
-                                <span id="sc-summary" class="sc-summary">"준비됨"</span>
+                                <span id="run-hint" class="connect-hint" data-i18n="sendHintConnect">{t("sendHintConnect")}</span>
+                                <span id="sc-summary" class="sc-summary">{t("scenarioReady")}</span>
                             </div>
 
                             <ol id="sc-steps" class="sc-steps"></ol>
 
                             <div class="sc-addbar">
-                                <button type="button" class="sc-add-btn" data-add="send">"+ 송신"</button>
-                                <button type="button" class="sc-add-btn" data-add="delay">"+ 대기"</button>
-                                <button type="button" class="sc-add-btn" data-add="expect">"+ 기대"</button>
-                                <button type="button" class="sc-add-btn" data-add="loop">"+ 반복"</button>
+                                <button type="button" class="sc-add-btn" data-add="send" data-i18n="scenarioAddSend">{t("scenarioAddSend")}</button>
+                                <button type="button" class="sc-add-btn" data-add="delay" data-i18n="scenarioAddDelay">{t("scenarioAddDelay")}</button>
+                                <button type="button" class="sc-add-btn" data-add="expect" data-i18n="scenarioAddExpect">{t("scenarioAddExpect")}</button>
+                                <button type="button" class="sc-add-btn" data-add="loop" data-i18n="scenarioAddLoop">{t("scenarioAddLoop")}</button>
                             </div>
                         </div>
                     </section>
 
-                    <div id="split-h" class="split-h" role="separator" aria-orientation="horizontal" tabindex="0" title=t("splitHHint") aria-label=t("splitHHint")></div>
+                    <div id="split-h" class="split-h" role="separator" aria-orientation="horizontal" tabindex="0"></div>
 
                     <section id="inspector" class="insp-pane">
-                        <div class="pane-head">
-                            <h3>"패킷 디섹터"</h3>
-                            <span class="meta" id="insp-meta"></span>
-                            <button type="button" id="insp-copy-text" class="btn-soft compact" disabled>"복사"</button>
-                            <button type="button" id="insp-copy-hex" class="btn-soft compact" disabled>"HEX"</button>
-                            <button type="button" id="insp-load" class="btn-soft compact" disabled>"불러오기"</button>
+                        <!-- TCP/UDP Packet Inspector -->
+                        <div id="insp-bytes-wrap" class="insp-mode-wrap">
+                            <div class="pane-head">
+                                <h3 data-i18n="inspectorTitle">{t("inspectorTitle")}</h3>
+                                <span class="meta" id="insp-meta"></span>
+                                <button type="button" id="insp-copy-text" class="btn-soft compact" data-i18n="copyText" disabled>{t("copyText")}</button>
+                                <button type="button" id="insp-copy-hex" class="btn-soft compact" data-i18n="copyHex" disabled>{t("copyHex")}</button>
+                                <button type="button" id="insp-load" class="btn-soft compact" data-i18n="loadToSender" disabled>{t("loadToSender")}</button>
+                            </div>
+                            <div class="insp-body" id="insp-body">
+                                <p class="insp-empty">{t("inspectorEmpty")}</p>
+                            </div>
                         </div>
-                        <div class="insp-body" id="insp-body">
-                            <p class="insp-empty">{t("inspectorEmpty")}</p>
+
+                        <!-- DDS Sample Detail Inspector (Zero HEX, Zero Packet Dissector) -->
+                        <div id="insp-dds-wrap" class="insp-mode-wrap" hidden>
+                            <div class="pane-head">
+                                <h3 data-i18n="ddsDetailTitle">{t("ddsDetailTitle")}</h3>
+                                <span class="meta" id="dds-detail-meta"></span>
+                                <button type="button" id="dds-copy-json" class="btn-soft compact" data-i18n="copyJson" disabled>{t("copyJson")}</button>
+                                <button type="button" id="dds-load-pub" class="btn-soft compact" data-i18n="loadToPublisher" disabled>{t("loadToPublisher")}</button>
+                            </div>
+                            <div class="insp-body" id="dds-detail-body">
+                                <p class="insp-empty">{t("ddsDetailEmpty")}</p>
+                            </div>
                         </div>
                     </section>
                 </aside>
@@ -417,26 +593,77 @@ pub fn page() -> String {
 
             <footer class="statusbar">
                 <span><b id="sb-proto">{t("tcpHelp")}</b></span>
-                <span id="sb-field" class="sb-field">"트리 필드 클릭 시 HEX 바이트 범위 하이라이트"</span>
-                <span class="right">"Ctrl+Enter 송신 · Ctrl+/ 필터 · Esc 초기화"</span>
+                <span id="sb-field" class="sb-field">{t("sbFieldHint")}</span>
+                <span id="sb-shortcuts" class="right">{t("sbShortcuts")}</span>
             </footer>
         </div>
 
-        <!-- Interactive Spotlight Tutorial Tour -->
-        <div id="tour-layer" class="tour-layer" role="dialog" aria-modal="true" aria-labelledby="tour-title" hidden>
+        <!-- UDP Real-Network Broadcast Confirmation Modal -->
+        <div id="broadcast-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="bc-modal-title" hidden>
+            <div class="modal-card">
+                <div class="modal-head">
+                    <strong id="bc-modal-title" data-i18n="broadcastConfirmTitle">{t("broadcastConfirmTitle")}</strong>
+                    <button type="button" id="bc-confirm-close" class="tour-x" data-i18n-aria="dismiss" aria-label=t("dismiss") inner_html=CLOSE></button>
+                </div>
+                <p class="modal-desc" data-i18n="broadcastConfirmBody">{t("broadcastConfirmBody")}</p>
+                <dl class="modal-kv">
+                    <dt data-i18n="broadcastConfirmAdapter">{t("broadcastConfirmAdapter")}</dt><dd id="bc-confirm-adapter"></dd>
+                    <dt data-i18n="broadcastConfirmTarget">{t("broadcastConfirmTarget")}</dt><dd id="bc-confirm-target"></dd>
+                    <dt data-i18n="broadcastConfirmBind">{t("broadcastConfirmBind")}</dt><dd id="bc-confirm-bind"></dd>
+                </dl>
+                <div class="modal-foot">
+                    <button type="button" id="bc-confirm-cancel" class="btn-soft" data-i18n="broadcastConfirmCancel">{t("broadcastConfirmCancel")}</button>
+                    <button type="button" id="bc-confirm-loopback" class="btn-soft" data-i18n="broadcastConfirmUseLoopback">{t("broadcastConfirmUseLoopback")}</button>
+                    <button type="button" id="bc-confirm-proceed" class="btn-tx" data-i18n="broadcastConfirmProceed">{t("broadcastConfirmProceed")}</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- First-Launch / Replay Protocol Tutorial Picker Modal -->
+        <div id="tut-welcome-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="tut-welcome-title" hidden>
+            <div class="modal-card modal-wide">
+                <div class="modal-head">
+                    <strong id="tut-welcome-title" data-i18n="tutWelcomeTitle">{t("tutWelcomeTitle")}</strong>
+                    <button type="button" id="tut-welcome-close" class="tour-x" data-i18n-aria="dismiss" aria-label=t("dismiss") inner_html=CLOSE></button>
+                </div>
+                <p class="modal-desc" data-i18n="tutWelcomeDesc">{t("tutWelcomeDesc")}</p>
+                <div class="tut-pick-grid">
+                    <button type="button" class="tut-pick-card" data-tut-pick="tcp">
+                        <div class="tut-pick-top"><strong>"TCP"</strong><span id="tut-done-tcp" class="tag-ok" data-i18n="tutDoneTag" hidden>{t("tutDoneTag")}</span></div>
+                        <span data-i18n="tutWelcomeTcpDesc">{t("tutWelcomeTcpDesc")}</span>
+                    </button>
+                    <button type="button" class="tut-pick-card" data-tut-pick="udp">
+                        <div class="tut-pick-top"><strong>"UDP"</strong><span id="tut-done-udp" class="tag-ok" data-i18n="tutDoneTag" hidden>{t("tutDoneTag")}</span></div>
+                        <span data-i18n="tutWelcomeUdpDesc">{t("tutWelcomeUdpDesc")}</span>
+                    </button>
+                    <button type="button" class="tut-pick-card" data-tut-pick="dds">
+                        <div class="tut-pick-top"><strong>"DDS"</strong><span id="tut-done-dds" class="tag-ok" data-i18n="tutDoneTag" hidden>{t("tutDoneTag")}</span></div>
+                        <span data-i18n="tutWelcomeDdsDesc">{t("tutWelcomeDdsDesc")}</span>
+                    </button>
+                </div>
+                <div class="modal-foot">
+                    <button type="button" id="tut-welcome-skip" class="btn-soft" data-i18n="tutWelcomeSkip">{t("tutWelcomeSkip")}</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Interactive Spotlight Tutorial Walkthrough -->
+        <div id="tour-layer" class="tour-layer" role="dialog" aria-modal="false" aria-labelledby="tour-title" hidden>
             <div id="tour-spot" class="tour-spot"></div>
             <div id="tour-card" class="tour-card">
                 <div class="tour-head">
-                    <span id="tour-step-badge" class="tour-badge">"1 / 5"</span>
+                    <span id="tour-step-badge" class="tour-badge"></span>
                     <strong id="tour-title"></strong>
-                    <button type="button" id="tour-close" class="tour-x" aria-label="투어 닫기" inner_html=CLOSE></button>
+                    <button type="button" id="tour-close" class="tour-x" data-i18n-aria="dismiss" aria-label=t("dismiss") inner_html=CLOSE></button>
                 </div>
                 <p id="tour-desc" class="tour-desc"></p>
+                <div id="tour-verify" class="tour-verify" hidden></div>
                 <div class="tour-foot">
-                    <label class="tour-opt"><input type="checkbox" id="tour-dont-show"/><span>"다시 표시하지 않기"</span></label>
+                    <button type="button" id="tour-skip" class="btn-soft compact" data-i18n="tutSkip">{t("tutSkip")}</button>
                     <div class="tour-nav">
-                        <button type="button" id="tour-prev" class="btn-soft compact">"이전"</button>
-                        <button type="button" id="tour-next" class="btn-tx compact">"다음"</button>
+                        <button type="button" id="tour-action" class="btn-soft compact on" hidden></button>
+                        <button type="button" id="tour-prev" class="btn-soft compact" data-i18n="tutPrev">{t("tutPrev")}</button>
+                        <button type="button" id="tour-next" class="btn-tx compact" data-i18n="tutNext">{t("tutNext")}</button>
                     </div>
                 </div>
             </div>

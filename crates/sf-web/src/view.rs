@@ -15,6 +15,8 @@ const DOWN: &str =
     r#"<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg>"#;
 const SEND: &str =
     r#"<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l16-8-6 16-3-7z"/></svg>"#;
+const SLIDERS: &str = r#"<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16M9 7v0M15 17v0"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg>"#;
+const HELP: &str = r#"<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 014.3 1.7c0 1.5-2 2-2 3.3M12 17.5h.01"/></svg>"#;
 
 #[component]
 fn DrawerField(name: &'static str, label: String, value: &'static str) -> impl IntoView {
@@ -48,7 +50,7 @@ pub fn page() -> String {
             <meta name="viewport" content="width=device-width, initial-scale=1"/>
             <title>{format!("Signal Forge — {}", t("workspace"))}</title>
             <meta name="color-scheme" content="dark light"/>
-            <meta name="theme-color" content="#131416"/>
+            <meta name="theme-color" content="#0d0f12"/>
             <script src="/theme.js"></script>
             <link rel="stylesheet" href="/style.css"/>
             <script defer src="/session.js"></script>
@@ -57,32 +59,31 @@ pub fn page() -> String {
         <a class="skip" href="#bench">{t("skip")}</a>
         <div class="app">
             <form id="setup" class="top-form">
+                <!-- Single Slim Command Bar -->
                 <header class="bezel">
                     <div class="brand">
                         <span class="brand-mark" inner_html=LOGO></span>
                         <strong translate="no">"Signal Forge"</strong>
-                        <span class="bench-id">"BENCH-01"</span>
                     </div>
 
                     <fieldset id="profile" class="bezel-controls">
-                        <div class="seg" role="radiogroup" aria-label=t("transport")>
+                        <div class="seg" id="transport-seg" role="radiogroup" aria-label=t("transport")>
                             <label><input type="radio" name="transport" value="tcp" checked/><span>"TCP"</span></label>
                             <label><input type="radio" name="transport" value="udp"/><span>"UDP"</span></label>
                             <label><input type="radio" name="transport" value="dds"/><span>"DDS"</span></label>
                         </div>
 
-                        <label id="adapter-wrap" class="adapter-bar" title="송수신에 바인딩할 네트워크 어댑터 선택">
-                            <span>"NIC"</span>
-                            <select id="adapter-select" aria-label="네트워크 어댑터">
-                                <option value="0.0.0.0">"0.0.0.0 (전체)"</option>
-                                <option value="127.0.0.1">"127.0.0.1 (Loopback)"</option>
-                            </select>
-                        </label>
-
-                        <fieldset id="network" class="endpoint-bar">
-                            <label for="target-input">"TARGET"</label>
-                            <input id="target-input" name="target" value="127.0.0.1:9000" required autocomplete="off" spellcheck="false"/>
-                        </fieldset>
+                        <div class="endpoint-group" id="endpoint-group">
+                            <label id="adapter-wrap" class="adapter-bar" title="송수신에 바인딩할 네트워크 어댑터 선택">
+                                <select id="adapter-select" aria-label="네트워크 어댑터">
+                                    <option value="0.0.0.0">"0.0.0.0 (전체)"</option>
+                                    <option value="127.0.0.1">"127.0.0.1 (Loopback)"</option>
+                                </select>
+                            </label>
+                            <fieldset id="network" class="endpoint-bar">
+                                <input id="target-input" name="target" value="127.0.0.1:9000" aria-label=t("target") required autocomplete="off" spellcheck="false"/>
+                            </fieldset>
+                        </div>
                     </fieldset>
 
                     <button id="connect" class="btn-latch" type="submit">
@@ -90,7 +91,13 @@ pub fn page() -> String {
                         <span id="connect-label">{t("connect")}</span>
                     </button>
 
+                    <button type="button" id="opts-toggle" class="btn-soft opts-btn" aria-expanded="false" title="프로토콜 세부 옵션 및 최근 연결">
+                        <span class="ico" inner_html=SLIDERS></span>
+                        <span id="opts-summary">"LF"</span>
+                    </button>
+
                     <output id="status" class="status-readout" role="status" aria-live="polite" data-state="idle">
+                        <i class="st-dot"></i>
                         <span id="status-text">{t("idle")}</span>
                     </output>
 
@@ -100,63 +107,66 @@ pub fn page() -> String {
                         <div class="tel-item"><span>{t("statRate")}</span><b id="st-rate">"0"</b><small>{t("unitRate")}</small></div>
                         <div class="tel-item"><span>{t("statUptime")}</span><b id="st-up">"–"</b></div>
                         <svg class="spark" viewBox="0 0 64 18" aria-hidden="true">
-                            <polyline id="spark-line" fill="none" stroke="currentColor" stroke-width="1.5" points="0,16 64,16"/>
+                            <polyline id="spark-line" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="0,16 64,16"/>
                         </svg>
                     </div>
 
+                    <button type="button" id="help-tour" class="btn-icon" title="튜토리얼 투어 다시 보기" aria-label="튜토리얼 투어 다시 보기" inner_html=HELP></button>
                     <button type="button" id="theme" class="btn-icon" title=t("theme") aria-label=t("theme") inner_html=SUN></button>
                 </header>
 
+                <!-- Collapsible Sub-Strip (Error always visible when active; Options drawer on demand or DDS) -->
                 <div class="sub-strip">
                     <div id="error" class="err-banner" role="alert" hidden>
                         <span id="error-text" class="cause"></span>
                         <button type="button" id="error-close" title=t("dismiss") aria-label=t("dismiss") inner_html=CLOSE></button>
                     </div>
 
-                    <fieldset id="tcp-drawer" class="transport-drawer">
-                        <span class="strip-lbl">"프레이밍"</span>
-                        <div class="seg" role="radiogroup" aria-label="TCP 프레이밍">
-                            <label><input type="radio" name="framing" value="lf" checked/><span>"LF (\\n)"</span></label>
-                            <label><input type="radio" name="framing" value="crlf"/><span>"CRLF (\\r\\n)"</span></label>
-                            <label><input type="radio" name="framing" value="raw"/><span>"Raw"</span></label>
-                            <label><input type="radio" name="framing" value="len2be"/><span>"Len-2B"</span></label>
-                            <label><input type="radio" name="framing" value="len4be"/><span>"Len-4B"</span></label>
+                    <div id="opts-drawer" class="opts-drawer" hidden>
+                        <fieldset id="tcp-drawer" class="transport-drawer">
+                            <span class="strip-lbl">"프레이밍"</span>
+                            <div class="seg" role="radiogroup" aria-label="TCP 프레이밍">
+                                <label><input type="radio" name="framing" value="lf" checked/><span>"LF (\\n)"</span></label>
+                                <label><input type="radio" name="framing" value="crlf"/><span>"CRLF"</span></label>
+                                <label><input type="radio" name="framing" value="raw"/><span>"Raw"</span></label>
+                                <label><input type="radio" name="framing" value="len2be"/><span>"Len-2B"</span></label>
+                                <label><input type="radio" name="framing" value="len4be"/><span>"Len-4B"</span></label>
+                            </div>
+                            <span class="drawer-note" id="tcp-framing-note">"줄바꿈(0x0A)으로 프레임을 구분합니다."</span>
+                        </fieldset>
+
+                        <fieldset id="udp" class="transport-drawer" hidden disabled>
+                            <DrawerField name="bind" label=t("bind") value="127.0.0.1:0"/>
+                            <span class="drawer-note">{t("udpHelp")}</span>
+                            <span class="mtu-pill" id="mtu-pill">"MTU 안전 (0 / 1,472 B)"</span>
+                        </fieldset>
+
+                        <fieldset id="dds" class="transport-drawer" hidden disabled>
+                            <DrawerField name="xml" label=t("xmlLabel") value="DDSSim.xml"/>
+                            <button type="button" id="dds-load-xml" class="btn-soft compact">"XML 읽기"</button>
+                            <label class="btn-soft compact file-btn">"파일 열기"<input type="file" id="dds-xml-file" accept=".xml" hidden/></label>
+                            <button type="button" id="dds-sample-xml" class="btn-soft compact">"샘플"</button>
+                            <label class="tf"><span>"타입"</span><select id="dds-type-select" class="sel"></select></label>
+                            <label class="tf"><span>"QoS"</span><select id="dds-qos-select" class="sel"></select></label>
+                            <DrawerField name="participant" label=t("participant") value="App::Node"/>
+                            <DrawerField name="writer" label=t("writer") value="P::W"/>
+                            <DrawerField name="reader" label=t("reader") value="S::R"/>
+                            {(!dds).then(|| view!{<span class="sdk-warn">{t("disabled")}</span>})}
+                        </fieldset>
+
+                        <div id="saved-box" class="saved-strip" hidden>
+                            <span class="strip-lbl">{t("saved")}</span>
+                            <div id="saved" class="saved-chips"></div>
+                            <span class="lock-pill" id="locked" hidden>{t("lockedHint")}</span>
                         </div>
-                        <span class="drawer-note" id="tcp-framing-note">"줄바꿈(0x0A)으로 프레임을 구분합니다."</span>
-                    </fieldset>
-
-                    <fieldset id="udp" class="transport-drawer" hidden disabled>
-                        <DrawerField name="bind" label=t("bind") value="127.0.0.1:0"/>
-                        <span class="drawer-note">{t("udpHelp")}</span>
-                        <span class="mtu-pill" id="mtu-pill">"MTU 안전 (0 / 1,472 B)"</span>
-                    </fieldset>
-
-                    <fieldset id="dds" class="transport-drawer" hidden disabled>
-                        <DrawerField name="xml" label=t("xmlLabel") value="DDSSim.xml"/>
-                        <button type="button" id="dds-load-xml" class="btn-ghost compact">"XML 읽기"</button>
-                        <label class="btn-ghost compact file-btn">"파일 열기"<input type="file" id="dds-xml-file" accept=".xml" hidden/></label>
-                        <button type="button" id="dds-sample-xml" class="btn-ghost compact">"샘플 스키마"</button>
-                        <label class="tf"><span>"토픽/타입"</span><select id="dds-type-select" class="sel"></select></label>
-                        <label class="tf"><span>"QoS"</span><select id="dds-qos-select" class="sel"></select></label>
-                        <DrawerField name="participant" label=t("participant") value="App::Node"/>
-                        <DrawerField name="writer" label=t("writer") value="P::W"/>
-                        <DrawerField name="reader" label=t("reader") value="S::R"/>
-                        {(!dds).then(|| view!{<span class="sdk-warn">{t("disabled")}</span>})}
-                    </fieldset>
-
-                    <div id="saved-box" class="saved-strip" hidden>
-                        <span class="strip-lbl">{t("saved")}</span>
-                        <div id="saved" class="saved-chips"></div>
-                        <span class="lock-pill" id="locked" hidden>{t("lockedHint")}</span>
                     </div>
                 </div>
             </form>
 
             <main id="bench" class="deck" tabindex="-1">
                 <section id="logpane" class="pane-stream">
+                    <!-- Stream Toolbar + Integrated Display Filter -->
                     <div class="toolbar">
-                        <h2>{t("log")}</h2>
-                        <span class="count-badge" id="total">"0"</span>
                         <div class="seg filters" role="radiogroup" aria-label=t("filter")>
                             <Filter value="all" label=t("filterAll") checked=true/>
                             <Filter value="rx" label=t("filterRx") checked=false/>
@@ -166,66 +176,67 @@ pub fn page() -> String {
                             <label><input type="radio" name="view" value="text" checked/><span>"ASCII"</span></label>
                             <label><input type="radio" name="view" value="hex"/><span>"HEX"</span></label>
                         </div>
-                        <button type="button" id="rec-quick" class="btn-ghost rec-btn" title="수동 송수신 흐름을 시나리오 스텝으로 자동 기록" aria-pressed="false">"● 녹화"</button>
-                        <button type="button" id="pause" class="btn-ghost" title=t("pauseHint") aria-pressed="false">
-                            <span class="ico" inner_html=PAUSE></span><span id="pause-text">{t("pause")}</span>
-                        </button>
-                        <button type="button" id="export" class="btn-ghost" title=t("exportHint") disabled>
-                            <span class="ico" inner_html=EXPORT></span><span>{t("export")}</span>
-                        </button>
-                        <button type="button" id="clear" class="btn-ghost danger" title=t("clearHint") disabled>
-                            <span class="ico" inner_html=TRASH></span><span>{t("clear")}</span>
-                        </button>
-                    </div>
 
-                    <!-- Wireshark-style Display Filter Bar -->
-                    <div class="filter-bar" id="filter-bar">
-                        <span class="filter-lbl">"Filter"</span>
-                        <div class="filter-input-wrap" id="filter-wrap">
-                            <input id="query" type="text" placeholder="Apply a display filter ... (예: tcp && frame.len > 20, payload contains \"echo\")" aria-label="디스플레이 필터" autocomplete="off" spellcheck="false"/>
-                            <kbd>"Ctrl+/"</kbd>
-                        </div>
-                        <button type="button" id="filter-apply" class="btn-ghost compact">"적용"</button>
-                        <button type="button" id="filter-clear" class="btn-ghost compact">"초기화"</button>
-                        <div class="expr-anchor">
-                            <button type="button" id="expr-btn" class="btn-ghost compact">"Expression…"</button>
-                            <div id="expr-pop" class="expr-pop" hidden>
-                                <div class="expr-title">"Wireshark 디스플레이 필터 도우미"</div>
-                                <div class="expr-group">
-                                    <span>"프로토콜 / 방향"</span>
-                                    <div class="expr-chips">
-                                        <button type="button" data-expr="tcp">"tcp"</button>
-                                        <button type="button" data-expr="udp">"udp"</button>
-                                        <button type="button" data-expr="dds">"dds"</button>
-                                        <button type="button" data-expr="rx">"rx"</button>
-                                        <button type="button" data-expr="tx">"tx"</button>
+                        <!-- Unified Wireshark Display Filter Pill -->
+                        <div class="filter-unified" id="filter-wrap">
+                            <i class="f-dot" aria-hidden="true"></i>
+                            <input id="query" type="text" placeholder="디스플레이 필터 (예: tcp && frame.len > 20)  Ctrl+/" aria-label="디스플레이 필터" autocomplete="off" spellcheck="false"/>
+                            <span id="filter-err" class="filter-err" hidden></span>
+                            <button type="button" id="filter-clear" class="f-btn" title="필터 지우기" hidden>"×"</button>
+                            <button type="button" id="filter-apply" class="f-btn" hidden>"적용"</button>
+                            <div class="expr-anchor">
+                                <button type="button" id="expr-btn" class="f-expr">"Expression"</button>
+                                <div id="expr-pop" class="expr-pop" hidden>
+                                    <div class="expr-title">"디스플레이 필터 도우미"</div>
+                                    <div class="expr-group">
+                                        <span>"프로토콜 · 방향"</span>
+                                        <div class="expr-chips">
+                                            <button type="button" data-expr="tcp">"tcp"</button>
+                                            <button type="button" data-expr="udp">"udp"</button>
+                                            <button type="button" data-expr="dds">"dds"</button>
+                                            <button type="button" data-expr="rx">"rx"</button>
+                                            <button type="button" data-expr="tx">"tx"</button>
+                                        </div>
                                     </div>
-                                </div>
-                                <div class="expr-group">
-                                    <span>"예시 표현식"</span>
-                                    <div class="expr-chips">
-                                        <button type="button" data-expr="tcp && frame.len > 20">"tcp && frame.len > 20"</button>
-                                        <button type="button" data-expr="udp.port == 9001">"udp.port == 9001"</button>
-                                        <button type="button" data-expr="ip.addr == 127.0.0.1">"ip.addr == 127.0.0.1"</button>
-                                        <button type="button" data-expr="rx && payload contains &quot;echo&quot;">"rx && payload contains \"echo\""</button>
-                                        <button type="button" data-expr="hex contains &quot;ff 00&quot;">"hex contains \"ff 00\""</button>
+                                    <div class="expr-group">
+                                        <span>"자주 쓰는 표현식"</span>
+                                        <div class="expr-chips">
+                                            <button type="button" data-expr="tcp && frame.len > 20">"tcp && frame.len > 20"</button>
+                                            <button type="button" data-expr="udp.port == 9001">"udp.port == 9001"</button>
+                                            <button type="button" data-expr="ip.addr == 127.0.0.1">"ip.addr == 127.0.0.1"</button>
+                                            <button type="button" data-expr="rx && payload contains &quot;echo&quot;">"rx && payload contains \"echo\""</button>
+                                            <button type="button" data-expr="hex contains &quot;ff 00&quot;">"hex contains \"ff 00\""</button>
+                                        </div>
                                     </div>
-                                </div>
-                                <div class="expr-group">
-                                    <span>"연산자"</span>
-                                    <div class="expr-chips">
-                                        <button type="button" data-ins=" && ">"&&"</button>
-                                        <button type="button" data-ins=" || ">"||"</button>
-                                        <button type="button" data-ins="!">"!"</button>
-                                        <button type="button" data-ins=" == ">"=="</button>
-                                        <button type="button" data-ins=" != ">"!="</button>
-                                        <button type="button" data-ins=" > ">">"</button>
-                                        <button type="button" data-ins=" contains ">"contains"</button>
+                                    <div class="expr-group">
+                                        <span>"연산자"</span>
+                                        <div class="expr-chips">
+                                            <button type="button" data-ins=" && ">"&&"</button>
+                                            <button type="button" data-ins=" || ">"||"</button>
+                                            <button type="button" data-ins="!">"!"</button>
+                                            <button type="button" data-ins=" == ">"=="</button>
+                                            <button type="button" data-ins=" != ">"!="</button>
+                                            <button type="button" data-ins=" > ">">"</button>
+                                            <button type="button" data-ins=" contains ">"contains"</button>
+                                        </div>
                                     </div>
                                 </div>
                             </div>
                         </div>
-                        <span id="filter-err" class="filter-err" hidden></span>
+
+                        <div class="stream-acts">
+                            <span class="count-num" id="total" title="총 프레임 수">"0"</span>
+                            <button type="button" id="rec-quick" class="btn-soft rec-btn" title="수동 송수신을 시나리오 스텝으로 자동 기록" aria-pressed="false">"● 녹화"</button>
+                            <button type="button" id="pause" class="btn-soft" title=t("pauseHint") aria-pressed="false">
+                                <span class="ico" inner_html=PAUSE></span><span id="pause-text">{t("pause")}</span>
+                            </button>
+                            <button type="button" id="export" class="btn-soft" title=t("exportHint") disabled>
+                                <span class="ico" inner_html=EXPORT></span><span>{t("export")}</span>
+                            </button>
+                            <button type="button" id="clear" class="btn-soft danger" title=t("clearHint") disabled>
+                                <span class="ico" inner_html=TRASH></span>
+                            </button>
+                        </div>
                     </div>
 
                     <div class="stream-head" aria-hidden="true">
@@ -264,52 +275,48 @@ pub fn page() -> String {
                         <!-- Tab 1: Protocol-Tailored Generator + ComAnalyzer HEX/Builder -->
                         <form id="compose" class="gen-body">
                             <div id="udp-override-bar" class="override-bar" hidden>
-                                <label for="udp-to">"건별 대상 오버라이드"</label>
+                                <label for="udp-to">"대상 오버라이드"</label>
                                 <input id="udp-to" placeholder="비워두면 기본 TARGET 사용 (예: 127.0.0.1:9002)" autocomplete="off" spellcheck="false"/>
                             </div>
 
                             <div id="json-tools" class="json-tools" hidden>
                                 <span id="json-valid" class="valid-pill">"JSON 유효"</span>
-                                <button type="button" id="json-format" class="btn-ghost compact">"정렬 (Format)"</button>
-                                <button type="button" id="json-minify" class="btn-ghost compact">"압축"</button>
+                                <button type="button" id="json-format" class="btn-soft compact">"정렬"</button>
+                                <button type="button" id="json-minify" class="btn-soft compact">"압축"</button>
                             </div>
 
-                            <!-- DDS XML Field Form -->
                             <div id="dds-form-wrap" class="dds-form-wrap" hidden>
                                 <div class="dds-form-head">
                                     <span id="dds-schema-badge" class="schema-badge">"샘플 스키마"</span>
-                                    <button type="button" id="dds-reset-fields" class="btn-ghost compact">"기본값 채우기"</button>
+                                    <button type="button" id="dds-reset-fields" class="btn-soft compact">"기본값"</button>
                                 </div>
                                 <div id="dds-fields" class="dds-fields"></div>
                             </div>
 
-                            <!-- ComAnalyzer HEX <-> ASCII Dual Sync Editor -->
                             <div id="hex-dual-wrap" class="hex-dual-wrap" hidden>
                                 <div class="dual-col">
-                                    <span class="dual-lbl">"HEX 바이트 (예: 02 48 69 03 또는 02486903)"</span>
+                                    <span class="dual-lbl">"HEX 바이트 (02 48 69 03 또는 02486903)"</span>
                                     <textarea id="hex-in" spellcheck="false" autocomplete="off" placeholder="02 31 36 54 0D 03"></textarea>
                                 </div>
                                 <div class="dual-col">
-                                    <span class="dual-lbl">"ASCII 입력 · 제어문자 실시간 동기화"</span>
+                                    <span class="dual-lbl">"ASCII · 제어문자 실시간 동기화"</span>
                                     <input id="ascii-in" spellcheck="false" autocomplete="off" placeholder="ASCII 입력 시 HEX 자동 변환"/>
                                     <div id="ctrl-preview" class="ctrl-preview"></div>
                                 </div>
                             </div>
 
-                            <!-- ComAnalyzer Packet Field/Block Builder -->
                             <div id="builder-wrap" class="builder-wrap" hidden>
                                 <div class="builder-add">
-                                    <span class="strip-lbl">"블록 추가"</span>
-                                    <button type="button" class="btn-ghost compact" data-badd="ctrl">"+ 제어문자"</button>
-                                    <button type="button" class="btn-ghost compact" data-badd="hex">"+ HEX"</button>
-                                    <button type="button" class="btn-ghost compact" data-badd="int">"+ 정수"</button>
-                                    <button type="button" class="btn-ghost compact" data-badd="str">"+ 문자열"</button>
+                                    <span class="strip-lbl">"블록"</span>
+                                    <button type="button" class="btn-soft compact" data-badd="ctrl">"+ 제어"</button>
+                                    <button type="button" class="btn-soft compact" data-badd="hex">"+ HEX"</button>
+                                    <button type="button" class="btn-soft compact" data-badd="int">"+ 정수"</button>
+                                    <button type="button" class="btn-soft compact" data-badd="str">"+ 문자열"</button>
                                 </div>
                                 <ol id="builder-blocks" class="builder-blocks"></ol>
                                 <div class="builder-preview" id="builder-preview"></div>
                             </div>
 
-                            <!-- Live Checksum Bar (HEX & Builder modes) -->
                             <div id="checksum-bar" class="checksum-bar" hidden>
                                 <select id="ck-algo" class="sel" aria-label="체크섬 알고리즘">
                                     <option value="sum8">"Sum8"</option>
@@ -319,8 +326,8 @@ pub fn page() -> String {
                                     <option value="crc16c">"CRC16-CCITT"</option>
                                 </select>
                                 <span id="ck-val" class="ck-val">"00 00"</span>
-                                <button type="button" id="ck-insert" class="btn-ghost compact">"+ 삽입"</button>
-                                <label class="ck-auto"><input type="checkbox" id="ck-auto"/><span>"송신 시 자동 첨부"</span></label>
+                                <button type="button" id="ck-insert" class="btn-soft compact">"+ 삽입"</button>
+                                <label class="ck-auto"><input type="checkbox" id="ck-auto"/><span>"자동 첨부"</span></label>
                             </div>
 
                             <textarea id="message" name="message" aria-label=t("compose") placeholder=t("message") spellcheck="false" autocomplete="off"></textarea>
@@ -332,7 +339,7 @@ pub fn page() -> String {
                                     <input id="interval" type="number" inputmode="numeric" min="20" step="10" value="1000" aria-label=t("interval") autocomplete="off"/>
                                     <span>"ms ×"</span>
                                     <input id="times" type="number" inputmode="numeric" min="0" step="1" value="0" aria-label=t("times") autocomplete="off"/>
-                                    <button type="button" id="repeat-go" class="btn-ghost compact" disabled>{t("repeatStart")}</button>
+                                    <button type="button" id="repeat-go" class="btn-soft compact" disabled>{t("repeatStart")}</button>
                                     <span id="repeat-state" class="rep-state"></span>
                                 </div>
                                 <button id="send" class="btn-tx" type="submit" disabled>
@@ -353,25 +360,25 @@ pub fn page() -> String {
                             <div class="sc-top">
                                 <select id="sc-select" class="sel" aria-label="저장된 시나리오 선택"></select>
                                 <input id="sc-name" class="sc-name" value="루프백 기본 검증" aria-label="시나리오 이름" spellcheck="false"/>
-                                <button type="button" id="sc-save" class="btn-ghost compact">"저장"</button>
-                                <button type="button" id="sc-export" class="btn-ghost compact">"내보내기"</button>
-                                <label class="btn-ghost compact file-btn">"불러오기"<input type="file" id="sc-import" accept=".json" hidden/></label>
+                                <button type="button" id="sc-save" class="btn-soft compact">"저장"</button>
+                                <button type="button" id="sc-export" class="btn-soft compact">"내보내기"</button>
+                                <label class="btn-soft compact file-btn">"불러오기"<input type="file" id="sc-import" accept=".json" hidden/></label>
                             </div>
 
                             <div class="sc-runbar">
                                 <button type="button" id="sc-run" class="btn-tx compact">"▶ 실행"</button>
-                                <button type="button" id="sc-pause" class="btn-ghost compact" disabled>"일시정지"</button>
-                                <button type="button" id="sc-stop" class="btn-ghost compact danger" disabled>"■ 정지"</button>
-                                <button type="button" id="sc-rec" class="btn-ghost compact rec-btn" aria-pressed="false">"● 녹화"</button>
+                                <button type="button" id="sc-pause" class="btn-soft compact" disabled>"일시정지"</button>
+                                <button type="button" id="sc-stop" class="btn-soft compact danger" disabled>"■ 정지"</button>
+                                <button type="button" id="sc-rec" class="btn-soft compact rec-btn" aria-pressed="false">"● 녹화"</button>
                                 <span id="sc-summary" class="sc-summary">"준비됨"</span>
                             </div>
 
                             <div class="sc-addbar">
-                                <span class="strip-lbl">"스텝 추가"</span>
-                                <button type="button" class="btn-ghost compact" data-add="send">"+ 송신"</button>
-                                <button type="button" class="btn-ghost compact" data-add="delay">"+ 대기"</button>
-                                <button type="button" class="btn-ghost compact" data-add="expect">"+ 수신 기대"</button>
-                                <button type="button" class="btn-ghost compact" data-add="loop">"+ 반복"</button>
+                                <span class="strip-lbl">"스텝"</span>
+                                <button type="button" class="btn-soft compact" data-add="send">"+ 송신"</button>
+                                <button type="button" class="btn-soft compact" data-add="delay">"+ 대기"</button>
+                                <button type="button" class="btn-soft compact" data-add="expect">"+ 기대"</button>
+                                <button type="button" class="btn-soft compact" data-add="loop">"+ 반복"</button>
                             </div>
 
                             <ol id="sc-steps" class="sc-steps"></ol>
@@ -380,14 +387,13 @@ pub fn page() -> String {
 
                     <div id="split-h" class="split-h" role="separator" aria-orientation="horizontal" tabindex="0" title=t("splitHHint") aria-label=t("splitHHint")></div>
 
-                    <!-- Wireshark 3-Pane Protocol Dissector + Highlightable HEX/ASCII View -->
                     <section id="inspector" class="insp-pane">
                         <div class="pane-head">
                             <h3>"패킷 디섹터"</h3>
                             <span class="meta" id="insp-meta"></span>
-                            <button type="button" id="insp-copy-text" class="btn-ghost compact" disabled>"복사"</button>
-                            <button type="button" id="insp-copy-hex" class="btn-ghost compact" disabled>"HEX"</button>
-                            <button type="button" id="insp-load" class="btn-ghost compact" disabled>"불러오기"</button>
+                            <button type="button" id="insp-copy-text" class="btn-soft compact" disabled>"복사"</button>
+                            <button type="button" id="insp-copy-hex" class="btn-soft compact" disabled>"HEX"</button>
+                            <button type="button" id="insp-load" class="btn-soft compact" disabled>"불러오기"</button>
                         </div>
                         <div class="insp-body" id="insp-body">
                             <p class="insp-empty">{t("inspectorEmpty")}</p>
@@ -397,10 +403,30 @@ pub fn page() -> String {
             </main>
 
             <footer class="statusbar">
-                <span>"프로토콜: "<b id="sb-proto">{t("tcpHelp")}</b></span>
+                <span><b id="sb-proto">{t("tcpHelp")}</b></span>
                 <span id="sb-field" class="sb-field">"트리 필드 클릭 시 HEX 바이트 범위 하이라이트"</span>
-                <span class="right"><kbd>"Ctrl+Enter"</kbd>" 송신  "<kbd>"Ctrl+/"</kbd>" 필터  "<kbd>"Esc"</kbd>" 초기화"</span>
+                <span class="right">"Ctrl+Enter 송신 · Ctrl+/ 필터 · Esc 초기화"</span>
             </footer>
+        </div>
+
+        <!-- Interactive Spotlight Tutorial Tour -->
+        <div id="tour-layer" class="tour-layer" role="dialog" aria-modal="true" aria-labelledby="tour-title" hidden>
+            <div id="tour-spot" class="tour-spot"></div>
+            <div id="tour-card" class="tour-card">
+                <div class="tour-head">
+                    <span id="tour-step-badge" class="tour-badge">"1 / 5"</span>
+                    <strong id="tour-title"></strong>
+                    <button type="button" id="tour-close" class="tour-x" aria-label="투어 닫기" inner_html=CLOSE></button>
+                </div>
+                <p id="tour-desc" class="tour-desc"></p>
+                <div class="tour-foot">
+                    <label class="tour-opt"><input type="checkbox" id="tour-dont-show"/><span>"다시 표시하지 않기"</span></label>
+                    <div class="tour-nav">
+                        <button type="button" id="tour-prev" class="btn-soft compact">"이전"</button>
+                        <button type="button" id="tour-next" class="btn-tx compact">"다음"</button>
+                    </div>
+                </div>
+            </div>
         </div>
         </body>
         </html>

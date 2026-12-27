@@ -505,8 +505,10 @@ function updateDisplayFilter() {
         wrap.classList.add(compiledFilter.ok ? "valid" : "invalid");
         errEl.hidden = compiledFilter.ok;
         errEl.textContent = compiledFilter.ok ? "" : compiledFilter.error;
+        byId("filter-clear").hidden = false;
     } else {
         errEl.hidden = true;
+        byId("filter-clear").hidden = true;
     }
     applyFilter();
 }
@@ -881,6 +883,7 @@ function render(state, local) {
 
     byId("network").hidden = dds; byId("network").disabled = dds || locked;
     byId("adapter-wrap").hidden = dds;
+    byId("endpoint-group").hidden = dds;
     byId("tcp-drawer").hidden = !tcp; byId("tcp-drawer").disabled = !tcp || locked;
     byId("udp").hidden = !udp; byId("udp").disabled = !udp || locked;
     byId("dds").hidden = !dds; byId("dds").disabled = !dds || locked;
@@ -888,6 +891,8 @@ function render(state, local) {
     byId("locked").hidden = !locked;
     byId("tcp-framing-note").textContent = FRAMING_NOTES[framingName()] || "";
     byId("sb-proto").textContent = dds ? labels.ddsHelp : udp ? labels.udpHelp : "TCP " + framingName().toUpperCase();
+    byId("opts-summary").textContent = dds ? (setup.elements.xml?.value || "DDS") : udp ? "UDP" : framingName().toUpperCase();
+    if (dds && byId("opts-drawer").hidden) setOptsOpen(true);
 
     byId("mode-form-wrap").hidden = !dds;
     byId("mode-text-wrap").hidden = dds;
@@ -1044,8 +1049,10 @@ function flush() {
     const batch = queue.splice(0);
     const fragment = document.createDocumentFragment();
     let lastRow = null;
+    const animateFresh = batch.length <= 8;
     for (const entry of batch.slice(-MAX_ENTRIES)) {
         const row = buildRow(entry);
+        if (animateFresh) row.classList.add("fresh");
         row.hidden = !matches(row);
         fragment.append(row);
         lastRow = row;
@@ -1464,6 +1471,7 @@ document.addEventListener("keydown", e => {
         e.preventDefault(); byId("query").focus(); byId("query").select();
     }
     if (e.key === "Escape") {
+        if (!byId("tour-layer").hidden) { closeTour(); return; }
         byId("expr-pop").hidden = true;
         if (document.activeElement === byId("query")) { byId("query").value = ""; updateDisplayFilter(); byId("query").blur(); }
     }
@@ -1491,6 +1499,128 @@ splitH.onpointermove = e => { if (splitH.classList.contains("drag")) setGenHeigh
 splitH.onpointerup = e => { splitH.classList.remove("drag"); document.body.style.userSelect = ""; setGenHeight(e.clientY - side.getBoundingClientRect().top, true); };
 splitH.ondblclick = () => { localStorage.removeItem("sf-gen-h"); side.style.removeProperty("--gen-h"); };
 
+// ---- Sliding Segmented Thumbs & Options Drawer --------------------------
+
+function setOptsOpen(open) {
+    byId("opts-drawer").hidden = !open;
+    byId("opts-toggle").setAttribute("aria-expanded", String(open));
+    requestAnimationFrame(updateAllSegThumbs);
+}
+byId("opts-toggle").onclick = () => setOptsOpen(byId("opts-drawer").hidden);
+
+function updateSegThumb(seg) {
+    const checked = seg.querySelector("input:checked");
+    if (!checked || seg.offsetParent === null) return;
+    let thumb = seg.querySelector(".seg-thumb");
+    if (!thumb) {
+        thumb = document.createElement("span");
+        thumb.className = "seg-thumb";
+        seg.prepend(thumb);
+        seg.classList.add("has-thumb");
+    }
+    const lbl = checked.closest("label");
+    if (!lbl || lbl.hidden) return;
+    thumb.style.width = lbl.offsetWidth + "px";
+    thumb.style.transform = `translateX(${lbl.offsetLeft}px)`;
+}
+function updateAllSegThumbs() {
+    for (const seg of document.querySelectorAll(".seg")) updateSegThumb(seg);
+}
+window.addEventListener("resize", () => { updateAllSegThumbs(); if (!byId("tour-layer").hidden) positionTour(); });
+document.addEventListener("change", e => {
+    const seg = e.target.closest?.(".seg");
+    if (seg) requestAnimationFrame(updateAllSegThumbs);
+});
+
+// ---- Interactive Step-by-Step Spotlight Tutorial Tour -------------------
+
+const TOUR_KEY = "sf-tour-dismissed";
+const TOUR_STEPS = [
+    {
+        sel: "#profile",
+        title: "상단 커맨드 바 · 프로토콜 & 어댑터",
+        desc: "TCP / UDP / DDS 프로토콜을 전환하고 호스트 NIC 어댑터와 대상 주소를 지정해 바로 연결합니다. 우측 설정 버튼으로 프레이밍·DDS XML·최근 연결을 펼칠 수 있습니다.",
+    },
+    {
+        sel: "#filter-wrap",
+        title: "실시간 스트림 & Wireshark 디스플레이 필터",
+        desc: "수신(녹색)·송신(앰버) 프레임을 실시간 추적합니다. Ctrl+/ 단축키와 Expression 도우미로 tcp && frame.len > 20 같은 Wireshark 필터를 즉시 적용할 수 있습니다.",
+    },
+    {
+        sel: "#composer",
+        title: "신호 송신기 & ComAnalyzer 패킷 빌더",
+        desc: "텍스트·JSON은 물론 HEX↔ASCII 양방향 동기화, 제어문자/정수 블록 패킷 빌더, Sum8·XOR·CRC16 체크섬 자동 계산 및 삽입을 지원합니다.",
+    },
+    {
+        sel: "#deck-tabs",
+        title: "시나리오 빌더 · 자동 실행 · 실시간 녹화",
+        desc: "시나리오 탭에서 송신·대기·수신 기대·반복 스텝을 시각적으로 구성해 자동 실행하고, 상단 ● 녹화 버튼으로 수동 송수신 흐름을 바로 기록·저장할 수 있습니다.",
+    },
+    {
+        sel: "#inspector",
+        title: "Wireshark 패킷 디섹터 & 바이트 하이라이트",
+        desc: "스트림에서 프레임을 클릭하면 Frame / IPv4 / TCP·UDP / Payload 트리가 펼쳐집니다. 트리 필드를 클릭하면 하단 HEX+ASCII의 정확한 바이트 범위가 연동 하이라이트됩니다.",
+    },
+];
+
+let tourIdx = 0;
+
+function positionTour() {
+    const step = TOUR_STEPS[tourIdx];
+    const target = document.querySelector(step.sel);
+    if (!target) return;
+    const rect = target.getBoundingClientRect();
+    const pad = 6;
+    const spot = byId("tour-spot");
+    const sx = Math.max(4, rect.left - pad);
+    const sy = Math.max(4, rect.top - pad);
+    const sw = Math.min(window.innerWidth - 8, rect.width + pad * 2);
+    const sh = Math.min(window.innerHeight - 8, rect.height + pad * 2);
+    spot.style.width = sw + "px";
+    spot.style.height = sh + "px";
+    spot.style.transform = `translate3d(${sx}px, ${sy}px, 0)`;
+
+    const card = byId("tour-card");
+    const cw = card.offsetWidth || 340;
+    const ch = card.offsetHeight || 160;
+    let cx = Math.min(Math.max(12, sx), window.innerWidth - cw - 12);
+    let cy = sy + sh + 12;
+    if (cy + ch > window.innerHeight - 12) cy = Math.max(12, sy - ch - 12);
+    card.style.transform = `translate3d(${cx}px, ${cy}px, 0)`;
+}
+
+function renderTourStep() {
+    const step = TOUR_STEPS[tourIdx];
+    byId("tour-step-badge").textContent = `${tourIdx + 1} / ${TOUR_STEPS.length}`;
+    byId("tour-title").textContent = step.title;
+    byId("tour-desc").textContent = step.desc;
+    byId("tour-prev").disabled = tourIdx === 0;
+    byId("tour-next").textContent = tourIdx === TOUR_STEPS.length - 1 ? "완료" : "다음";
+    requestAnimationFrame(positionTour);
+}
+
+function openTour(startAt = 0) {
+    tourIdx = startAt;
+    byId("tour-dont-show").checked = localStorage.getItem(TOUR_KEY) === "1";
+    byId("tour-layer").hidden = false;
+    renderTourStep();
+}
+
+function closeTour() {
+    if (byId("tour-dont-show").checked) localStorage.setItem(TOUR_KEY, "1");
+    else localStorage.removeItem(TOUR_KEY);
+    byId("tour-layer").hidden = true;
+}
+
+byId("help-tour").onclick = () => openTour(0);
+byId("tour-close").onclick = closeTour;
+byId("tour-prev").onclick = () => { if (tourIdx > 0) { tourIdx--; renderTourStep(); } };
+byId("tour-next").onclick = () => { if (tourIdx < TOUR_STEPS.length - 1) { tourIdx++; renderTourStep(); } else closeTour(); };
+byId("tour-dont-show").onchange = e => {
+    if (e.target.checked) localStorage.setItem(TOUR_KEY, "1");
+    else localStorage.removeItem(TOUR_KEY);
+};
+
 // Boot
 loadInterfaces();
 applyDdsSchema(parseDdsXml(SAMPLE_DDS_XML, "샘플 스키마"));
@@ -1503,3 +1633,5 @@ renderRecent();
 renderStats();
 updatePause();
 renderInspector(null);
+requestAnimationFrame(updateAllSegThumbs);
+if (localStorage.getItem(TOUR_KEY) !== "1") setTimeout(() => openTour(0), 220);

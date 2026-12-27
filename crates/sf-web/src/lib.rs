@@ -2,6 +2,7 @@
 
 mod access;
 mod api;
+mod body;
 pub mod config;
 mod error;
 mod view;
@@ -65,4 +66,5 @@ pub fn app(address: SocketAddr, token: Option<String>, api: Api) -> Router {
         )
         .fallback(|uri: Uri| async move { ApiError::not_found("page", uri.path()) })
         .layer(middleware::from_fn_with_state(access, access::local_host))
+        .layer(middleware::from_fn(body::read_rest))
 }

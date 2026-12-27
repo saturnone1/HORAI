@@ -109,7 +109,7 @@ horai session create --transport dds --xml-file app.xml --qos Lib::Reliable \
   --participant Lib::Node --writer Pub::W --reader ""
 ```
 
-What a TCP server sends goes to all clients, or to one of the `peers` in `session get` with `--to`. `--qos` replaces the QoS of the writer and the reader with a profile of the XML. `--xml-file` also takes an `.idl` file, `--xml` any schema file on the server.
+What a TCP server sends goes to all clients, or to one of the `peers` in `session get` with `--to`. If the XML has several participants, `--writer` and `--reader` are looked up only in the one given with `--participant`, and an unknown name is refused with a list of the existing ones. `--qos` replaces the QoS of the writer and the reader with a profile of the XML. `--xml-file` also takes an `.idl` file, `--xml` any schema file on the server.
 
 There are also `status`, `interfaces`, `session list|get`, `filter`, `packet build|checksum`, `dds schema`, `scenario list|get|save|delete` and `stats`; see `horai <command> --help`, which has examples for `--blocks` and scenario files.
 

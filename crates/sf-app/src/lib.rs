@@ -239,7 +239,7 @@ impl Profile {
                 )?;
                 let config = DdsConfig {
                     xml_path: source.path().into(),
-                    participant,
+                    participant: source.participant(participant),
                     writers: if writer.trim().is_empty() {
                         vec![]
                     } else {

@@ -1,8 +1,12 @@
 "use strict";
 
-// Per-protocol Ready-to-Run Samples strip (TCP, UDP Unicast/Broadcast/Multicast, DDS Sensor/Robot).
-// One click opens both ends on loopback and attaches to the receiving/interesting end;
-// one click stops and cleans up all sessions of that sample.
+// Samples & scenarios drawer. Opened on demand only (header "Samples" button); nothing of it is
+// shown on the main screen. Each protocol lists its own, different scenarios:
+//   TCP: request/response, server-push heartbeat, length-framed binary
+//   UDP: unicast, broadcast, multicast
+//   DDS: simple topic (sensor), nested/reliable topics (robot)
+// A scenario can open both ends on loopback (live sample) and/or load runnable steps into the
+// Scenario tab of the composer.
 
 window.HORAI_SAMPLES = (function () {
     const byId = id => document.getElementById(id);
@@ -19,9 +23,65 @@ window.HORAI_SAMPLES = (function () {
         "udp-unicast": "receiver",
         "udp-broadcast": "receiver-1",
         "udp-multicast": "receiver-1",
+        "tcp-heartbeat": "client",
+        "tcp-framed": "client",
         "dds-sensor": "display",
         "dds-robot": "control-room",
     };
+
+    // Runnable steps per scenario (TCP/UDP only; DDS publishes through the topic form instead).
+    // They are checked against what the attached session receives.
+    const STEPS = {
+        "tcp-request-response": [
+            { kind: "send", mode: "text", payload: "READ temperature" },
+            { kind: "expect", match: "text", pattern: "temperature", timeout: 2000 },
+            { kind: "send", mode: "text", payload: "hello" },
+            { kind: "expect", match: "text", pattern: "got \"hello\"", timeout: 2000 },
+        ],
+        "tcp-heartbeat": [
+            { kind: "expect", match: "text", pattern: "HEARTBEAT", timeout: 3000 },
+            { kind: "delay", ms: 1000 },
+            { kind: "expect", match: "text", pattern: "HEARTBEAT", timeout: 3000 },
+            { kind: "send", mode: "text", payload: "ack" },
+            { kind: "expect", match: "text", pattern: "got \"ack\"", timeout: 2000 },
+        ],
+        "tcp-framed": [
+            { kind: "send", mode: "text", payload: "READ temperature" },
+            { kind: "expect", match: "text", pattern: "temperature", timeout: 2000 },
+            { kind: "send", mode: "hex", payload: "68 69" },
+            { kind: "expect", match: "text", pattern: "got \"hi\"", timeout: 2000 },
+        ],
+        "udp-unicast": [
+            { kind: "expect", match: "text", pattern: "position", timeout: 3000 },
+            { kind: "delay", ms: 1000 },
+            { kind: "expect", match: "text", pattern: "position", timeout: 3000 },
+        ],
+        "udp-broadcast": [
+            { kind: "expect", match: "text", pattern: "announcement", timeout: 3000 },
+            { kind: "expect", match: "text", pattern: "for everyone", timeout: 3000 },
+        ],
+        "udp-multicast": [
+            { kind: "expect", match: "text", pattern: "news", timeout: 3000 },
+            { kind: "expect", match: "text", pattern: "for the group", timeout: 3000 },
+        ],
+    };
+
+    function openDrawer() {
+        window.HORAI?.closeSettings?.();
+        byId("samples-drawer").hidden = false;
+        byId("samples-open").setAttribute("aria-expanded", "true");
+        H().syncScrim();
+        render();
+        byId("samples-close").focus();
+    }
+
+    function closeDrawer() {
+        const el = byId("samples-drawer");
+        if (!el || el.hidden) return;
+        el.hidden = true;
+        byId("samples-open").setAttribute("aria-expanded", "false");
+        H().syncScrim();
+    }
 
     function roleLabel(role) {
         const key = "role_" + role;
@@ -75,6 +135,7 @@ window.HORAI_SAMPLES = (function () {
                 }
                 H().openSessionInfo(info, false);
             }
+            closeDrawer();
             window.HORAI_TUTORIAL?.notifyEvent("sample_started", { id });
         } catch (e) {
             H().showError(`${t("errFailed")} (${e.message})`);
@@ -121,6 +182,12 @@ window.HORAI_SAMPLES = (function () {
         const currentSessionId = H()?.getSession?.()?.id;
         const items = catalog.filter(s => s.transport === proto);
         listEl.replaceChildren();
+        byId("samples-proto").textContent = t("samplesForProto", { proto: proto.toUpperCase() });
+        byId("samples-docs").hidden = proto !== "dds";
+        const live = document.createElement("h4");
+        live.className = "drawer-h";
+        live.textContent = t("samplesGroupLive");
+        listEl.append(live);
 
         for (const s of items) {
             const card = document.createElement("div");
@@ -157,6 +224,21 @@ window.HORAI_SAMPLES = (function () {
                 loadBtn.disabled = busyId === s.id;
                 loadBtn.onclick = () => window.HORAI_DDS.loadServerDocuments(s.documents);
                 acts.append(loadBtn);
+            }
+            if (STEPS[s.id] && s.transport !== "dds") {
+                const stepsBtn = document.createElement("button");
+                stepsBtn.type = "button";
+                stepsBtn.className = "btn-soft compact";
+                stepsBtn.dataset.sampleAction = "steps";
+                stepsBtn.textContent = t("sampleLoadSteps");
+                stepsBtn.title = t("sampleStepsLoaded");
+                stepsBtn.onclick = () => {
+                    if (H().loadScenarioSteps(t(`sample_${s.id}_name`), STEPS[s.id])) {
+                        closeDrawer();
+                        window.HORAI_TUTORIAL?.notifyEvent("steps_loaded", { id: s.id });
+                    }
+                };
+                acts.append(stepsBtn);
             }
             const toggleBtn = document.createElement("button");
             toggleBtn.type = "button";
@@ -203,6 +285,8 @@ window.HORAI_SAMPLES = (function () {
     }
 
     function init() {
+        byId("samples-open").onclick = () => (byId("samples-drawer").hidden ? openDrawer() : closeDrawer());
+        byId("samples-close").onclick = () => { closeDrawer(); byId("samples-open").focus(); };
         window.HORAI_I18N.onLangChange(render);
     }
 
@@ -212,6 +296,8 @@ window.HORAI_SAMPLES = (function () {
         render,
         startSample,
         stopSample,
+        openDrawer,
+        closeDrawer,
         getSample,
         getRunning,
         getSessionStats,

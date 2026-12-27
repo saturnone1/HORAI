@@ -231,12 +231,17 @@ function updateUdpBroadcastWarning() {
     const verdict = firewallInfo ? (proto === "tcp" ? firewallInfo.tcp : firewallInfo.udp) : "unknown";
     if ((nonLocalTcpServer || nonLocalUdp) && (verdict === "blocked" || verdict === "not_allowed")) {
         fwEl.hidden = false;
+        byId("firewall-ok").hidden = true;
+        byId("opts-warn").hidden = false;
         byId("firewall-text").textContent = t(verdict === "blocked" ? "firewallBlocked" : "firewallNotAllowed", {
             program: firewallInfo.program || "horai",
             proto: proto.toUpperCase(),
         });
     } else {
         fwEl.hidden = true;
+        byId("opts-warn").hidden = true;
+        byId("firewall-ok").hidden = false;
+        byId("firewall-ok").textContent = t(firewallInfo ? "settingsFirewallOk" : "settingsFirewallUnknown");
     }
 }
 
@@ -754,14 +759,14 @@ function render(state, local) {
     byId("network").disabled = dds || locked;
     byId("tcp-role-seg").hidden = !tcp;
     byId("udp-mode-seg").hidden = !udp;
-    byId("opts-toggle").hidden = dds;
+    byId("settings-net").hidden = dds;
+    byId("settings-dds-note").hidden = !dds;
     byId("profile").disabled = locked;
     byId("locked").hidden = !locked;
 
     // TCP/UDP options drawer (never shown on DDS)
     byId("tcp-drawer").hidden = !tcp; byId("tcp-drawer").disabled = !tcp || locked;
     byId("udp").hidden = !udp; byId("udp").disabled = !udp || locked;
-    if (dds) setOptsOpen(false);
 
     // UDP sub-mode fields
     const uMode = udpMode();
@@ -777,7 +782,7 @@ function render(state, local) {
     } else if (udp) {
         byId("target-input").setAttribute("aria-label", uMode === "broadcast" ? t("udpBroadcastAddr") : t("target"));
     }
-    byId("opts-summary").textContent = t("optsBtn") + " · " + (tcp ? framingName().toUpperCase() : t(uMode === "broadcast" ? "udpBroadcast" : uMode === "multicast" ? "udpMulticast" : "udpUnicast"));
+    byId("opts-summary").textContent = dds ? t("optsBtn") : t("optsBtn") + " · " + (tcp ? framingName().toUpperCase() : t(uMode === "broadcast" ? "udpBroadcast" : uMode === "multicast" ? "udpMulticast" : "udpUnicast"));
 
     // DDS dedicated setup & live health workspace
     byId("dds-workspace-top").hidden = !dds;
@@ -1798,6 +1803,8 @@ document.addEventListener("keydown", e => {
     }
     if (e.key === "Escape") {
         if (!byId("broadcast-modal").hidden) { closeBroadcastConfirm(); return; }
+        if (!byId("opts-drawer").hidden) { setOptsOpen(false); byId("opts-toggle").focus(); return; }
+        if (!byId("samples-drawer").hidden) { window.HORAI_SAMPLES.closeDrawer(); byId("samples-open").focus(); return; }
         if (!byId("tut-welcome-modal").hidden) { byId("tut-welcome-skip").click(); return; }
         if (window.HORAI_TUTORIAL?.isActive()) { window.HORAI_TUTORIAL.closeTour(false); return; }
         byId("expr-pop").hidden = true;
@@ -1830,12 +1837,20 @@ splitH.onpointermove = e => { if (splitH.classList.contains("drag")) setGenHeigh
 splitH.onpointerup = e => { splitH.classList.remove("drag"); document.body.style.userSelect = ""; setGenHeight(e.clientY - side.getBoundingClientRect().top, true); };
 splitH.ondblclick = () => { localStorage.removeItem("horai-gen-h"); side.style.removeProperty("--gen-h"); };
 
+function syncScrim() {
+    byId("drawer-scrim").hidden = byId("opts-drawer").hidden && byId("samples-drawer").hidden;
+}
 function setOptsOpen(open) {
+    if (open) window.HORAI_SAMPLES?.closeDrawer();
     byId("opts-drawer").hidden = !open;
     byId("opts-toggle").setAttribute("aria-expanded", String(open));
+    syncScrim();
     requestAnimationFrame(updateAllSegThumbs);
+    if (open) byId("opts-close").focus();
 }
 byId("opts-toggle").onclick = () => setOptsOpen(byId("opts-drawer").hidden);
+byId("opts-close").onclick = () => { setOptsOpen(false); byId("opts-toggle").focus(); };
+byId("drawer-scrim").onclick = () => { setOptsOpen(false); window.HORAI_SAMPLES?.closeDrawer(); };
 
 function updateSegThumb(seg) {
     const checked = seg.querySelector("input:checked");
@@ -1882,6 +1897,18 @@ window.HORAI = {
     getSession: () => ({ id: view, info: viewInfo, live, own }),
     getSelectedEntry: () => selectedRow?.entry || null,
     openSessionInfo: (info, mine) => show(info, mine),
+    syncScrim,
+    closeSettings: () => setOptsOpen(false),
+    loadScenarioSteps(name, steps) {
+        if (transportName() === "dds") return false;
+        scSteps = structuredClone(steps); scStatuses = [];
+        byId("sc-name").value = name;
+        const radio = document.querySelector("input[name=decktab][value=scenario]");
+        radio.checked = true;
+        radio.onchange();
+        renderScenarioSteps();
+        return true;
+    },
     leaveSession: () => leave(),
     showError,
     render: idleOrActive,

@@ -1,4 +1,6 @@
 //! A session owns one synchronous transport. The caller drives polling.
+pub mod packet;
+
 use serde::{Deserialize, Serialize};
 use sf_core::{
     wire::{Codec, Endian, Framing},
@@ -54,6 +56,8 @@ pub enum Profile {
         target: SocketAddr,
         #[serde(default)]
         framing: TcpFraming,
+        #[serde(default)]
+        bind: Option<SocketAddr>,
     },
     Udp {
         bind: SocketAddr,
@@ -74,16 +78,26 @@ impl Profile {
             _ => "message".to_owned(),
         };
         let mut local = None;
+        let _ = &local;
         let transport: Box<dyn Transport> = match self {
-            Self::Tcp { target, framing } => Box::new(TcpTransport::open(TcpConfig {
-                endpoint: endpoint.clone(),
-                mode: TcpMode::Client {
-                    addr: target.to_string(),
-                },
-                framing: framing.to_wire(),
-                codec: Codec::Raw,
-                connect_timeout_ms: 3000,
-            })?),
+            Self::Tcp {
+                target,
+                framing,
+                bind,
+            } => {
+                let tcp = TcpTransport::open(TcpConfig {
+                    endpoint: endpoint.clone(),
+                    mode: TcpMode::Client {
+                        addr: target.to_string(),
+                        bind: bind.map(|b| b.to_string()),
+                    },
+                    framing: framing.to_wire(),
+                    codec: Codec::Raw,
+                    connect_timeout_ms: 3000,
+                })?;
+                local = tcp.local_addr();
+                Box::new(tcp)
+            }
             Self::Udp { bind, target } => {
                 let socket = UdpTransport::open(UdpConfig {
                     endpoint: endpoint.clone(),

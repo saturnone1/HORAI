@@ -10,6 +10,7 @@ publish.workspace = true
 sf-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+socket2 = "0.6"
 
 [lints]
 workspace = true

@@ -160,3 +160,20 @@ fn udp_per_message_target_override() {
     let (n, _) = alt_peer.recv_from(&mut buf).unwrap();
     assert_eq!(&buf[..n], b"override");
 }
+
+#[test]
+fn tcp_binds_explicit_local_adapter_and_reports_local_addr() {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let profile = serde_json::json!({
+        "transport": "tcp",
+        "target": server.local_addr().unwrap(),
+        "bind": "127.0.0.1:0"
+    });
+    let session = serde_json::from_value::<Profile>(profile)
+        .unwrap()
+        .open()
+        .unwrap();
+    let local = session.local_addr().expect("tcp local_addr");
+    assert_eq!(local.ip().to_string(), "127.0.0.1");
+    assert_ne!(local.port(), 0);
+}

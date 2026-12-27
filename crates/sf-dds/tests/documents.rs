@@ -374,17 +374,24 @@ fn prepared_sessions_exchange_samples_of_several_topics() {
             request("RobotOrder", true, false, None),
         ],
     );
-    // Orders are volatile, so they need the reader to be there first.
-    let ready = Status::Peers {
+    // Orders are volatile, so they need the reader to be there first. Also wait for
+    // control's RobotState reader to report matched=1 before testing its drop to 0 later.
+    let order_ready = Status::Peers {
         topic: "RobotOrder".into(),
         side: Side::Publish,
         count: 1,
     };
-    let (mut state, mut matched) = (None, false);
+    let state_ready = Status::Peers {
+        topic: "RobotState".into(),
+        side: Side::Subscribe,
+        count: 1,
+    };
+    let (mut state, mut order_matched, mut state_matched) = (None, false, false);
     until(&mut [&mut robot, &mut control], |_, event| {
         state = state.take().or_else(|| message(event));
-        matched |= *event == Event::Status(ready.clone());
-        (matched && state.is_some()).then_some(())
+        order_matched |= *event == Event::Status(order_ready.clone());
+        state_matched |= *event == Event::Status(state_ready.clone());
+        (order_matched && state_matched && state.is_some()).then_some(())
     });
     let got = state.unwrap();
     let Payload::Structured(value) = &got.payload else {

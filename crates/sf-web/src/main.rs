@@ -31,7 +31,7 @@ async fn main() -> std::io::Result<()> {
         .route("/api/interfaces",get(list_interfaces))
         .route("/session",get(upgrade));
     let listener = tokio::net::TcpListener::bind(ADDRESS).await?;
-    println!("Signal Forge http://{ADDRESS}");
+    println!("HORAI http://{ADDRESS}");
     axum::serve(listener, app).await
 }
 
@@ -197,7 +197,7 @@ fn commands_carry_text_or_hex_but_not_both() {
 #[test]
 fn page_renders_without_panicking() {
     let html = view::page();
-    assert!(html.contains("Signal Forge"));
+    assert!(html.contains("HORAI"));
     assert!(html.contains("scenario-pane"));
 }
 

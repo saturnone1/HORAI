@@ -15,10 +15,18 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: false });
 const store = {
     get(key, fallback) {
-        try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
+        try {
+            const legacy = key.startsWith("horai-") ? "sf-" + key.slice(6) : null;
+            const raw = localStorage.getItem(key) ?? (legacy ? localStorage.getItem(legacy) : null);
+            return raw !== null ? JSON.parse(raw) : fallback;
+        } catch { return fallback; }
     },
     set: (key, value) => localStorage.setItem(key, JSON.stringify(value)),
 };
+function readPref(key) {
+    const legacy = key.startsWith("horai-") ? "sf-" + key.slice(6) : null;
+    return localStorage.getItem(key) ?? (legacy ? localStorage.getItem(legacy) : null);
+}
 
 let socket;
 let peerLabel = "";
@@ -706,7 +714,7 @@ const SAMPLE_DDS_XML = `<?xml version="1.0" encoding="UTF-8"?>
   <enum name="SimulationStatus"><enumerator name="On" value="1"/><enumerator name="Off" value="2"/><enumerator name="Start" value="4"/></enum>
   <struct name="SetScenario"><member name="ScenarioName" type="string"/><member name="ScenarioVersion" type="string"/><member name="DurationSec" type="uint32"/><member name="AutoStart" type="boolean"/></struct>
   <struct name="AirThreatSample"><member name="TrackId" type="uint16"/><member name="Force" type="nonBasic" nonBasicTypeName="ForceIdentifier"/><member name="AltitudeM" type="float64"/><member name="Active" type="boolean"/></struct>
-</types><qos_library name="SignalForgeQos"><qos_profile name="ReliableTelemetry"/><qos_profile name="BestEffortSensor"/></qos_library></dds>`;
+</types><qos_library name="HoraiQos"><qos_profile name="ReliableTelemetry"/><qos_profile name="BestEffortSensor"/></qos_library></dds>`;
 
 let ddsSchema = { source: "샘플 스키마", enums: {}, structs: {}, qos: [] };
 
@@ -1085,7 +1093,7 @@ byId("export").onclick = () => {
         lines.push([new Date(e.millis).toISOString(), e.dir.toUpperCase(), e.peer, e.size, e.text, e.hex].map(csvCell).join(","));
     }
     const blob = new Blob(["\ufeff" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
-    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "signal-forge-log.csv"; a.click();
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "horai-log-" + new Date().toISOString().replace(/[:.]/g, "-") + ".csv"; a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 };
 
@@ -1093,7 +1101,7 @@ byId("export").onclick = () => {
 
 const profileKey = p => JSON.stringify(p);
 function renderSaved() {
-    const list = store.get("sf-profiles", []);
+    const list = store.get("horai-profiles", []);
     byId("saved-box").hidden = list.length === 0;
     byId("saved").replaceChildren(...list.map(p => {
         const chip = document.createElement("button"); chip.type = "button"; chip.className = "chip"; chip.disabled = !!socket;
@@ -1110,11 +1118,11 @@ function renderSaved() {
     }));
 }
 function remember(p) {
-    store.set("sf-profiles", [p, ...store.get("sf-profiles", []).filter(x => profileKey(x) !== profileKey(p))].slice(0, 5));
+    store.set("horai-profiles", [p, ...store.get("horai-profiles", []).filter(x => profileKey(x) !== profileKey(p))].slice(0, 5));
     renderSaved();
 }
 function renderRecent() {
-    const list = store.get("sf-sent", []);
+    const list = store.get("horai-sent", []);
     byId("recent-empty").hidden = list.length > 0; byId("recent-clear").hidden = list.length === 0;
     byId("recent-list").replaceChildren(...list.map(item => {
         const li = document.createElement("li");
@@ -1134,10 +1142,10 @@ function renderRecent() {
     }));
 }
 function rememberSent(mode, text) {
-    store.set("sf-sent", [{ mode, text }, ...store.get("sf-sent", []).filter(x => !(x.mode === mode && x.text === text))].slice(0, 8));
+    store.set("horai-sent", [{ mode, text }, ...store.get("horai-sent", []).filter(x => !(x.mode === mode && x.text === text))].slice(0, 8));
     renderRecent();
 }
-byId("recent-clear").onclick = () => { store.set("sf-sent", []); renderRecent(); };
+byId("recent-clear").onclick = () => { store.set("horai-sent", []); renderRecent(); };
 
 // ---- Session ------------------------------------------------------------
 
@@ -1311,7 +1319,7 @@ const DEFAULT_SCENARIO = {
         { kind: "expect", match: "text", pattern: '"active":true', timeout: 1500 },
     ],
 };
-let scenarios = store.get("sf-scenarios", [DEFAULT_SCENARIO]);
+let scenarios = store.get("horai-scenarios", [DEFAULT_SCENARIO]);
 if (!Array.isArray(scenarios) || !scenarios.length) scenarios = [structuredClone(DEFAULT_SCENARIO)];
 let activeScenarioIdx = 0, scSteps = structuredClone(scenarios[0].steps), scStatuses = [];
 let scRunning = false, scPaused = false, scAbort = false, recording = false, lastRecAt = 0;
@@ -1396,11 +1404,11 @@ byId("sc-save").onclick = () => {
     const idx = scenarios.findIndex(s => s.name === name);
     const payload = { name, steps: structuredClone(scSteps) };
     if (idx >= 0) { scenarios[idx] = payload; activeScenarioIdx = idx; } else { scenarios.push(payload); activeScenarioIdx = scenarios.length - 1; }
-    store.set("sf-scenarios", scenarios); renderScenarioSelect(); byId("sc-summary").textContent = "저장됨 (" + name + ")";
+    store.set("horai-scenarios", scenarios); renderScenarioSelect(); byId("sc-summary").textContent = "저장됨 (" + name + ")";
 };
 byId("sc-export").onclick = () => {
     const blob = new Blob([JSON.stringify({ name: byId("sc-name").value.trim() || "scenario", steps: scSteps }, null, 2)], { type: "application/json" });
-    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "signal-forge-scenario.json"; a.click();
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "horai-scenario-" + new Date().toISOString().replace(/[:.]/g, "-") + ".json"; a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 3000);
 };
 byId("sc-import").onchange = async e => {
@@ -1409,7 +1417,7 @@ byId("sc-import").onchange = async e => {
     if (p.ok && Array.isArray(p.value?.steps)) {
         scenarios.push({ name: p.value.name || f.name, steps: p.value.steps });
         activeScenarioIdx = scenarios.length - 1; scSteps = structuredClone(p.value.steps); scStatuses = [];
-        store.set("sf-scenarios", scenarios); renderScenarioSelect(); renderScenarioSteps();
+        store.set("horai-scenarios", scenarios); renderScenarioSelect(); renderScenarioSteps();
     }
 };
 function stopScenario() { scAbort = true; scPaused = false; scRunning = false; expectWaiter = null; byId("sc-run").disabled = false; byId("sc-pause").disabled = true; byId("sc-stop").disabled = true; }
@@ -1478,26 +1486,26 @@ document.addEventListener("keydown", e => {
 });
 byId("theme").onclick = () => {
     const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-    document.documentElement.dataset.theme = next; localStorage.setItem("sf-theme", next);
+    document.documentElement.dataset.theme = next; localStorage.setItem("horai-theme", next);
 };
 
 const bench = byId("bench"), side = byId("side"), split = byId("split");
 const clampSide = v => Math.min(Math.max(v, 340), Math.min(760, bench.clientWidth - 360));
-const setSide = (w, save) => { const c = clampSide(w); bench.style.setProperty("--side", c + "px"); if (save) localStorage.setItem("sf-side", String(c)); };
-if (Number(localStorage.getItem("sf-side"))) setSide(Number(localStorage.getItem("sf-side")), false);
+const setSide = (w, save) => { const c = clampSide(w); bench.style.setProperty("--side", c + "px"); if (save) localStorage.setItem("horai-side", String(c)); };
+if (Number(readPref("horai-side"))) setSide(Number(readPref("horai-side")), false);
 split.onpointerdown = e => { split.setPointerCapture(e.pointerId); split.classList.add("drag"); document.body.style.userSelect = "none"; };
 split.onpointermove = e => { if (split.classList.contains("drag")) setSide(bench.getBoundingClientRect().right - e.clientX, false); };
 split.onpointerup = e => { split.classList.remove("drag"); document.body.style.userSelect = ""; setSide(bench.getBoundingClientRect().right - e.clientX, true); };
-split.ondblclick = () => { localStorage.removeItem("sf-side"); bench.style.removeProperty("--side"); };
+split.ondblclick = () => { localStorage.removeItem("horai-side"); localStorage.removeItem("sf-side"); bench.style.removeProperty("--side"); };
 
 const splitH = byId("split-h"), composer = byId("composer");
 const clampGen = v => Math.min(Math.max(v, 220), Math.max(250, side.clientHeight - 190));
-const setGenHeight = (h, save) => { const c = clampGen(h); side.style.setProperty("--gen-h", c + "px"); if (save) localStorage.setItem("sf-gen-h", String(c)); };
-if (Number(localStorage.getItem("sf-gen-h"))) setGenHeight(Number(localStorage.getItem("sf-gen-h")), false);
+const setGenHeight = (h, save) => { const c = clampGen(h); side.style.setProperty("--gen-h", c + "px"); if (save) localStorage.setItem("horai-gen-h", String(c)); };
+if (Number(readPref("horai-gen-h"))) setGenHeight(Number(readPref("horai-gen-h")), false);
 splitH.onpointerdown = e => { splitH.setPointerCapture(e.pointerId); splitH.classList.add("drag"); document.body.style.userSelect = "none"; };
 splitH.onpointermove = e => { if (splitH.classList.contains("drag")) setGenHeight(e.clientY - side.getBoundingClientRect().top, false); };
 splitH.onpointerup = e => { splitH.classList.remove("drag"); document.body.style.userSelect = ""; setGenHeight(e.clientY - side.getBoundingClientRect().top, true); };
-splitH.ondblclick = () => { localStorage.removeItem("sf-gen-h"); side.style.removeProperty("--gen-h"); };
+splitH.ondblclick = () => { localStorage.removeItem("horai-gen-h"); localStorage.removeItem("sf-gen-h"); side.style.removeProperty("--gen-h"); };
 
 // ---- Sliding Segmented Thumbs & Options Drawer --------------------------
 
@@ -1534,11 +1542,11 @@ document.addEventListener("change", e => {
 
 // ---- Interactive Step-by-Step Spotlight Tutorial Tour -------------------
 
-const TOUR_KEY = "sf-tour-dismissed";
+const TOUR_KEY = "horai-tour-dismissed";
 const TOUR_STEPS = [
     {
         sel: "#profile",
-        title: "상단 커맨드 바 · 프로토콜 & 어댑터",
+        title: "HORAI 커맨드 바 · 프로토콜 & 어댑터",
         desc: "TCP / UDP / DDS 프로토콜을 전환하고 호스트 NIC 어댑터와 대상 주소를 지정해 바로 연결합니다. 우측 설정 버튼으로 프레이밍·DDS XML·최근 연결을 펼칠 수 있습니다.",
     },
     {
@@ -1601,14 +1609,14 @@ function renderTourStep() {
 
 function openTour(startAt = 0) {
     tourIdx = startAt;
-    byId("tour-dont-show").checked = localStorage.getItem(TOUR_KEY) === "1";
+    byId("tour-dont-show").checked = readPref(TOUR_KEY) === "1";
     byId("tour-layer").hidden = false;
     renderTourStep();
 }
 
 function closeTour() {
     if (byId("tour-dont-show").checked) localStorage.setItem(TOUR_KEY, "1");
-    else localStorage.removeItem(TOUR_KEY);
+    else { localStorage.removeItem(TOUR_KEY); localStorage.removeItem("sf-tour-dismissed"); }
     byId("tour-layer").hidden = true;
 }
 
@@ -1618,7 +1626,7 @@ byId("tour-prev").onclick = () => { if (tourIdx > 0) { tourIdx--; renderTourStep
 byId("tour-next").onclick = () => { if (tourIdx < TOUR_STEPS.length - 1) { tourIdx++; renderTourStep(); } else closeTour(); };
 byId("tour-dont-show").onchange = e => {
     if (e.target.checked) localStorage.setItem(TOUR_KEY, "1");
-    else localStorage.removeItem(TOUR_KEY);
+    else { localStorage.removeItem(TOUR_KEY); localStorage.removeItem("sf-tour-dismissed"); }
 };
 
 // Boot
@@ -1634,4 +1642,4 @@ renderStats();
 updatePause();
 renderInspector(null);
 requestAnimationFrame(updateAllSegThumbs);
-if (localStorage.getItem(TOUR_KEY) !== "1") setTimeout(() => openTour(0), 220);
+if (readPref(TOUR_KEY) !== "1") setTimeout(() => openTour(0), 220);

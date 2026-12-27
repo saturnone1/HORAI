@@ -1,5 +1,5 @@
 {
-  "workspace": "BenchScope",
+  "workspace": "통신 분석 워크벤치",
   "settings": "세션 설정",
   "transport": "전송 방식",
   "target": "대상 주소",
@@ -47,7 +47,7 @@
   "dirTx": "송신",
   "dirErr": "오류",
   "emptyIdleTitle": "연결 대기 중",
-  "emptyIdleBody": "상단 베젤에서 프로토콜(TCP/UDP/DDS)과 주소를 확인한 뒤 연결을 누르세요.",
+  "emptyIdleBody": "상단 커맨드 바에서 프로토콜(TCP/UDP/DDS)·어댑터·주소를 확인한 뒤 연결을 누르세요.",
   "emptyWaitTitle": "프레임 수신 대기 중",
   "emptyWaitBody": "우측 신호 송신기 또는 시나리오 실행기로 페이로드를 보내거나 응답을 기다립니다.",
   "noMatch": "일치하는 프레임 없음",

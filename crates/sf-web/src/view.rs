@@ -48,7 +48,7 @@ pub fn page() -> String {
         <head>
             <meta charset="utf-8"/>
             <meta name="viewport" content="width=device-width, initial-scale=1"/>
-            <title>{format!("Signal Forge — {}", t("workspace"))}</title>
+            <title>{format!("HORAI — {}", t("workspace"))}</title>
             <meta name="color-scheme" content="dark light"/>
             <meta name="theme-color" content="#0d0f12"/>
             <script src="/theme.js"></script>
@@ -63,7 +63,7 @@ pub fn page() -> String {
                 <header class="bezel">
                     <div class="brand">
                         <span class="brand-mark" inner_html=LOGO></span>
-                        <strong translate="no">"Signal Forge"</strong>
+                        <strong translate="no">"HORAI"</strong>
                     </div>
 
                     <fieldset id="profile" class="bezel-controls">

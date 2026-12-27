@@ -1,8 +1,8 @@
-# Signal Forge
+# HORAI
 
 [한국어](README.ko.md) · **English**
 
-> A workbench for publishing, subscribing and inspecting messages. It is being rewritten in Rust to cover DDS, MAK RTI (HLA), TCP and UDP; the working web application is the .NET version in [`legacy/`](legacy/README.md).
+> **HORAI** (formerly *Signal Forge*) — named after the Greek goddesses of order, seasons, and the rhythmic flow of time (*Eunomia, Dike, Eirene*). A communication-test workbench for publishing, subscribing, dissecting, and automating messages across TCP, UDP, RTI Connext DDS, and future MAK RTI (HLA). The legacy .NET application remains in [`legacy/`](legacy/README.md).
 
 ![Rust](https://img.shields.io/badge/Rust-rewrite%20in%20progress-B7410E)
 ![RTI Connext DDS](https://img.shields.io/badge/RTI%20Connext%20DDS-7.3.1-0F6CBD)
@@ -17,7 +17,7 @@
 | `crates/sf-udp` | Unicast and multicast, tested over loopback |
 | `crates/sf-dds` | Uses the Connext C API directly, without DDSClient. Types, topics and QoS come from XML with no code generation. One publish/subscribe round trip verified on Windows; needs the `connext` feature |
 | MAK RTI (HLA) | Deferred until a MAK RTI installation is available; design only |
-| UI, profiles, triggers | First vertical slice only: `cargo run -p sf-web` (Leptos page, TCP/UDP/DDS send and receive log). Profiles/triggers are not ported; use [`legacy/`](legacy/README.md) |
+| Web UI (`crates/sf-web`) | `cargo run -p sf-web` — Leptos web workbench with NIC selector, TCP framing / UDP MTU / DDS XML field form, ComAnalyzer HEX↔ASCII & Packet Builder with checksums, Wireshark 3-pane dissector & display filter, scenario builder/runner/recorder, and interactive tutorial tour |
 
 Design: [`docs/02-design.md`](docs/02-design.md) · Parity checklist: [`docs/01-legacy-analysis.md`](docs/01-legacy-analysis.md) (both Korean)
 

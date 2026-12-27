@@ -532,9 +532,9 @@ const isNumber = f => f.kind === "basic" && NUMERIC.test(f.type) && !f.sequence 
 const isPlain = f => !f.sequence && f.array_len === null;
 
 let schemaVersion = 0;
-async function loadServerSchema(xml, writer) {
+async function loadServerSchema({ xml, participant, writer }) {
     const version = ++schemaVersion;
-    const schema = await api("GET", "/dds/schema?" + new URLSearchParams({ file: xml, writer }));
+    const schema = await api("GET", "/dds/schema?" + new URLSearchParams({ file: xml, participant, writer }));
     if (version !== schemaVersion) throw new Error("DDS 설정이 변경되었습니다. 다시 연결하세요.");
     if (JSON.stringify(schema) !== JSON.stringify(ddsSchema)) applyDdsSchema(schema);
     else showBinding(schema.resolved_writer);
@@ -642,7 +642,7 @@ async function previewSchema(xml, name) {
     if (version === schemaVersion) applyDdsSchema(schema);
 }
 const loadSampleSchema = () => previewSchema(SAMPLE_DDS_XML, "샘플 스키마").catch(e => showError(e.message));
-for (const field of [setup.elements.xml, setup.elements.writer]) field.oninput = () => {
+for (const field of [setup.elements.xml, setup.elements.participant, setup.elements.writer]) field.oninput = () => {
     schemaVersion++;
     byId("dds-binding").textContent = "설정 변경됨 · XML 읽기로 Writer 설정을 확인하세요.";
 };
@@ -650,8 +650,8 @@ byId("dds-type-select").onchange = renderDdsFields;
 byId("dds-reset-fields").onclick = renderDdsFields;
 byId("dds-sample-xml").onclick = loadSampleSchema;
 byId("dds-load-xml").onclick = async () => {
-    const file = setup.elements.xml.value.trim();
-    try { await loadServerSchema(file, setup.elements.writer.value); showError(""); }
+    const { xml, participant, writer } = setup.elements;
+    try { await loadServerSchema({ xml: xml.value.trim(), participant: participant.value, writer: writer.value }); showError(""); }
     catch (e) { showError(`스키마 불러오기 실패 (${e.message})`, "서버 폴더에 .xml/.idl/.msg 파일이 없으면 [로컬 미리보기] 또는 [샘플]을 사용하세요."); }
 };
 byId("dds-xml-file").onchange = async e => {
@@ -1057,7 +1057,7 @@ function show(info, mine) {
     if (info.profile.transport === "dds" && !mine) {
         // Without a file name another client gave the XML itself, which only the session knows.
         applyDdsSchema({ source: info.profile.xml ? "서버 스키마" : "인라인 스키마", types: [], enums: [] });
-        if (info.profile.xml) loadServerSchema(info.profile.xml, info.profile.writer).then(idleOrActive, e => showError(e.message));
+        if (info.profile.xml) loadServerSchema(info.profile).then(idleOrActive, e => showError(e.message));
     }
     clearInspector(); openStream(); renderStats(info.stats); renderUptime();
     showError(info.error ? `${labels.failed} (${info.error})` : "", explain(info.error ?? ""));
@@ -1106,7 +1106,7 @@ setup.onsubmit = async e => {
     if (profile.transport === "tcp" && selectedAdapterIp() !== "0.0.0.0") profile.bind = `${selectedAdapterIp()}:0`;
     busy = true; render("busy");
     try {
-        if (profile.transport === "dds") await loadServerSchema(profile.xml, profile.writer);
+        if (profile.transport === "dds") await loadServerSchema(profile);
         const info = await api("POST", "/sessions", profile);
         busy = false; show(info, true); remember(profile);
     } catch (error) {

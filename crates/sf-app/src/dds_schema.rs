@@ -130,11 +130,37 @@ pub fn load(name: &str) -> Result<SchemaInfo> {
 
 /// Describes DDS schema text (`.xml`, `.idl`, or `.msg`); `source` is used for format detection and display.
 pub fn parse(text: &str, source: &str) -> Result<SchemaInfo> {
-    parse_for_writer(text, source, None)
+    parse_for_writer(text, source, None, None)
 }
 
-pub fn parse_for_writer(text: &str, source: &str, writer: Option<&str>) -> Result<SchemaInfo> {
+/// With a participant the domain and the writer are the ones a session with it gets, or an error
+/// that says what the schema has instead.
+pub fn parse_for_writer(
+    text: &str,
+    source: &str,
+    participant: Option<&str>,
+    writer: Option<&str>,
+) -> Result<SchemaInfo> {
     let schema = DdsXmlSchema::parse_schema(source, text)?;
+    let domain_id = match participant {
+        Some(participant) => schema.domain_in(participant)?,
+        None => schema.domain_id,
+    };
+    let resolved_writer = writer
+        .filter(|w| !w.trim().is_empty())
+        .map(|name| {
+            let binding = match participant {
+                Some(participant) => schema.writer_in(participant, name)?,
+                None => schema.resolve_writer(name),
+            };
+            Ok::<_, Error>(EndpointInfo {
+                name: name.into(),
+                topic: binding.topic,
+                type_name: binding.type_name,
+                qos: qos(&binding.qos),
+            })
+        })
+        .transpose()?;
     // The maps also hold short aliases of scoped names; the definition knows its full name.
     let mut types: Vec<_> = schema
         .structs
@@ -185,20 +211,12 @@ pub fn parse_for_writer(text: &str, source: &str, writer: Option<&str>) -> Resul
     Ok(SchemaInfo {
         source: source.to_owned(),
         format: schema.format.as_str(),
-        domain_id: schema.domain_id,
+        domain_id,
         types,
         enums,
         topics,
         writers: endpoints(schema.writers.iter()),
-        resolved_writer: writer.filter(|w| !w.trim().is_empty()).map(|name| {
-            let binding = schema.resolve_writer(name);
-            EndpointInfo {
-                name: name.into(),
-                topic: binding.topic,
-                type_name: binding.type_name,
-                qos: qos(&binding.qos),
-            }
-        }),
+        resolved_writer,
         readers: endpoints(schema.readers.iter()),
         qos_profiles,
         warnings: schema.warnings,
@@ -338,7 +356,7 @@ mod tests {
             };
         };
         "#;
-        let info = parse_for_writer(idl, "demo.idl", Some("demo::Telemetry")).unwrap();
+        let info = parse_for_writer(idl, "demo.idl", None, Some("demo::Telemetry")).unwrap();
         assert_eq!(info.format, "idl");
         assert_eq!(info.domain_id, 0);
         assert_eq!(info.types.len(), 1);

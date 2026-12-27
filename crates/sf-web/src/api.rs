@@ -671,6 +671,8 @@ fn check_xml_name(name: &str) -> ApiResult<()> {
 #[derive(Deserialize)]
 struct FileQuery {
     file: String,
+    /// Whose writer it is, and domain; without it names are looked up in the whole file.
+    participant: Option<String>,
     writer: Option<String>,
 }
 
@@ -680,7 +682,8 @@ async fn read_schema(Params(query): Params<FileQuery>) -> ApiResult<Json<SchemaI
     blocking(move || {
         let xml = dds_schema::read_file(&file)
             .map_err(|_| ApiError::not_found("DDS schema file", &file).field("file"))?;
-        parse_xml(&xml, &file, query.writer.as_deref())
+        let participant = query.participant.as_deref();
+        parse_xml(&xml, &file, participant, query.writer.as_deref())
     })
     .await?
 }
@@ -698,11 +701,16 @@ async fn parse_schema(
 ) -> ApiResult<Json<SchemaInfo>> {
     let xml = String::from_utf8(body.into())
         .map_err(|_| ApiError::bad("invalid_xml", "the body is not UTF-8"))?;
-    blocking(move || parse_xml(&xml, &query.source, None)).await?
+    blocking(move || parse_xml(&xml, &query.source, None, None)).await?
 }
 
-fn parse_xml(xml: &str, source: &str, writer: Option<&str>) -> ApiResult<Json<SchemaInfo>> {
-    let schema = dds_schema::parse_for_writer(xml, source, writer);
+fn parse_xml(
+    xml: &str,
+    source: &str,
+    participant: Option<&str>,
+    writer: Option<&str>,
+) -> ApiResult<Json<SchemaInfo>> {
+    let schema = dds_schema::parse_for_writer(xml, source, participant, writer);
     schema
         .map(Json)
         .map_err(|e| ApiError::bad("invalid_xml", e.to_string()))

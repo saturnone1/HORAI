@@ -73,6 +73,17 @@ pub struct EndpointBinding {
     pub qos: QosSpec,
 }
 
+/// A `<domain_participant>`, with what it inherits through `base_name`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParticipantDef {
+    /// `Library::Participant`
+    pub name: String,
+    /// The domain to join, or why it is not known.
+    pub domain: std::result::Result<u16, String>,
+    pub writers: Vec<EndpointBinding>,
+    pub readers: Vec<EndpointBinding>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SchemaFormat {
     #[default]
@@ -104,6 +115,8 @@ pub struct DdsXmlSchema {
     pub topics: HashMap<String, String>, // topic_name -> type_name
     pub writers: HashMap<String, EndpointBinding>,
     pub readers: HashMap<String, EndpointBinding>,
+    /// Every participant with only its own entities; see [`Self::writer_in`].
+    pub participants: Vec<ParticipantDef>,
     /// Honest diagnostics for unsupported or approximated constructs/annotations (e.g. `@key`, `@mutable`).
     pub warnings: Vec<String>,
 }
@@ -267,6 +280,8 @@ impl DdsXmlSchema {
             }
         }
 
+        let domains_id = schema.domain_id;
+
         // 2. Parse XML-App-Creation <domain_participant> -> <publisher>/<data_writer> & <subscriber>/<data_reader>
         for part in doc
             .descendants()
@@ -275,75 +290,20 @@ impl DdsXmlSchema {
             if let Some(id) = attr_trimmed(part, "domain_id").and_then(|v| v.parse().ok()) {
                 schema.domain_id = id;
             }
-            for pub_node in part
-                .children()
-                .filter(|c| c.is_element() && c.tag_name().name() == "publisher")
-            {
-                let pub_name = attr_trimmed(pub_node, "name").unwrap_or_default();
-                let pub_qos = parse_qos_node(pub_node);
-                for dw in pub_node
-                    .children()
-                    .filter(|c| c.is_element() && c.tag_name().name() == "data_writer")
-                {
-                    if let Some(wname) = attr_trimmed(dw, "name") {
-                        let full = if pub_name.is_empty() {
-                            wname.clone()
-                        } else {
-                            format!("{pub_name}::{wname}")
-                        };
-                        let topic = attr_trimmed(dw, "topic_ref").unwrap_or_else(|| wname.clone());
-                        let type_name = schema
-                            .topics
-                            .get(&topic)
-                            .cloned()
-                            .unwrap_or_else(|| topic.clone());
-                        let qos = merge_qos(&pub_qos, dw, &schema.qos_profiles);
-                        let binding = EndpointBinding {
-                            name: full.clone(),
-                            topic,
-                            type_name,
-                            qos,
-                        };
-                        schema.writers.insert(full, binding.clone());
-                        schema.writers.entry(wname).or_insert(binding);
-                    }
-                }
-            }
-            for sub_node in part
-                .children()
-                .filter(|c| c.is_element() && c.tag_name().name() == "subscriber")
-            {
-                let sub_name = attr_trimmed(sub_node, "name").unwrap_or_default();
-                let sub_qos = parse_qos_node(sub_node);
-                for dr in sub_node
-                    .children()
-                    .filter(|c| c.is_element() && c.tag_name().name() == "data_reader")
-                {
-                    if let Some(rname) = attr_trimmed(dr, "name") {
-                        let full = if sub_name.is_empty() {
-                            rname.clone()
-                        } else {
-                            format!("{sub_name}::{rname}")
-                        };
-                        let topic = attr_trimmed(dr, "topic_ref").unwrap_or_else(|| rname.clone());
-                        let type_name = schema
-                            .topics
-                            .get(&topic)
-                            .cloned()
-                            .unwrap_or_else(|| topic.clone());
-                        let qos = merge_qos(&sub_qos, dr, &schema.qos_profiles);
-                        let binding = EndpointBinding {
-                            name: full.clone(),
-                            topic,
-                            type_name,
-                            qos,
-                        };
-                        schema.readers.insert(full, binding.clone());
-                        schema.readers.entry(rname).or_insert(binding);
-                    }
+            let topic_type = |topic: &str| schema.topics.get(topic).cloned();
+            let writers = bindings(part, WRITERS, &topic_type, &schema.qos_profiles);
+            let readers = bindings(part, READERS, &topic_type, &schema.qos_profiles);
+            for (all, found) in [
+                (&mut schema.writers, writers),
+                (&mut schema.readers, readers),
+            ] {
+                for binding in found {
+                    all.insert(binding.name.clone(), binding.clone());
+                    all.entry(leaf(&binding.name).to_owned()).or_insert(binding);
                 }
             }
         }
+        schema.participants = participants(&doc, &schema, domains_id);
 
         Ok(schema)
     }
@@ -400,6 +360,247 @@ impl DdsXmlSchema {
         }
         self.resolve_writer(name)
     }
+
+    /// The participant that has to be told apart from others. `None` if the schema has at most
+    /// one: then its names are used whatever participant is asked for.
+    fn participant(&self, name: &str) -> Result<Option<&ParticipantDef>> {
+        if self.participants.len() < 2 {
+            return Ok(None);
+        }
+        pick(
+            &self.participants,
+            |p| &p.name,
+            name,
+            "participant",
+            "the XML",
+        )
+        .map(Some)
+    }
+
+    /// The writer of `participant` (`Library::Participant`). With several participants in the
+    /// schema both have to be declared; otherwise this is [`Self::resolve_writer`].
+    pub fn writer_in(&self, participant: &str, name: &str) -> Result<EndpointBinding> {
+        match self.participant(participant)? {
+            Some(p) => p.endpoint(&p.writers, name, "data writer"),
+            None => Ok(self.resolve_writer(name)),
+        }
+    }
+
+    /// Like [`Self::writer_in`], for a reader.
+    pub fn reader_in(&self, participant: &str, name: &str) -> Result<EndpointBinding> {
+        match self.participant(participant)? {
+            Some(p) => p.endpoint(&p.readers, name, "data reader"),
+            None => Ok(self.resolve_reader(name)),
+        }
+    }
+
+    /// The domain that `participant` joins.
+    pub fn domain_in(&self, participant: &str) -> Result<u16> {
+        match self.participant(participant)? {
+            Some(p) => p
+                .domain
+                .clone()
+                .map_err(|why| Error::Config(format!("participant '{}': {why}", p.name))),
+            None => Ok(self.domain_id),
+        }
+    }
+}
+
+impl ParticipantDef {
+    fn endpoint(&self, all: &[EndpointBinding], name: &str, kind: &str) -> Result<EndpointBinding> {
+        let place = format!("participant '{}'", self.name);
+        pick(all, |b| &b.name, name, kind, &place).cloned()
+    }
+}
+
+fn leaf(name: &str) -> &str {
+    name.rsplit("::").next().unwrap_or(name)
+}
+
+/// The item with this full name, or the only one with this short name.
+fn pick<'a, T>(
+    all: &'a [T],
+    name_of: impl Fn(&T) -> &str,
+    wanted: &str,
+    kind: &str,
+    place: &str,
+) -> Result<&'a T> {
+    let wanted = wanted.trim();
+    let mut found: Vec<&T> = all.iter().filter(|x| name_of(x) == wanted).collect();
+    if found.is_empty() {
+        found = all.iter().filter(|x| leaf(name_of(x)) == wanted).collect();
+    }
+    if let [one] = found[..] {
+        return Ok(one);
+    }
+    let problem = if found.is_empty() {
+        format!("no {kind}")
+    } else {
+        format!("several {kind}s")
+    };
+    let mut known: Vec<&str> = all.iter().map(name_of).collect();
+    known.sort_unstable();
+    let known = if known.is_empty() {
+        "none".to_owned()
+    } else {
+        known.join(", ")
+    };
+    Err(Error::Config(format!(
+        "{problem} '{wanted}' in {place}; it has: {known}"
+    )))
+}
+
+type Node<'a> = roxmltree::Node<'a, 'a>;
+
+/// The tags of a group and of the entities in it.
+const WRITERS: (&str, &str) = ("publisher", "data_writer");
+const READERS: (&str, &str) = ("subscriber", "data_reader");
+
+fn children<'a, 'i>(
+    node: roxmltree::Node<'a, 'i>,
+    tag: &'static str,
+) -> impl Iterator<Item = roxmltree::Node<'a, 'i>> {
+    node.children()
+        .filter(move |c| c.is_element() && c.tag_name().name() == tag)
+}
+
+/// The writers or readers declared directly in a participant.
+fn bindings(
+    participant: roxmltree::Node<'_, '_>,
+    (group_tag, tag): (&'static str, &'static str),
+    topic_type: &dyn Fn(&str) -> Option<String>,
+    profiles: &HashMap<String, QosSpec>,
+) -> Vec<EndpointBinding> {
+    let mut out = Vec::new();
+    for group in children(participant, group_tag) {
+        let group_name = attr_trimmed(group, "name").unwrap_or_default();
+        let group_qos = parse_qos_node(group);
+        for entity in children(group, tag) {
+            let Some(name) = attr_trimmed(entity, "name") else {
+                continue;
+            };
+            let topic = attr_trimmed(entity, "topic_ref").unwrap_or_else(|| name.clone());
+            out.push(EndpointBinding {
+                name: if group_name.is_empty() {
+                    name
+                } else {
+                    format!("{group_name}::{name}")
+                },
+                type_name: topic_type(&topic).unwrap_or_else(|| topic.clone()),
+                topic,
+                qos: merge_qos(&group_qos, entity, profiles),
+            });
+        }
+    }
+    out
+}
+
+/// Every named element with this tag, as `Library::Name`.
+fn in_libraries<'a>(
+    doc: &'a roxmltree::Document<'a>,
+    tag: &str,
+    library_tag: &str,
+) -> Vec<(String, Node<'a>)> {
+    doc.descendants()
+        .filter(|n| n.is_element() && n.tag_name().name() == tag)
+        .filter_map(|node| {
+            let name = attr_trimmed(node, "name")?;
+            let library = node
+                .parent()
+                .filter(|p| p.tag_name().name() == library_tag)
+                .and_then(|p| attr_trimmed(p, "name"));
+            let full = library.map_or(name.clone(), |library| format!("{library}::{name}"));
+            Some((full, node))
+        })
+        .collect()
+}
+
+/// `node` and what it inherits from through `base_name`, nearest first.
+fn with_bases<'a>(node: Node<'a>, all: &[(String, Node<'a>)], kind: &str) -> Vec<Node<'a>> {
+    let mut chain = vec![node];
+    while let Some(base) = attr_trimmed(chain[chain.len() - 1], "base_name") {
+        match pick(all, |(name, _)| name, &base, kind, "the XML") {
+            Ok((_, base)) if !chain.contains(base) => chain.push(*base),
+            _ => break,
+        }
+    }
+    chain
+}
+
+/// The first of these elements that has the attribute says what it is.
+fn first_attr(chain: &[Node<'_>], name: &str) -> Option<String> {
+    chain.iter().find_map(|node| attr_trimmed(*node, name))
+}
+
+fn domain_number(text: &str) -> std::result::Result<u16, String> {
+    text.parse()
+        .map_err(|_| format!("domain_id '{text}' is not a domain number"))
+}
+
+/// Reads every participant by itself: its own domain, the topics of that domain, and only its
+/// own writers and readers. `default_domain` is for one that names no domain at all.
+fn participants(
+    doc: &roxmltree::Document<'_>,
+    schema: &DdsXmlSchema,
+    default_domain: u16,
+) -> Vec<ParticipantDef> {
+    let all = in_libraries(doc, "domain_participant", "domain_participant_library");
+    let domains = in_libraries(doc, "domain", "domain_library");
+    // Also by full name, because two libraries may have a profile with the same short one.
+    let mut profiles = schema.qos_profiles.clone();
+    for (name, node) in in_libraries(doc, "qos_profile", "qos_library") {
+        profiles.insert(name, parse_qos_node(node));
+    }
+    all.iter()
+        .map(|(name, node)| {
+            let chain = with_bases(*node, &all, "participant");
+            let domain = first_attr(&chain, "domain_ref")
+                .map(|wanted| pick(&domains, |(name, _)| name, &wanted, "domain", "the XML"));
+            // Topics of the participant itself, then those of its domain, then any.
+            let mut places = chain.clone();
+            if let Some(Ok((_, node))) = &domain {
+                places.extend(with_bases(*node, &domains, "domain"));
+            }
+            let domain = match (first_attr(&chain, "domain_id"), domain) {
+                (Some(id), _) => domain_number(&id),
+                (None, Some(Ok((_, node)))) => {
+                    let chain = with_bases(*node, &domains, "domain");
+                    first_attr(&chain, "domain_id").map_or(Ok(0), |id| domain_number(&id))
+                }
+                (None, Some(Err(Error::Config(why)))) => Err(why),
+                (None, Some(Err(why))) => Err(why.to_string()),
+                (None, None) => Ok(default_domain),
+            };
+            let topic_type = |topic: &str| {
+                let mut topics = places.iter().flat_map(|place| children(*place, "topic"));
+                topics
+                    .find(|t| attr_trimmed(*t, "name").as_deref() == Some(topic))
+                    .and_then(|t| {
+                        attr_trimmed(t, "register_type_ref")
+                            .or_else(|| attr_trimmed(t, "type_name"))
+                    })
+                    .or_else(|| schema.topics.get(topic).cloned())
+            };
+            let entities = |tags| {
+                let mut out: Vec<EndpointBinding> = Vec::new();
+                for part in &chain {
+                    for binding in bindings(*part, tags, &topic_type, &profiles) {
+                        // A nearer declaration replaces an inherited one.
+                        if !out.iter().any(|b| b.name == binding.name) {
+                            out.push(binding);
+                        }
+                    }
+                }
+                out
+            };
+            ParticipantDef {
+                name: name.clone(),
+                domain,
+                writers: entities(WRITERS),
+                readers: entities(READERS),
+            }
+        })
+        .collect()
 }
 
 fn detect_format(source_name: &str, content: &str) -> SchemaFormat {
@@ -550,4 +751,109 @@ fn child_text(node: roxmltree::Node<'_, '_>, tag: &str) -> Option<String> {
         .find(|c| c.is_element() && c.tag_name().name() == tag)
         .and_then(|c| c.text())
         .map(|s| s.trim().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `L::A` and `L::B` have equal names; `L::C` inherits from `L::B`.
+    const TWINS: &str = r#"<dds>
+      <types><struct name="T"/><struct name="U"/></types>
+      <qos_library name="Q"><qos_profile name="Same"><datawriter_qos><reliability><kind>BEST_EFFORT_RELIABILITY_QOS</kind></reliability></datawriter_qos></qos_profile></qos_library>
+      <qos_library name="Z"><qos_profile name="Same"><datawriter_qos><durability><kind>TRANSIENT_LOCAL_DURABILITY_QOS</kind></durability></datawriter_qos></qos_profile></qos_library>
+      <domain_library name="D">
+        <domain name="One" domain_id="1"><topic name="Top" register_type_ref="T"/></domain>
+        <domain name="Two" domain_id="2"><topic name="Top" register_type_ref="U"/><topic name="Two" register_type_ref="U"/></domain>
+        <domain name="Sub" base_name="D::Two"/>
+      </domain_library>
+      <domain_participant_library name="L">
+        <domain_participant name="A" domain_ref="D::One">
+          <publisher name="P"><data_writer name="W" topic_ref="Top"><datawriter_qos base_name="Q::Same"/></data_writer></publisher>
+          <subscriber name="S"><data_reader name="R" topic_ref="Top"/><data_reader name="OnlyA" topic_ref="Top"/></subscriber>
+        </domain_participant>
+        <domain_participant name="B" domain_ref="D::Sub">
+          <publisher name="P"><data_writer name="W" topic_ref="Top"><datawriter_qos base_name="Z::Same"/></data_writer></publisher>
+          <publisher name="P2"><data_writer name="W" topic_ref="Two"/></publisher>
+          <subscriber name="S"><data_reader name="R" topic_ref="Two"/></subscriber>
+        </domain_participant>
+        <domain_participant name="C" base_name="L::B" domain_id="3">
+          <subscriber name="S"><data_reader name="R" topic_ref="Top"/></subscriber>
+        </domain_participant>
+        <domain_participant name="Lost" domain_ref="D::Nope"/>
+      </domain_participant_library>
+    </dds>"#;
+
+    #[test]
+    fn equal_names_are_resolved_inside_the_participant() {
+        let schema = DdsXmlSchema::parse_str(TWINS).unwrap();
+        let writer = |participant| {
+            let w = schema.writer_in(participant, "P::W").unwrap();
+            (w.topic, w.type_name, w.qos.reliability, w.qos.durability)
+        };
+        let reader = |participant| {
+            let r = schema.reader_in(participant, "S::R").unwrap();
+            (r.topic, r.type_name)
+        };
+        let (best, reliable) = (ReliabilityKind::BestEffort, ReliabilityKind::Reliable);
+        let (volatile, local) = (DurabilityKind::Volatile, DurabilityKind::TransientLocal);
+        let top = |t: &str| ("Top".to_owned(), t.to_owned());
+        assert_eq!(writer("L::A"), ("Top".into(), "T".into(), best, volatile));
+        for name in ["L::B", "B", " L::B ", "L::C"] {
+            assert_eq!(writer(name), ("Top".into(), "U".into(), reliable, local));
+        }
+        assert_eq!(reader("L::A"), top("T"));
+        assert_eq!(reader("L::B"), ("Two".into(), "U".into()));
+        assert_eq!(reader("L::C"), top("U"));
+        for (name, id) in [("L::A", 1), ("L::B", 2), ("L::C", 3)] {
+            assert_eq!(schema.domain_in(name).unwrap(), id);
+        }
+        // A short name will do while it is the only one.
+        assert_eq!(schema.writer_in("L::A", "W").unwrap().name, "P::W");
+    }
+
+    #[test]
+    fn unknown_names_are_refused_with_the_ones_that_exist() {
+        let schema = DdsXmlSchema::parse_str(TWINS).unwrap();
+        let writer = |p: &str, name: &str| schema.writer_in(p, name).unwrap_err().to_string();
+        let error = writer("L::X", "P::W");
+        assert!(
+            error.contains("no participant 'L::X' in the XML; it has: L::A, L::B, L::C, L::Lost"),
+            "{error}"
+        );
+        assert!(schema.domain_in("").is_err());
+        let error = writer("L::B", "P::X");
+        assert!(
+            error.contains("no data writer 'P::X' in participant 'L::B'; it has: P2::W, P::W"),
+            "{error}"
+        );
+        assert!(writer("L::B", "W").contains("several data writers"));
+        assert!(writer("L::Lost", "P::W").contains("it has: none"));
+        // Declared, but in another participant.
+        let error = schema.reader_in("L::B", "S::OnlyA").unwrap_err();
+        assert!(error.to_string().contains("it has: S::R"), "{error}");
+        let error = schema.domain_in("L::Lost").unwrap_err().to_string();
+        assert!(
+            error.contains("no domain 'D::Nope' in the XML; it has: D::One, D::Sub, D::Two"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn one_participant_or_none_accepts_any_name() {
+        let head = r#"<dds><types><struct name="T"/></types><domain_library name="D"><domain name="D" domain_id="5"><topic name="Top" register_type_ref="T"/></domain></domain_library>"#;
+        let one = r#"<domain_participant_library name="L"><domain_participant name="A" domain_ref="D::D"><publisher name="P"><data_writer name="W" topic_ref="Top"/></publisher></domain_participant></domain_participant_library>"#;
+        for (body, topic) in [("", "W"), (one, "Top")] {
+            let schema = DdsXmlSchema::parse_str(&format!("{head}{body}</dds>")).unwrap();
+            for participant in ["L::A", "App::Node", ""] {
+                assert_eq!(schema.domain_in(participant).unwrap(), 5);
+                let writer = schema.writer_in(participant, "P::W").unwrap();
+                assert_eq!(writer, schema.resolve_writer("P::W"));
+                assert_eq!(writer.topic, topic);
+                // The name of a topic instead of a reader.
+                let reader = schema.reader_in(participant, "Top").unwrap();
+                assert_eq!((&*reader.topic, &*reader.type_name), ("Top", "T"));
+            }
+        }
+    }
 }

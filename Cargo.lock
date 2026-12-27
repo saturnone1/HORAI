@@ -1615,11 +1615,13 @@ name = "sf-web"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "futures-util",
  "leptos",
  "serde",
  "serde_json",
  "sf-app",
  "tokio",
+ "tokio-tungstenite",
 ]
 
 [[package]]

@@ -139,19 +139,7 @@ pub struct RtpsTransport {
 
 impl RtpsTransport {
     pub fn open(cfg: DdsConfig) -> Result<Self> {
-        let schema = if cfg.xml_path.is_file() {
-            DdsXmlSchema::parse_file(&cfg.xml_path)?
-        } else {
-            let fallback = std::path::Path::new("legacy/samples/dds").join(&cfg.xml_path);
-            if fallback.is_file() {
-                DdsXmlSchema::parse_file(&fallback)?
-            } else {
-                return Err(Error::Config(format!(
-                    "DDS XML file not found: '{}'",
-                    cfg.xml_path.display()
-                )));
-            }
-        };
+        let schema = DdsXmlSchema::parse_file(&crate::resolve_xml_path(&cfg.xml_path)?)?;
 
         let factory = DomainParticipantFactory::get_instance();
         let participant = factory

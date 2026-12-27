@@ -11,10 +11,12 @@
 //! Entity naming follows RTI XML App Creation: a participant is `Library::Participant`,
 //! writers/readers are `Publisher::Writer` / `Subscriber::Reader` inside that participant.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use sf_core::{Capabilities, Discovery, QosModel, TimeDomain, TransportKind, TypeModel};
+use sf_core::{
+    Capabilities, Discovery, Error, QosModel, Result, TimeDomain, TransportKind, TypeModel,
+};
 
 pub mod cdr;
 pub mod rtps;
@@ -32,6 +34,15 @@ pub struct DdsConfig {
     /// Reader names (`Subscriber::Reader`) polled for incoming samples.
     #[serde(default)]
     pub readers: Vec<String>,
+}
+
+/// Finds the XML file for a configured path: as given, else among the bundled samples. Every
+/// reader of the file uses this, so what is shown is what a session opens.
+pub fn resolve_xml_path(path: &Path) -> Result<PathBuf> {
+    [path.to_owned(), Path::new("legacy/samples/dds").join(path)]
+        .into_iter()
+        .find(|candidate| candidate.is_file())
+        .ok_or_else(|| Error::Config(format!("DDS XML file not found: '{}'", path.display())))
 }
 
 pub fn capabilities() -> Capabilities {

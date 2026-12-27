@@ -447,6 +447,7 @@ function tokenizeFilter(str) {
         }
         let w = "";
         while (i < str.length && !/[\s()!&|=<>]/.test(str[i])) w += str[i++];
+        if (!w) throw new Error(`'${str[i]}' 하나만으로는 연산자가 아닙니다`);
         const low = w.toLowerCase();
         if (low === "and") tokens.push({ t: "AND" });
         else if (low === "or") tokens.push({ t: "OR" });

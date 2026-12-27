@@ -13,6 +13,7 @@ use axum::{
 };
 use serde_json::{json, Value};
 use sf_app::{
+    dds_schema,
     manager::{Page, RecordBody, SendError, SendRequest, SessionHandle, SessionManager, Ticket},
     Profile, Sample,
 };
@@ -102,7 +103,7 @@ async fn serve_session(mut socket: WebSocket, manager: Arc<SessionManager>) {
     let opened = tokio::task::spawn_blocking(move || {
         // Only local, operator-provisioned XML files. No URLs, absolute paths or traversal.
         match &profile {
-            Profile::Dds { xml, .. } if !valid_xml_name(xml) => Err("xml".to_owned()),
+            Profile::Dds { xml, .. } if !dds_schema::valid_file_name(xml) => Err("xml".to_owned()),
             _ => owner.open(profile).map_err(|e| e.to_string()),
         }
     })
@@ -224,6 +225,7 @@ async fn forward(
                 count,
                 to,
                 data,
+                ..
             } => {
                 if !answers(req_id, due) {
                     continue;
@@ -293,31 +295,18 @@ struct XmlQuery {
     file: String,
 }
 
-fn valid_xml_name(name: &str) -> bool {
-    name.ends_with(".xml")
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
-}
-
 async fn read_dds_xml(Query(q): Query<XmlQuery>) -> Response {
-    if !valid_xml_name(&q.file) {
+    if !dds_schema::valid_file_name(&q.file) {
         return (StatusCode::BAD_REQUEST, "invalid xml filename").into_response();
     }
-    let candidates = [
-        std::path::PathBuf::from(&q.file),
-        std::path::PathBuf::from("legacy/samples/dds").join(&q.file),
-    ];
-    for path in candidates {
-        if let Ok(content) = std::fs::read_to_string(&path) {
-            return (
-                [(header::CONTENT_TYPE, "application/xml; charset=utf-8")],
-                content,
-            )
-                .into_response();
-        }
+    match dds_schema::read_file(&q.file) {
+        Ok(content) => (
+            [(header::CONTENT_TYPE, "application/xml; charset=utf-8")],
+            content,
+        )
+            .into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, "xml not found").into_response(),
     }
-    (StatusCode::NOT_FOUND, "xml not found").into_response()
 }
 
 async fn list_interfaces() -> impl IntoResponse {

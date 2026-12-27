@@ -1,6 +1,7 @@
-//! Checksum calculators and OS network interface enumeration.
+//! Packet builder, checksums and OS network interface enumeration.
 
-use serde::Serialize;
+use crate::{parse_hex, Data};
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -112,6 +113,240 @@ pub fn crc16_ccitt(bytes: &[u8]) -> u16 {
     crc
 }
 
+/// One checksum implementation for building, attaching and showing. The names match the UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Checksum {
+    Sum8,
+    Sum16,
+    Xor,
+    /// CRC-16/MODBUS
+    Crc16m,
+    /// CRC-16/CCITT-FALSE
+    Crc16c,
+}
+
+impl Checksum {
+    pub const ALL: [Self; 5] = [
+        Self::Sum8,
+        Self::Sum16,
+        Self::Xor,
+        Self::Crc16m,
+        Self::Crc16c,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Sum8 => "Sum8",
+            Self::Sum16 => "Sum16",
+            Self::Xor => "XOR (BCC)",
+            Self::Crc16m => "CRC16-Modbus",
+            Self::Crc16c => "CRC16-CCITT",
+        }
+    }
+
+    /// The checksum in wire order: big endian, except Modbus which is little endian.
+    pub fn compute(self, bytes: &[u8]) -> Vec<u8> {
+        match self {
+            Self::Sum8 => vec![sum8(bytes)],
+            Self::Sum16 => sum16(bytes).to_be_bytes().to_vec(),
+            Self::Xor => vec![xor_bcc(bytes)],
+            Self::Crc16m => crc16_modbus(bytes).to_le_bytes().to_vec(),
+            Self::Crc16c => crc16_ccitt(bytes).to_be_bytes().to_vec(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IntType {
+    U8,
+    U16be,
+    U16le,
+    U32be,
+    U32le,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum IntValue {
+    Number(i64),
+    /// Decimal or `0x` hexadecimal.
+    Text(String),
+}
+
+/// One building block of a packet, in the JSON shape the UI uses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Block {
+    /// HEX (`"02"`, `"0d 0a"`) or a name (`"STX"`, `"CRLF"`). HEX wins where both would fit.
+    Ctrl {
+        ctrl: String,
+        #[serde(default)]
+        label: Option<String>,
+    },
+    Hex {
+        val: String,
+        #[serde(default)]
+        label: Option<String>,
+    },
+    /// Negative values are stored as two's complement.
+    Int {
+        #[serde(rename = "intType")]
+        int_type: IntType,
+        val: IntValue,
+        #[serde(default)]
+        label: Option<String>,
+    },
+    Str {
+        val: String,
+        #[serde(default)]
+        label: Option<String>,
+    },
+}
+
+/// Where a named part lies in the payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Span {
+    pub name: String,
+    pub offset: usize,
+    pub len: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Packet {
+    #[serde(flatten)]
+    pub data: Data,
+    /// The blocks in order, then the checksum if one was attached.
+    pub spans: Vec<Span>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, thiserror::Error)]
+#[error("block {block}: {message}")]
+pub struct PacketError {
+    /// Zero-based index of the offending block.
+    pub block: usize,
+    pub message: String,
+}
+
+const CONTROL_CODES: [(&str, &[u8]); 21] = [
+    ("NUL", &[0x00]),
+    ("SOH", &[0x01]),
+    ("STX", &[0x02]),
+    ("ETX", &[0x03]),
+    ("EOT", &[0x04]),
+    ("ENQ", &[0x05]),
+    ("ACK", &[0x06]),
+    ("BEL", &[0x07]),
+    ("BS", &[0x08]),
+    ("TAB", &[0x09]),
+    ("LF", &[0x0a]),
+    ("VT", &[0x0b]),
+    ("FF", &[0x0c]),
+    ("CR", &[0x0d]),
+    ("CRLF", &[0x0d, 0x0a]),
+    ("NAK", &[0x15]),
+    ("SYN", &[0x16]),
+    ("ETB", &[0x17]),
+    ("CAN", &[0x18]),
+    ("ESC", &[0x1b]),
+    ("DEL", &[0x7f]),
+];
+
+impl Block {
+    fn name(&self) -> String {
+        let (label, kind) = match self {
+            Self::Ctrl { label, .. } => (label, "CTRL"),
+            Self::Hex { label, .. } => (label, "HEX"),
+            Self::Int { label, .. } => (label, "INT"),
+            Self::Str { label, .. } => (label, "STR"),
+        };
+        label.clone().unwrap_or_else(|| kind.to_owned())
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Ctrl { ctrl, .. } => parse_hex(ctrl)
+                .ok()
+                .or_else(|| {
+                    CONTROL_CODES
+                        .iter()
+                        .find(|(name, _)| name.eq_ignore_ascii_case(ctrl.trim()))
+                        .map(|(_, bytes)| bytes.to_vec())
+                })
+                .ok_or_else(|| format!("unknown control code '{ctrl}'")),
+            Self::Hex { val, .. } if val.trim().is_empty() => Ok(vec![]),
+            Self::Hex { val, .. } => parse_hex(val).map_err(|_| format!("invalid hex '{val}'")),
+            Self::Str { val, .. } => Ok(val.as_bytes().to_vec()),
+            Self::Int { int_type, val, .. } => int_bytes(*int_type, val),
+        }
+    }
+}
+
+fn int_bytes(int_type: IntType, value: &IntValue) -> Result<Vec<u8>, String> {
+    let n = match value {
+        IntValue::Number(n) => *n,
+        IntValue::Text(text) => {
+            let text = text.trim();
+            let hex = text.strip_prefix("0x").or(text.strip_prefix("0X"));
+            hex.map_or_else(|| text.parse(), |hex| i64::from_str_radix(hex, 16))
+                .map_err(|_| format!("invalid integer '{text}'"))?
+        }
+    };
+    let bits = match int_type {
+        IntType::U8 => 8,
+        IntType::U16be | IntType::U16le => 16,
+        IntType::U32be | IntType::U32le => 32,
+    };
+    if n < -(1i64 << (bits - 1)) || n >= 1i64 << bits {
+        return Err(format!("{n} does not fit in {bits} bits"));
+    }
+    // In range, so truncation keeps the value or its two's complement.
+    Ok(match int_type {
+        IntType::U8 => vec![n as u8],
+        IntType::U16be => (n as u16).to_be_bytes().to_vec(),
+        IntType::U16le => (n as u16).to_le_bytes().to_vec(),
+        IntType::U32be => (n as u32).to_be_bytes().to_vec(),
+        IntType::U32le => (n as u32).to_le_bytes().to_vec(),
+    })
+}
+
+/// Assembles `blocks` and attaches `checksum` over all of them.
+pub fn build(blocks: &[Block], checksum: Option<Checksum>) -> Result<Packet, PacketError> {
+    let mut bytes = Vec::new();
+    let mut spans = Vec::new();
+    for (index, block) in blocks.iter().enumerate() {
+        let part = block.bytes().map_err(|message| PacketError {
+            block: index,
+            message,
+        })?;
+        spans.push(Span {
+            name: block.name(),
+            offset: bytes.len(),
+            len: part.len(),
+        });
+        bytes.extend(part);
+    }
+    attach(&mut bytes, &mut spans, checksum);
+    Ok(Packet {
+        data: bytes.into(),
+        spans,
+    })
+}
+
+/// Appends `checksum` to `bytes` and names its position.
+pub(crate) fn attach(bytes: &mut Vec<u8>, spans: &mut Vec<Span>, checksum: Option<Checksum>) {
+    if let Some(checksum) = checksum {
+        let value = checksum.compute(bytes);
+        spans.push(Span {
+            name: checksum.label().to_owned(),
+            offset: bytes.len(),
+            len: value.len(),
+        });
+        bytes.extend(value);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,5 +366,96 @@ mod tests {
         let ifaces = list_interfaces();
         assert!(ifaces.iter().any(|i| i.ip == "0.0.0.0"));
         assert!(ifaces.iter().any(|i| i.ip == "127.0.0.1" && i.is_loopback));
+    }
+}
+
+#[cfg(test)]
+mod builder_tests {
+    use super::*;
+
+    fn blocks(json: &str) -> Vec<Block> {
+        serde_json::from_str(json).unwrap()
+    }
+
+    /// The default blocks of the UI, in the JSON the UI uses.
+    const UI_BLOCKS: &str = r#"[
+        {"kind":"ctrl","ctrl":"02","label":"STX"},
+        {"kind":"int","intType":"u16be","val":"1","label":"MsgId"},
+        {"kind":"str","val":"SIG","label":"Payload"},
+        {"kind":"hex","val":""},
+        {"kind":"ctrl","ctrl":"etx"}
+    ]"#;
+
+    #[test]
+    fn assembles_blocks_and_attaches_the_checksum_once() {
+        let packet = build(&blocks(UI_BLOCKS), Some(Checksum::Crc16m)).unwrap();
+        let body = [0x02, 0x00, 0x01, b'S', b'I', b'G', 0x03];
+        let crc = crc16_modbus(&body);
+        assert_eq!(packet.data.bytes()[..7], body);
+        assert_eq!(packet.data.bytes()[7..], crc.to_le_bytes());
+        let spans: Vec<_> = packet
+            .spans
+            .iter()
+            .map(|s| (s.name.as_str(), s.offset, s.len))
+            .collect();
+        assert_eq!(
+            spans,
+            [
+                ("STX", 0, 1),
+                ("MsgId", 1, 2),
+                ("Payload", 3, 3),
+                ("HEX", 6, 0),
+                ("CTRL", 6, 1),
+                ("CRC16-Modbus", 7, 2)
+            ]
+        );
+        assert_eq!(build(&blocks(UI_BLOCKS), None).unwrap().data.bytes(), body);
+    }
+
+    #[test]
+    fn integers_cover_every_width_and_order() {
+        for (int_type, value, expected) in [
+            ("u8", "255", vec![0xff]),
+            ("u8", "-1", vec![0xff]),
+            ("u16be", "0x1234", vec![0x12, 0x34]),
+            ("u16le", "4660", vec![0x34, 0x12]),
+            ("u32be", "4294967295", vec![0xff; 4]),
+            ("u32le", "1", vec![1, 0, 0, 0]),
+        ] {
+            let json = format!(r#"[{{"kind":"int","intType":"{int_type}","val":"{value}"}}]"#);
+            assert_eq!(build(&blocks(&json), None).unwrap().data.bytes(), expected);
+        }
+        let number = blocks(r#"[{"kind":"int","intType":"u8","val":7}]"#);
+        assert_eq!(build(&number, None).unwrap().data.bytes(), [7]);
+    }
+
+    #[test]
+    fn bad_blocks_are_reported_by_index() {
+        for bad in [
+            r#"{"kind":"int","intType":"u8","val":"256"}"#,
+            r#"{"kind":"int","intType":"u8","val":"-129"}"#,
+            r#"{"kind":"int","intType":"u8","val":"x"}"#,
+            r#"{"kind":"hex","val":"abc"}"#,
+            r#"{"kind":"ctrl","ctrl":"nope"}"#,
+        ] {
+            let json = format!(r#"[{{"kind":"str","val":"ok"}},{bad}]"#);
+            assert_eq!(build(&blocks(&json), None).unwrap_err().block, 1, "{bad}");
+        }
+    }
+
+    #[test]
+    fn checksums_use_wire_order() {
+        let data = b"123456789";
+        let expected: [(&str, &[u8]); 5] = [
+            ("sum8", &[0xdd]),
+            ("sum16", &[0x01, 0xdd]),
+            ("xor", &[0x31]),
+            ("crc16m", &[0x37, 0x4b]),
+            ("crc16c", &[0x29, 0xb1]),
+        ];
+        for (checksum, (name, bytes)) in Checksum::ALL.into_iter().zip(expected) {
+            assert_eq!(serde_json::to_value(checksum).unwrap(), name);
+            assert_eq!(checksum.compute(data), bytes);
+        }
     }
 }

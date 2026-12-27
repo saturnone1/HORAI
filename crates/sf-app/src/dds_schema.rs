@@ -1,0 +1,291 @@
+//! DDS XML as structured data: types with their fields, topics, endpoints and QoS.
+
+use serde::Serialize;
+use serde_json::{json, Map, Value};
+use sf_core::{Error, Result};
+use sf_dds::xml_schema::{
+    DdsXmlSchema, DurabilityKind, EndpointBinding, HistoryKind, MemberDef, QosSpec,
+    ReliabilityKind, StructDef,
+};
+use std::path::Path;
+
+/// Values generated for one sample. Nested types multiply, and files come from outside.
+const MAX_SAMPLE_VALUES: usize = 5000;
+const MAX_SAMPLE_DEPTH: usize = 16;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EnumValue {
+    pub name: String,
+    pub value: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EnumInfo {
+    pub name: String,
+    pub values: Vec<EnumValue>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FieldKind {
+    Basic,
+    Enum,
+    Struct,
+    /// Refers to a type the file does not define.
+    Unresolved,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FieldInfo {
+    pub name: String,
+    pub kind: FieldKind,
+    /// `uint16`, or the full name of the enum or struct.
+    #[serde(rename = "type")]
+    pub type_name: String,
+    pub sequence: bool,
+    pub array_len: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TypeInfo {
+    pub name: String,
+    pub fields: Vec<FieldInfo>,
+    /// A valid message to start from.
+    pub sample: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TopicInfo {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub type_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct QosInfo {
+    pub reliability: &'static str,
+    pub durability: &'static str,
+    /// `None` keeps all samples.
+    pub history_depth: Option<i32>,
+    pub partitions: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct QosProfileInfo {
+    pub name: String,
+    #[serde(flatten)]
+    pub qos: QosInfo,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EndpointInfo {
+    /// Usable as `writer` or `reader` in a DDS profile.
+    pub name: String,
+    pub topic: String,
+    #[serde(rename = "type")]
+    pub type_name: String,
+    pub qos: QosInfo,
+}
+
+/// All lists are sorted by name.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SchemaInfo {
+    pub source: String,
+    pub domain_id: u16,
+    pub types: Vec<TypeInfo>,
+    pub enums: Vec<EnumInfo>,
+    pub topics: Vec<TopicInfo>,
+    pub writers: Vec<EndpointInfo>,
+    pub readers: Vec<EndpointInfo>,
+    pub qos_profiles: Vec<QosProfileInfo>,
+}
+
+/// Clients may only name operator-provisioned files: no directories, URLs or traversal.
+pub fn valid_file_name(name: &str) -> bool {
+    name.ends_with(".xml")
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+/// Reads the file a DDS session with the same `xml` would use.
+pub fn read_file(name: &str) -> Result<String> {
+    if !valid_file_name(name) {
+        return Err(Error::Config("invalid xml filename".into()));
+    }
+    Ok(std::fs::read_to_string(sf_dds::resolve_xml_path(
+        Path::new(name),
+    )?)?)
+}
+
+pub fn load(name: &str) -> Result<SchemaInfo> {
+    parse(&read_file(name)?, name)
+}
+
+/// Describes XML text; `source` is only a label.
+pub fn parse(xml: &str, source: &str) -> Result<SchemaInfo> {
+    let schema = DdsXmlSchema::parse_str(xml)?;
+    // The maps also hold short aliases of scoped names; the definition knows its full name.
+    let mut types: Vec<_> = schema
+        .structs
+        .iter()
+        .filter(|(key, def)| **key == def.name)
+        .map(|(_, def)| TypeInfo {
+            name: def.name.clone(),
+            fields: def.members.iter().map(|m| field(&schema, m)).collect(),
+            sample: sample(&schema, def, 0, &mut MAX_SAMPLE_VALUES.clone()),
+        })
+        .collect();
+    types.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut enums: Vec<_> = schema
+        .enums
+        .iter()
+        .filter(|(key, def)| **key == def.name)
+        .map(|(_, def)| EnumInfo {
+            name: def.name.clone(),
+            values: def
+                .values
+                .iter()
+                .map(|(name, value)| EnumValue {
+                    name: name.clone(),
+                    value: *value,
+                })
+                .collect(),
+        })
+        .collect();
+    enums.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut topics: Vec<_> = schema
+        .topics
+        .iter()
+        .map(|(name, type_name)| TopicInfo {
+            name: name.clone(),
+            type_name: type_name.clone(),
+        })
+        .collect();
+    topics.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut qos_profiles: Vec<_> = schema
+        .qos_profiles
+        .iter()
+        .map(|(name, spec)| QosProfileInfo {
+            name: name.clone(),
+            qos: qos(spec),
+        })
+        .collect();
+    qos_profiles.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(SchemaInfo {
+        source: source.to_owned(),
+        domain_id: schema.domain_id,
+        types,
+        enums,
+        topics,
+        writers: endpoints(schema.writers.iter()),
+        readers: endpoints(schema.readers.iter()),
+        qos_profiles,
+    })
+}
+
+fn endpoints<'a>(
+    bindings: impl Iterator<Item = (&'a String, &'a EndpointBinding)>,
+) -> Vec<EndpointInfo> {
+    let mut out: Vec<_> = bindings
+        .filter(|(key, binding)| **key == binding.name)
+        .map(|(_, binding)| EndpointInfo {
+            name: binding.name.clone(),
+            topic: binding.topic.clone(),
+            type_name: binding.type_name.clone(),
+            qos: qos(&binding.qos),
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+fn qos(spec: &QosSpec) -> QosInfo {
+    QosInfo {
+        reliability: match spec.reliability {
+            ReliabilityKind::BestEffort => "best_effort",
+            ReliabilityKind::Reliable => "reliable",
+        },
+        durability: match spec.durability {
+            DurabilityKind::Volatile => "volatile",
+            DurabilityKind::TransientLocal => "transient_local",
+            DurabilityKind::Transient => "transient",
+            DurabilityKind::Persistent => "persistent",
+        },
+        history_depth: match spec.history {
+            HistoryKind::KeepLast(depth) => Some(depth),
+            HistoryKind::KeepAll => None,
+        },
+        partitions: spec.partitions.clone(),
+    }
+}
+
+fn field(schema: &DdsXmlSchema, member: &MemberDef) -> FieldInfo {
+    let (kind, type_name) = match (member.kind.as_str(), &member.non_basic) {
+        ("nonBasic", target) => {
+            let target = target.as_deref().unwrap_or_default();
+            if let Some(def) = schema.resolve_enum(target) {
+                (FieldKind::Enum, def.name.clone())
+            } else if let Some(def) = schema.resolve_struct(target) {
+                (FieldKind::Struct, def.name.clone())
+            } else {
+                (FieldKind::Unresolved, target.to_owned())
+            }
+        }
+        (basic, _) => (FieldKind::Basic, basic.to_owned()),
+    };
+    FieldInfo {
+        name: member.name.clone(),
+        kind,
+        type_name,
+        sequence: member.is_sequence,
+        array_len: member.array_len,
+    }
+}
+
+fn sample(schema: &DdsXmlSchema, def: &StructDef, depth: usize, left: &mut usize) -> Value {
+    let mut object = Map::new();
+    if depth >= MAX_SAMPLE_DEPTH {
+        return Value::Object(object);
+    }
+    for member in &def.members {
+        if *left == 0 {
+            break;
+        }
+        *left -= 1;
+        let value = if member.is_sequence {
+            json!([])
+        } else if let Some(len) = member.array_len {
+            // Missing elements are encoded as zero, so a long array may stay short here.
+            let mut items = Vec::new();
+            while items.len() < len && *left > 0 {
+                *left -= 1;
+                items.push(scalar(schema, member, depth, left));
+            }
+            Value::Array(items)
+        } else {
+            scalar(schema, member, depth, left)
+        };
+        object.insert(member.name.clone(), value);
+    }
+    Value::Object(object)
+}
+
+fn scalar(schema: &DdsXmlSchema, member: &MemberDef, depth: usize, left: &mut usize) -> Value {
+    match member.kind.as_str() {
+        "boolean" => json!(false),
+        "string" | "wstring" => json!(""),
+        "float32" | "float" | "float64" | "double" => json!(0.0),
+        "nonBasic" => {
+            let target = member.non_basic.as_deref().unwrap_or_default();
+            if let Some(def) = schema.resolve_enum(target) {
+                def.values.first().map_or(json!(0), |(name, _)| json!(name))
+            } else if let Some(def) = schema.resolve_struct(target) {
+                sample(schema, def, depth + 1, left)
+            } else {
+                Value::Null
+            }
+        }
+        _ => json!(0),
+    }
+}

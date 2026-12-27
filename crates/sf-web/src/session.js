@@ -1252,6 +1252,9 @@ setup.onsubmit = e => {
                 srcIp: src.ip, srcPort: src.port, dstIp: dst.ip, dstPort: dst.port,
                 millis: s.millis, peer: s.source, text: s.text, hex: s.hex, size: s.size,
             });
+        } else if (data.status) {
+            // Notices only: the session is still running and no send is being answered.
+            if (data.status.state === "warning") showError(`${labels.adapterWarning} (${data.status.detail})`, explain(data.status.detail));
         } else if (data.error) {
             const raw = Object.hasOwn(labels, data.error) ? labels[data.error] : data.error;
             stop({ message: `${labels.failed} (${raw})`, cause: explain(data.error) });

@@ -126,7 +126,9 @@ pub struct Message {
     pub source_time: Option<SourceTime>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Serialized as `{"state": "warning", "detail": ...}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", content = "detail", rename_all = "lowercase")]
 pub enum Status {
     Connected {
         peer: String,

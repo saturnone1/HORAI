@@ -1,4 +1,4 @@
-use sf_app::{Profile, Session};
+use sf_app::{Profile, Session, SessionEvent};
 use std::{
     io::{Read, Write},
     net::{TcpListener, UdpSocket},
@@ -8,7 +8,8 @@ use std::{
 fn receive(session: &mut Session, expected: &str) {
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline {
-        if let Some(sample) = session.poll(Duration::from_millis(50)).unwrap() {
+        if let Some(SessionEvent::Sample(sample)) = session.poll(Duration::from_millis(50)).unwrap()
+        {
             assert_eq!(sample.text, expected);
             return;
         }
@@ -101,7 +102,8 @@ fn udp_binary_payload_round_trips_with_size_and_hex() {
     peer.send_to(&[0xff, 0x00, 0x41], source).unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline {
-        if let Some(sample) = session.poll(Duration::from_millis(50)).unwrap() {
+        if let Some(SessionEvent::Sample(sample)) = session.poll(Duration::from_millis(50)).unwrap()
+        {
             assert_eq!(sample.size, 3);
             assert_eq!(sample.hex, "ff 00 41");
             return;

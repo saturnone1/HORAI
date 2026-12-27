@@ -15,10 +15,10 @@
 |---|---|
 | `crates/sf-core` | 전송 trait, 기능 표시(capabilities), 메시지 봉투, 프레이밍·코덱 |
 | `crates/sf-tcp` | 클라이언트·서버, 루프백 테스트 |
-| `crates/sf-udp` | 유니캐스트·멀티캐스트, 루프백 테스트 |
-| `crates/sf-dds` | 오픈소스 순수 Rust 구현 `dust_dds`로 UDPv4 위에서 DDSI-RTPS 통신. SDK나 네이티브 라이브러리 불필요. 타입·토픽·QoS는 XML로 정의하며 코드 생성이 없고, 타입은 OMG IDL과 ROS `.msg` 파일도 지원. Windows에서 `horai` 프로세스 두 개 사이의 발행/구독 왕복 확인, 다른 DDS 제품과는 시험하지 않음. 선택 사항인 `connext` feature를 켜면 RTI Connext C API를 대신 사용 |
+| `crates/sf-udp` | 유니캐스트·브로드캐스트·멀티캐스트, 루프백 테스트 |
+| `crates/sf-dds` | 오픈소스 순수 Rust 구현 `dust_dds`로 UDPv4 위에서 DDSI-RTPS 통신. SDK나 네이티브 라이브러리 불필요. QoS 문서와 토픽·타입 XML 문서를 함께 읽어(타입은 OMG IDL·ROS `.msg` 지원) 코드 생성 없이 동작하며, 참가자·Writer 정의가 없는 문서도 자동으로 엔티티를 준비하고 적용 QoS·매칭 수·QoS 불일치를 보고. Windows에서 `horai` 프로세스 두 개 사이의 발행/구독 왕복 확인, 다른 DDS 제품과는 시험하지 않음. 선택 사항인 `connext` feature를 켜면 RTI Connext C API를 대신 사용 |
 | MAK RTI(HLA) | 설치본을 확보할 때까지 보류, 설계만 있음 |
-| 웹 UI (`crates/sf-web`) | `cargo run -p sf-web` — NIC 어댑터 선택, TCP 프레이밍·UDP MTU·DDS XML 필드 폼, ComAnalyzer HEX↔ASCII·패킷 빌더·체크섬, Wireshark 3-Pane 디섹터·디스플레이 필터, 시나리오 빌더·실행기·레코더 및 인터랙티브 튜토리얼 투어 지원 |
+| 웹 UI (`crates/sf-web`) | `cargo run -p sf-web` — 한국어/영어 전환을 지원하는 워크벤치. DDS 전용 화면(QoS·토픽 문서 즉시 읽기, 적용 QoS 확인, 중첩 구조체·열거형·시퀀스 발행 폼, 발행 시각·Writer GUID·인스턴스 상태·매칭 수·QoS 불일치 표시, 바이트 도구 제외), TCP 클라이언트/서버·프레이밍, UDP 유니캐스트/브로드캐스트/멀티캐스트·MTU 및 실제 네트워크 전송 확인, 프로토콜별 원클릭 루프백 샘플, 프로토콜별 인터랙티브 튜토리얼 지원 |
 | CLI·MCP 서버 (`crates/horai-cli`) | `horai` — 서버 시작, 명령줄, AI 에이전트용 MCP 서버. 모두 `/api/v1` 위에서 동작 |
 
 ```mermaid
@@ -72,13 +72,17 @@ curl -H "$AUTH" -N "$API/sessions/<id>/events?filter=rx"
 | 경로 | 기능 |
 |---|---|
 | `GET /status` | 버전, DDS 백엔드, 지원 기능, 활성 세션 수 |
-| `GET /interfaces` | 네트워크 어댑터 |
+| `GET /interfaces` | 네트워크 어댑터 목록(IPv4 브로드캐스트 주소 포함) |
+| `GET /firewall` | Windows 방화벽 TCP/UDP 인바운드 허용 여부 조회(읽기 전용) |
+| `GET /samples`, `POST /samples/{id}/start`, `POST /samples/{id}/stop` | 프로토콜별 원클릭 루프백 샘플 목록·시작·중지 |
 | `GET·POST /sessions`, `GET·DELETE /sessions/{id}` | 세션. `DELETE ?keep_log=true`는 로그를 남깁니다 |
+| `GET /sessions/{id}/topics` | 토픽 기반 DDS 세션의 토픽·타입·적용 QoS 조회 |
 | `POST /sessions/{id}/send` | `text`·`json`·`hex`·`blocks` 중 하나, 선택: `checksum`, `to`, `req_id` |
 | `GET /sessions/{id}/frames?after=&filter=&limit=`, `…/frames/{seq}/dissection` | 프레임과 디섹션 |
 | `GET /sessions/{id}/events?after=&filter=` | SSE. `Last-Event-ID`로 이어받습니다 |
 | `GET /sessions/{id}/stats`, `…/export?format=csv\|json` | 통계, 내보내기 |
 | `POST /packets/build`, `/packets/checksum`, `GET /filters/check?filter=` | 조립, 체크섬, 필터 검사 |
+| `POST /dds/documents` | QoS 문서와 토픽·타입 문서를 함께 읽어 도메인·참가자·토픽·QoS 프로필·문제 위치 반환 |
 | `GET /dds/schema?file=`(선택: `participant`, `writer`), `POST /dds/schema` | 서버의 XML 파일 또는 본문의 XML |
 | `GET·POST /scenarios`, `GET·DELETE /scenarios/{name}` | 저장된 시나리오 |
 | `POST /sessions/{id}/scenarios/run`, `GET /runs?session=`, `GET /runs/{id}?wait_ms=`, `POST /runs/{id}/stop\|pause\|resume` | 시나리오 실행과 이력(최근 100개, 서버 재시작 전까지) |
@@ -119,7 +123,12 @@ horai session close $ID
 
 ```sh
 horai session create --transport tcp --role server --bind 0.0.0.0:9000        # 클라이언트를 받는 서버
+horai session create --transport udp --bind 127.0.0.1:0 --target 127.255.255.255:9001 --broadcast
 horai session create --transport udp --bind 0.0.0.0:5000 --target 239.1.2.3:5000 --multicast 239.1.2.3
+horai dds documents docs/samples/robot_topics.xml docs/samples/robot_qos.xml
+horai sample list
+horai sample start dds-robot
+horai sample stop dds-robot
 horai session create --transport dds --xml-file app.xml --qos Lib::Reliable \
   --participant Lib::Node --writer Pub::W --reader ""
 ```

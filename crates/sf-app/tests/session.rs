@@ -44,6 +44,8 @@ fn udp_exchanges_messages_and_address_is_released_on_drop() {
         bind: "127.0.0.1:0".parse().unwrap(),
         target: peer.local_addr().unwrap(),
         multicast: vec![],
+        interface: None,
+        broadcast: false,
     }
     .open()
     .unwrap();
@@ -112,6 +114,8 @@ fn udp_binary_payload_round_trips_with_size_and_hex() {
         bind: "127.0.0.1:0".parse().unwrap(),
         target: peer.local_addr().unwrap(),
         multicast: vec![],
+        interface: None,
+        broadcast: false,
     }
     .open()
     .unwrap();
@@ -174,6 +178,8 @@ fn udp_per_message_target_override() {
         bind: "127.0.0.1:0".parse().unwrap(),
         target: default_peer.local_addr().unwrap(),
         multicast: vec![],
+        interface: None,
+        broadcast: false,
     }
     .open()
     .unwrap();

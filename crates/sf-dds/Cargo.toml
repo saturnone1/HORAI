@@ -16,6 +16,8 @@ sf-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 dust_dds = "0.13"
+async-lock = "3"
+socket2 = { version = "0.6", features = ["all"] }
 roxmltree = "0.20"
 
 [build-dependencies]

@@ -3,11 +3,14 @@
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use sf_core::{Error, Result};
+use sf_dds::documents::Catalog;
 use sf_dds::xml_schema::{
     DdsXmlSchema, DurabilityKind, EndpointBinding, HistoryKind, MemberDef, QosSpec,
     ReliabilityKind, StructDef,
 };
 use std::path::Path;
+
+use crate::topics::{read_documents, DocumentRef};
 
 /// Values generated for one sample. Nested types multiply, and files come from outside.
 const MAX_SAMPLE_VALUES: usize = 5000;
@@ -119,9 +122,30 @@ pub fn read_file(name: &str) -> Result<String> {
     if !valid_file_name(name) {
         return Err(Error::Config("invalid DDS schema filename".into()));
     }
-    Ok(std::fs::read_to_string(sf_dds::resolve_xml_path(
-        Path::new(name),
-    )?)?)
+    match sf_dds::resolve_xml_path(Path::new(name)) {
+        Ok(path) => Ok(std::fs::read_to_string(path)?),
+        // The samples also work where their files are not.
+        Err(e) => crate::samples::document(name).map(str::to_owned).ok_or(e),
+    }
+}
+
+/// Everything the documents define together, and what is wrong with them.
+#[derive(Debug, Serialize)]
+pub struct CatalogInfo {
+    #[serde(flatten)]
+    pub catalog: Catalog,
+    pub types: Vec<TypeInfo>,
+    pub enums: Vec<EnumInfo>,
+}
+
+pub fn read_catalog(documents: &[DocumentRef]) -> Result<CatalogInfo> {
+    let catalog = Catalog::read(&read_documents(documents)?);
+    let (types, enums) = types(&catalog.schema);
+    Ok(CatalogInfo {
+        catalog,
+        types,
+        enums,
+    })
 }
 
 pub fn load(name: &str) -> Result<SchemaInfo> {
@@ -161,35 +185,7 @@ pub fn parse_for_writer(
             })
         })
         .transpose()?;
-    // The maps also hold short aliases of scoped names; the definition knows its full name.
-    let mut types: Vec<_> = schema
-        .structs
-        .iter()
-        .filter(|(key, def)| **key == def.name)
-        .map(|(_, def)| TypeInfo {
-            name: def.name.clone(),
-            fields: def.members.iter().map(|m| field(&schema, m)).collect(),
-            sample: sample(&schema, def, 0, &mut MAX_SAMPLE_VALUES.clone()),
-        })
-        .collect();
-    types.sort_by(|a, b| a.name.cmp(&b.name));
-    let mut enums: Vec<_> = schema
-        .enums
-        .iter()
-        .filter(|(key, def)| **key == def.name)
-        .map(|(_, def)| EnumInfo {
-            name: def.name.clone(),
-            values: def
-                .values
-                .iter()
-                .map(|(name, value)| EnumValue {
-                    name: name.clone(),
-                    value: *value,
-                })
-                .collect(),
-        })
-        .collect();
-    enums.sort_by(|a, b| a.name.cmp(&b.name));
+    let (types, enums) = types(&schema);
     let mut topics: Vec<_> = schema
         .topics
         .iter()
@@ -221,6 +217,40 @@ pub fn parse_for_writer(
         qos_profiles,
         warnings: schema.warnings,
     })
+}
+
+/// Structs and enums with their full names, sorted.
+pub fn types(schema: &DdsXmlSchema) -> (Vec<TypeInfo>, Vec<EnumInfo>) {
+    // The maps also hold short aliases of scoped names; the definition knows its full name.
+    let mut types: Vec<_> = schema
+        .structs
+        .iter()
+        .filter(|(key, def)| **key == def.name)
+        .map(|(_, def)| TypeInfo {
+            name: def.name.clone(),
+            fields: def.members.iter().map(|m| field(schema, m)).collect(),
+            sample: sample(schema, def, 0, &mut MAX_SAMPLE_VALUES.clone()),
+        })
+        .collect();
+    types.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut enums: Vec<_> = schema
+        .enums
+        .iter()
+        .filter(|(key, def)| **key == def.name)
+        .map(|(_, def)| EnumInfo {
+            name: def.name.clone(),
+            values: def
+                .values
+                .iter()
+                .map(|(name, value)| EnumValue {
+                    name: name.clone(),
+                    value: *value,
+                })
+                .collect(),
+        })
+        .collect();
+    enums.sort_by(|a, b| a.name.cmp(&b.name));
+    (types, enums)
 }
 
 fn endpoints<'a>(
@@ -335,7 +365,7 @@ mod tests {
 
     #[test]
     fn accepts_xml_idl_and_msg_filenames_only() {
-        assert!(valid_file_name("DDSSim.xml"));
+        assert!(valid_file_name("robot_topics.xml"));
         assert!(valid_file_name("horai_sample.idl"));
         assert!(valid_file_name("RobotCmd.msg"));
         assert!(!valid_file_name("../secret.idl"));

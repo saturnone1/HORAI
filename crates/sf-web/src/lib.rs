@@ -19,9 +19,16 @@ use axum::{
 };
 use config::Config;
 use error::ApiError;
-use std::{io, net::SocketAddr};
+use std::{io, net::SocketAddr, sync::OnceLock};
 
 const CSP: &str = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'";
+const KO_JSON: &str = include_str!("ko.json");
+const EN_JSON: &str = include_str!("en.json");
+
+fn i18n_data_js() -> &'static str {
+    static JS: OnceLock<String> = OnceLock::new();
+    JS.get_or_init(|| format!("window.HORAI_DICTS={{ko:{KO_JSON},en:{EN_JSON}}};"))
+}
 
 /// Runs the server until the process ends. Prints its address first, then where the token is.
 pub async fn serve(config: Config) -> io::Result<()> {
@@ -52,6 +59,17 @@ pub fn app(address: SocketAddr, token: Option<String>, api: Api) -> Router {
         .route(
             "/theme.js",
             file("text/javascript", include_str!("theme.js")),
+        )
+        .route("/i18n-data.js", file("text/javascript", i18n_data_js()))
+        .route("/i18n.js", file("text/javascript", include_str!("i18n.js")))
+        .route("/dds.js", file("text/javascript", include_str!("dds.js")))
+        .route(
+            "/samples.js",
+            file("text/javascript", include_str!("samples.js")),
+        )
+        .route(
+            "/tutorial.js",
+            file("text/javascript", include_str!("tutorial.js")),
         )
         .route(
             "/session.js",

@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Topic document of the "delivery robot" sample: nested types, enums, lists, two topics. -->
+<dds>
+  <types>
+    <module name="robot">
+      <const name="CELL_COUNT" type="long" value="4"/>
+
+      <enum name="DriveMode">
+        <enumerator name="PARKED" value="0"/>
+        <enumerator name="MANUAL" value="1"/>
+        <enumerator name="AUTOMATIC" value="2"/>
+      </enum>
+      <enum name="Severity">
+        <enumerator name="INFO" value="0"/>
+        <enumerator name="WARNING" value="1"/>
+        <enumerator name="CRITICAL" value="2"/>
+      </enum>
+
+      <struct name="Position">
+        <member name="x_m" type="float64"/>
+        <member name="y_m" type="float64"/>
+        <member name="heading_deg" type="float32"/>
+      </struct>
+      <struct name="Battery">
+        <member name="charge_percent" type="uint8"/>
+        <member name="charging" type="boolean"/>
+        <member name="cell_volts" type="float32" arrayDimensions="CELL_COUNT"/>
+      </struct>
+      <struct name="Notice">
+        <member name="severity" type="nonBasic" nonBasicTypeName="robot::Severity"/>
+        <member name="text" type="string" stringMaxLength="80"/>
+      </struct>
+
+      <struct name="RobotState">
+        <member name="sequence" type="uint32"/>
+        <member name="robot_name" type="string" stringMaxLength="32"/>
+        <member name="mode" type="nonBasic" nonBasicTypeName="robot::DriveMode"/>
+        <member name="position" type="nonBasic" nonBasicTypeName="robot::Position"/>
+        <member name="battery" type="nonBasic" nonBasicTypeName="robot::Battery"/>
+        <member name="notices" type="nonBasic" nonBasicTypeName="robot::Notice" sequenceMaxLength="8"/>
+      </struct>
+      <struct name="RobotOrder">
+        <member name="order_number" type="uint32"/>
+        <member name="mode" type="nonBasic" nonBasicTypeName="robot::DriveMode"/>
+        <member name="destination" type="nonBasic" nonBasicTypeName="robot::Position"/>
+      </struct>
+    </module>
+  </types>
+
+  <domain_library name="Depot">
+    <domain name="Robots" domain_id="20">
+      <register_type name="robot::RobotState" type_ref="robot::RobotState"/>
+      <register_type name="robot::RobotOrder" type_ref="robot::RobotOrder"/>
+      <topic name="RobotState" register_type_ref="robot::RobotState"/>
+      <topic name="RobotOrder" register_type_ref="robot::RobotOrder"/>
+    </domain>
+  </domain_library>
+
+  <!-- QoS profiles are in robot_qos.xml. -->
+  <domain_participant_library name="Apps">
+    <domain_participant name="Robot" domain_ref="Depot::Robots">
+      <publisher name="Status">
+        <data_writer name="StateWriter" topic_ref="RobotState">
+          <datawriter_qos base_name="RobotQos::LatestState"/>
+        </data_writer>
+      </publisher>
+      <subscriber name="Orders">
+        <data_reader name="OrderReader" topic_ref="RobotOrder">
+          <datareader_qos base_name="RobotQos::EveryOrder"/>
+        </data_reader>
+      </subscriber>
+    </domain_participant>
+    <domain_participant name="ControlRoom" domain_ref="Depot::Robots">
+      <publisher name="Orders">
+        <data_writer name="OrderWriter" topic_ref="RobotOrder">
+          <datawriter_qos base_name="RobotQos::EveryOrder"/>
+        </data_writer>
+      </publisher>
+      <subscriber name="Status">
+        <data_reader name="StateReader" topic_ref="RobotState">
+          <datareader_qos base_name="RobotQos::LatestState"/>
+        </data_reader>
+      </subscriber>
+    </domain_participant>
+  </domain_participant_library>
+</dds>

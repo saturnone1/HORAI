@@ -15,10 +15,10 @@
 |---|---|
 | `crates/sf-core` | Transport trait, capabilities, message envelope, framing and codecs |
 | `crates/sf-tcp` | Client and server, tested over loopback |
-| `crates/sf-udp` | Unicast and multicast, tested over loopback |
-| `crates/sf-dds` | Open-source, pure-Rust DDSI-RTPS over UDPv4 with `dust_dds`; no SDK or native library. Types, topics and QoS come from XML with no code generation; OMG IDL and ROS `.msg` files work for the types. Publish/subscribe round trip between two `horai` processes verified on Windows; other DDS vendors not tested. The optional `connext` feature uses the RTI Connext C API instead |
+| `crates/sf-udp` | Unicast, broadcast and multicast, tested over loopback |
+| `crates/sf-dds` | Open-source, pure-Rust DDSI-RTPS over UDPv4 with `dust_dds`; no SDK or native library. Reads QoS and topic/type XML documents together (plus OMG IDL and ROS `.msg` for types) with no code generation, prepares entities automatically even when no participant or writer is declared, and reports effective QoS, matched counts and QoS mismatches. Publish/subscribe round trip between two `horai` processes verified on Windows; other DDS vendors not tested. The optional `connext` feature uses the RTI Connext C API instead |
 | MAK RTI (HLA) | Deferred until a MAK RTI installation is available; design only |
-| Web UI (`crates/sf-web`) | `cargo run -p sf-web` — Leptos web workbench with NIC selector, TCP framing / UDP MTU / DDS XML field form, ComAnalyzer HEX↔ASCII & Packet Builder with checksums, Wireshark 3-pane dissector & display filter, scenario builder/runner/recorder, and interactive tutorial tour |
+| Web UI (`crates/sf-web`) | `cargo run -p sf-web` — Bilingual (Korean/English) workbench with a dedicated DDS workspace (immediate QoS & topic document reading, effective QoS preview, structured nested/enum/sequence publishing form, sample details with source time/writer GUID/instance state, matched counts and QoS mismatch alerts, with byte-level tools hidden), TCP client/server + framing, UDP unicast/broadcast/multicast + MTU & real-network broadcast confirmation, one-click loopback samples for every protocol, and interactive per-protocol tutorials |
 | CLI and MCP server (`crates/horai-cli`) | `horai` — server start, command line and MCP server for AI agents, all on top of `/api/v1` |
 
 ```mermaid
@@ -104,7 +104,12 @@ Other sessions:
 
 ```sh
 horai session create --transport tcp --role server --bind 0.0.0.0:9000        # accepts clients
+horai session create --transport udp --bind 127.0.0.1:0 --target 127.255.255.255:9001 --broadcast
 horai session create --transport udp --bind 0.0.0.0:5000 --target 239.1.2.3:5000 --multicast 239.1.2.3
+horai dds documents docs/samples/robot_topics.xml docs/samples/robot_qos.xml
+horai sample list
+horai sample start dds-robot
+horai sample stop dds-robot
 horai session create --transport dds --xml-file app.xml --qos Lib::Reliable \
   --participant Lib::Node --writer Pub::W --reader ""
 ```

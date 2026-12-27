@@ -242,6 +242,7 @@ fn spawn_reader(sh: &Arc<Shared>, stream: TcpStream) -> Result<()> {
                                             peer: Some(peer.clone()),
                                             received_at: SystemTime::now(),
                                             source_time: None,
+                                            sample: None,
                                         }));
                                     }
                                     // A bad message does not kill the connection; framing is still intact.

@@ -183,7 +183,7 @@ pub fn all() -> Vec<Tool> {
         },
         Tool {
             name: "list_interfaces",
-            description: "Lists the network interfaces of the host, for the bind address of a session.",
+            description: "Lists the network interfaces of the host with their broadcast addresses, for the bind address or interface of a session.",
             properties: json!({}),
             required: &[],
             waits: |_| false,
@@ -199,7 +199,21 @@ pub fn all() -> Vec<Tool> {
                 "bind": {"type": "string", "description": "Local ip:port. Required for udp and a tcp server, where port 0 picks a free one; optional for a tcp client"},
                 "framing": {"type": "string", "enum": ["lf", "crlf", "raw", "len2be", "len4be"], "description": "tcp: how messages are separated, lf by default"},
                 "multicast": {"type": "array", "items": {"type": "string"}, "description": "udp: IPv4 groups to join, such as [\"239.1.2.3\"]. Bind to 0.0.0.0 and the port of the group"},
-                "xml": {"type": "string", "description": "dds: name of an .xml, .idl or .msg file on the server; give this or xml_content"},
+                "interface": {"type": "string", "description": "udp: IPv4 address of the adapter for multicast, from list_interfaces"},
+                "broadcast": {"type": "boolean", "description": "udp: allow broadcast targets, such as the broadcast address of an adapter from list_interfaces. Several sessions can then receive on the same port"},
+                "documents": {
+                    "type": "array",
+                    "items": {"type": "object"},
+                    "description": "dds with topics: the QoS and topic documents (DDS XML, IDL or .msg), as {\"name\":\"qos.xml\",\"content\":\"<dds>..\"}; without content the name of a file on the server",
+                },
+                "topics": {
+                    "type": "array",
+                    "items": {"type": "object"},
+                    "description": "dds: the topics to use, instead of participant, writer and reader: {\"topic\":\"Name\",\"direction\":\"publish|subscribe|both\",\"qos\":\"Library::Profile\",\"type\":\"only for a topic the documents do not define\"}. Without qos the documents decide, else the DDS default",
+                },
+                "domain": {"type": "integer", "minimum": 0, "maximum": 232, "description": "dds with topics: domain ID; by default the one of the first topic"},
+                "local_only": {"type": "boolean", "description": "dds with topics: use the loopback adapter only"},
+                "xml": {"type": "string", "description": "dds without topics: name of an .xml, .idl or .msg file on the server; give this or xml_content"},
                 "xml_content": {"type": "string", "description": "dds: the XML or IDL itself, when the server has no such file"},
                 "qos": {"type": "string", "description": "dds: QoS profile of the XML, as Library::Profile, for the writer and the reader instead of their own"},
                 "participant": {"type": "string", "description": "dds: Library::Participant"},
@@ -240,7 +254,7 @@ pub fn all() -> Vec<Tool> {
             properties: session_and(with(
                 payload_properties(),
                 json!({
-                    "to": {"type": "string", "description": "udp: ip:port to use instead of the target. tcp server: one of the peers get_session lists, instead of all"},
+                    "to": {"type": "string", "description": "udp: ip:port to use instead of the target. tcp server: one of the peers get_session lists, instead of all. dds with several published topics: the topic"},
                     "req_id": {"type": "string", "description": "Your id for this message, returned with the outcome. With repeat, -1, -2 and so on are added"},
                     "repeat": {"type": "integer", "minimum": 1, "maximum": MAX_REPEAT, "description": "Send this many times. close_session ends it early"},
                     "interval_ms": {"type": "integer", "minimum": 0, "maximum": MAX_INTERVAL_MS, "description": "With repeat: time from one send to the next, 0 by default"},
@@ -326,6 +340,56 @@ pub fn all() -> Vec<Tool> {
                     client.request("POST", &path, Some(xml.clone()))
                 }
                 _ => Err(Error::argument("file", "give either file or xml, as text")),
+            },
+        },
+        Tool {
+            name: "read_dds_documents",
+            description: "Reads QoS and topic documents together: domains, participants, topics with types, QoS profiles with their effective policies, and problems with their place. Use it before create_session with topics.",
+            properties: json!({
+                "documents": {"type": "array", "items": {"type": "object"}, "description": "As for create_session"},
+            }),
+            required: &["documents"],
+            waits: |_| false,
+            run: |client, args| client.post("/dds/documents", &args.body_without(&[])),
+        },
+        Tool {
+            name: "get_topics",
+            description: "Shows the topics of a DDS session that was opened with topics: the QoS in use, and the types with a sample to start from.",
+            properties: session_and(json!({})),
+            required: &["session_id"],
+            waits: |_| false,
+            run: |client, args| client.get(&args.session("/topics")),
+        },
+        Tool {
+            name: "list_samples",
+            description: "Lists the built-in samples for TCP, UDP and DDS, what each shows, and which run.",
+            properties: json!({}),
+            required: &[],
+            waits: |_| false,
+            run: |client, _| client.get("/samples"),
+        },
+        Tool {
+            name: "start_sample",
+            description: "Opens both ends of a sample on the server's computer and starts its traffic, on the loopback adapter only. Read the sessions it returns with get_frames.",
+            properties: json!({
+                "id": {"type": "string", "description": "From list_samples"},
+                "partner_only": {"type": "boolean", "description": "Start only the other side; the answer has the profile to open the first side with create_session"},
+            }),
+            required: &["id"],
+            waits: |_| false,
+            run: |client, args| {
+                let path = format!("/samples/{}/start", args.text("id"));
+                client.post(&(path + &args.query(&["partner_only"])), &json!({}))
+            },
+        },
+        Tool {
+            name: "stop_sample",
+            description: "Stops a sample and closes its sessions.",
+            properties: json!({"id": {"type": "string", "description": "From list_samples"}}),
+            required: &["id"],
+            waits: |_| false,
+            run: |client, args| {
+                client.post(&format!("/samples/{}/stop", args.text("id")), &json!({}))
             },
         },
         Tool {

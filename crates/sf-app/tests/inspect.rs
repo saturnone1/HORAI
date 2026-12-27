@@ -26,6 +26,7 @@ fn frame(transport: TransportKind, dir: Direction, payload: &[u8]) -> Frame {
         adapter: src.parse().ok(),
         framing: (transport == TransportKind::Tcp).then_some(TcpFraming::Lf),
         reason: None,
+        dds: None,
         spans: vec![],
         data: payload.to_vec().into(),
     }
@@ -257,6 +258,8 @@ fn a_live_session_can_be_filtered_and_dissected() {
             bind: "127.0.0.1:0".parse().unwrap(),
             target: peer.local_addr().unwrap(),
             multicast: vec![],
+            interface: None,
+            broadcast: false,
         })
         .unwrap();
     let submit = |json: &str| {
@@ -382,7 +385,7 @@ fn dds_files_are_named_not_addressed() {
         assert!(!dds_schema::valid_file_name(name), "{name}");
         assert!(dds_schema::load(name).is_err());
     }
-    assert!(dds_schema::valid_file_name("DDSSim.xml"));
+    assert!(dds_schema::valid_file_name("robot_topics.xml"));
     let missing = dds_schema::load("no-such-file.xml").unwrap_err();
     assert!(missing.to_string().contains("not found"), "{missing}");
 }

@@ -11,6 +11,18 @@ pub struct NetInterface {
     pub is_ipv6: bool,
     pub is_loopback: bool,
     pub is_up: bool,
+    /// Address that reaches every computer in the network of this adapter; only IPv4.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub broadcast: Option<std::net::Ipv4Addr>,
+}
+
+/// The last address of the network.
+fn broadcast_of(address: &if_addrs::IfAddr) -> Option<std::net::Ipv4Addr> {
+    let if_addrs::IfAddr::V4(v4) = address else {
+        return None;
+    };
+    // A point-to-point link has nobody else in its network.
+    (v4.prefixlen < 31).then(|| (u32::from(v4.ip) | !u32::from(v4.netmask)).into())
 }
 
 /// Lists available host network interfaces (plus explicit 0.0.0.0 wildcard entry first).
@@ -21,6 +33,7 @@ pub fn list_interfaces() -> Vec<NetInterface> {
         is_ipv6: false,
         is_loopback: false,
         is_up: true,
+        broadcast: None,
     }];
     let mut seen = HashSet::new();
     seen.insert("0.0.0.0".to_owned());
@@ -35,12 +48,14 @@ pub fn list_interfaces() -> Vec<NetInterface> {
                     return None;
                 }
                 let is_loopback = iface.is_loopback();
+                let broadcast = broadcast_of(&iface.addr);
                 Some(NetInterface {
                     name: iface.name,
                     ip: ip_str,
                     is_ipv6: ip.is_ipv6(),
                     is_loopback,
                     is_up: true,
+                    broadcast,
                 })
             })
             .collect();
@@ -58,6 +73,7 @@ pub fn list_interfaces() -> Vec<NetInterface> {
                 is_ipv6: false,
                 is_loopback: true,
                 is_up: true,
+                broadcast: Some(std::net::Ipv4Addr::new(127, 255, 255, 255)),
             },
         );
     }

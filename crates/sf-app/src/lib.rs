@@ -4,13 +4,18 @@ mod dds_xml;
 pub mod dissect;
 pub mod export;
 pub mod filter;
+pub mod firewall;
 pub mod frame;
 pub mod manager;
 pub mod packet;
+pub mod samples;
 pub mod scenario;
 pub mod store;
+mod topics;
 
-use serde::{ser::SerializeStruct, Deserialize, Serialize, Serializer};
+pub use topics::{Direction, DocumentRef, TopicChoice, TopicsProfile, TopicsView};
+
+use serde::{ser::SerializeStruct, Deserialize, Deserializer, Serialize, Serializer};
 use sf_core::{
     wire::{Codec, Endian, Framing},
     Error, Event, Payload, Result, Status, Transport,
@@ -70,7 +75,7 @@ pub enum TcpRole {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "transport", rename_all = "lowercase")]
+#[serde(tag = "transport", rename_all = "lowercase", remote = "Self")]
 pub enum Profile {
     Tcp {
         #[serde(default)]
@@ -90,6 +95,14 @@ pub enum Profile {
         /// Groups to join.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         multicast: Vec<Ipv4Addr>,
+        /// IPv4 address of the adapter for multicast; without it the one `bind` names, else the
+        /// choice of the system.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        interface: Option<Ipv4Addr>,
+        /// Allows broadcast destinations. Several sessions can then share the port of `bind`,
+        /// as they can with multicast.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        broadcast: bool,
     },
     Dds {
         /// Name of a file. Without one, `xml_content` is the document.
@@ -105,6 +118,29 @@ pub enum Profile {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         qos: Option<String>,
     },
+    /// DDS by topic: `"transport": "dds"` with `topics`. The session creates the participant,
+    /// writers and readers it needs.
+    #[serde(rename = "dds", skip_deserializing)]
+    DdsTopics(TopicsProfile),
+}
+
+impl Serialize for Profile {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        Self::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Profile {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let by_topic = value["transport"] == "dds" && value.get("topics").is_some();
+        let profile = if by_topic {
+            TopicsProfile::deserialize(value).map(Self::DdsTopics)
+        } else {
+            Self::deserialize(value)
+        };
+        profile.map_err(serde::de::Error::custom)
+    }
 }
 
 /// A setting that does not fit the others.
@@ -148,8 +184,23 @@ impl Profile {
                 Ok(())
             }
             Self::Udp {
-                bind, multicast, ..
+                bind,
+                target,
+                multicast,
+                interface,
+                broadcast,
             } => {
+                let limited = SocketAddr::from((Ipv4Addr::BROADCAST, target.port()));
+                if *target == limited && !broadcast {
+                    let message = "255.255.255.255 is a broadcast address; set broadcast to true";
+                    return error("broadcast", message.into());
+                }
+                if *broadcast && !(bind.is_ipv4() && target.is_ipv4()) {
+                    return error("broadcast", "broadcast needs IPv4 addresses".into());
+                }
+                if interface.is_some() && !bind.is_ipv4() {
+                    return error("interface", "an adapter can only be chosen for IPv4".into());
+                }
                 if let Some(group) = multicast.iter().find(|group| !group.is_multicast()) {
                     return error("multicast", format!("{group} is not a multicast address"));
                 }
@@ -163,12 +214,14 @@ impl Profile {
             } if xml.is_some() == xml_content.is_some() => {
                 error("xml", "give either xml or xml_content".into())
             }
+            Self::DdsTopics(profile) => profile.check(),
             _ => Ok(()),
         }
     }
 
     pub fn open(self) -> Result<Session> {
         self.check().map_err(|e| Error::Config(e.message))?;
+        let mut dds = None;
         let endpoint = match &self {
             Self::Dds { writer, .. } => writer.clone(),
             _ => "message".to_owned(),
@@ -207,6 +260,8 @@ impl Profile {
                 bind,
                 target,
                 multicast,
+                interface,
+                broadcast,
             } => {
                 let socket = UdpTransport::open(UdpConfig {
                     endpoint: endpoint.clone(),
@@ -214,6 +269,8 @@ impl Profile {
                     target: Some(target.to_string()),
                     multicast_groups: multicast,
                     multicast_loopback: true,
+                    interface,
+                    broadcast,
                     codec: Codec::Raw,
                 })?;
                 local = Some(socket.local_addr());
@@ -253,6 +310,12 @@ impl Profile {
                 };
                 Box::new(DdsTransport::open(config)?)
             }
+            // Always the built-in implementation: only it takes types without a file for them.
+            Self::DdsTopics(profile) => {
+                let (config, view) = profile.prepare()?;
+                dds = Some(Arc::new(view));
+                Box::new(sf_dds::rtps::RtpsTransport::open_topics(config)?)
+            }
         };
         Ok(Session {
             waker: transport.waker(),
@@ -260,6 +323,7 @@ impl Profile {
             endpoint,
             local,
             outlives_peers,
+            dds,
             received: 0,
             sent: 0,
         })
@@ -306,8 +370,20 @@ pub struct Sample {
     pub sequence: u64,
     pub millis: u64,
     pub source: String,
+    /// Only for DDS by topic.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dds: Option<SampleMeta>,
     #[serde(flatten)]
     pub data: Data,
+}
+
+/// What DDS tells about a received sample besides its data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SampleMeta {
+    #[serde(flatten)]
+    pub info: sf_core::SampleInfo,
+    /// When the writer sent it, by its own clock: Unix time in microseconds.
+    pub source_micros: Option<i64>,
 }
 
 /// What [`Session::poll`] observed.
@@ -357,6 +433,7 @@ pub struct Session {
     waker: Option<sf_core::Waker>,
     /// A server: a client that leaves does not end the session.
     outlives_peers: bool,
+    dds: Option<Arc<TopicsView>>,
     received: u64,
     sent: u64,
 }
@@ -364,6 +441,10 @@ pub struct Session {
 impl Session {
     pub fn local_addr(&self) -> Option<SocketAddr> {
         self.local
+    }
+    /// The topics and types of a DDS session by topic.
+    pub fn topics(&self) -> Option<Arc<TopicsView>> {
+        self.dds.clone()
     }
     /// Interrupts a `poll` in progress from another thread, when the transport allows it.
     pub fn waker(&self) -> Option<sf_core::Waker> {
@@ -406,6 +487,10 @@ impl Session {
                         .unwrap_or_default()
                         .as_millis() as u64,
                     source: message.peer.unwrap_or(message.endpoint),
+                    dds: message.sample.map(|info| SampleMeta {
+                        info,
+                        source_micros: message.source_time.map(|t| t.nanos / 1000),
+                    }),
                     data: Data::from(bytes),
                 })))
             }
@@ -448,6 +533,7 @@ mod tests {
                 peer: None,
                 received_at: std::time::SystemTime::now(),
                 source_time: None,
+                sample: None,
             }));
             Ok(())
         }
@@ -477,6 +563,7 @@ mod tests {
             local: None,
             waker: None,
             outlives_peers: false,
+            dds: None,
             received: 0,
             sent: 0,
         }

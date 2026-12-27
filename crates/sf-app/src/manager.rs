@@ -11,10 +11,10 @@ use crate::{
     packet::{self, Block, Checksum, Packet, Span},
     parse_hex,
     scenario::compact_json,
-    Data, Profile, Session, SessionEvent,
+    Data, Profile, SampleMeta, Session, SessionEvent, TopicsView,
 };
 use serde::{Deserialize, Serialize};
-use sf_core::{Error, Result, Status};
+use sf_core::{Error, Result, Side, Status};
 use std::{
     collections::{HashSet, VecDeque},
     fmt,
@@ -106,6 +106,8 @@ pub enum RecordBody {
         /// Running number of received messages.
         count: u64,
         source: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        dds: Option<SampleMeta>,
         #[serde(flatten)]
         data: Data,
     },
@@ -177,9 +179,28 @@ pub struct SessionInfo {
     pub stats: Stats,
     /// Who is connected. Only TCP knows; a server can send to one of them with `to`.
     pub peers: Vec<String>,
+    /// Publishers and subscribers of a DDS session by topic, once something is known of them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub endpoints: Vec<EndpointState>,
+    /// The sample that opened it, as `sample/role`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sample: Option<String>,
     /// Oldest record still readable; 0 when nothing was recorded yet.
     pub first_seq: u64,
     pub last_seq: u64,
+}
+
+/// How one side of a topic is doing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EndpointState {
+    pub topic: String,
+    pub side: Side,
+    /// Matched subscribers of a publisher, or the other way round.
+    pub matched: u32,
+    /// Peers with this topic whose QoS does not fit, and the policies that do not.
+    pub refused: u32,
+    pub refused_policies: Vec<String>,
+    pub deadline_missed: u32,
 }
 
 /// `{"req_id": "a1", "text": "..."}`, `{"json": ...}`, `{"hex": "48 65"}` or `{"blocks": [...]}`,
@@ -356,11 +377,32 @@ struct Log {
     closed: bool,
     error: Option<String>,
     peers: Vec<String>,
+    endpoints: Vec<EndpointState>,
+}
+
+impl Log {
+    fn endpoint(&mut self, topic: &str, side: Side) -> &mut EndpointState {
+        let known = |e: &EndpointState| e.topic == topic && e.side == side;
+        let index = self.endpoints.iter().position(known).unwrap_or_else(|| {
+            self.endpoints.push(EndpointState {
+                topic: topic.to_owned(),
+                side,
+                matched: 0,
+                refused: 0,
+                refused_policies: vec![],
+                deadline_missed: 0,
+            });
+            self.endpoints.len() - 1
+        });
+        &mut self.endpoints[index]
+    }
 }
 
 struct Shared {
     id: SessionId,
     profile: Profile,
+    topics: Option<Arc<TopicsView>>,
+    sample: Option<String>,
     local: Option<SocketAddr>,
     created_millis: u64,
     config: ManagerConfig,
@@ -419,6 +461,22 @@ impl Shared {
                 match status {
                     Status::Connected { peer } => log.peers.push(peer.clone()),
                     Status::Disconnected { peer } => log.peers.retain(|known| known != peer),
+                    Status::Peers { topic, side, count } => {
+                        log.endpoint(topic, *side).matched = *count;
+                    }
+                    Status::QosMismatch {
+                        topic,
+                        side,
+                        policies,
+                        count,
+                    } => {
+                        let endpoint = log.endpoint(topic, *side);
+                        endpoint.refused = *count;
+                        endpoint.refused_policies.clone_from(policies);
+                    }
+                    Status::DeadlineMissed { topic, side, count } => {
+                        log.endpoint(topic, *side).deadline_missed = *count;
+                    }
                     Status::Matched { .. } | Status::Warning(_) => {}
                 }
             }
@@ -427,6 +485,9 @@ impl Shared {
                 log.error.clone_from(reason);
                 log.in_flight.clear();
                 log.peers.clear();
+                for endpoint in &mut log.endpoints {
+                    endpoint.matched = 0;
+                }
             }
         }
         log.last_seq += 1;
@@ -522,6 +583,7 @@ impl Shared {
                             RecordBody::Rx {
                                 count: sample.sequence,
                                 source: sample.source,
+                                dds: sample.dds,
                                 data: sample.data,
                             },
                         );
@@ -564,12 +626,15 @@ impl SessionHandle {
         id: SessionId,
         profile: Profile,
         session: Session,
+        sample: Option<String>,
         config: ManagerConfig,
     ) -> Result<Self> {
         let (commands, queue) = mpsc::channel(COMMAND_QUEUE);
         let shared = Arc::new(Shared {
             id,
             profile,
+            topics: session.topics(),
+            sample,
             local: session.local_addr(),
             created_millis: millis(SystemTime::now()),
             config,
@@ -606,6 +671,11 @@ impl SessionHandle {
         &self.shared.profile
     }
 
+    /// The topics and types of a DDS session by topic.
+    pub fn topics(&self) -> Option<Arc<TopicsView>> {
+        self.shared.topics.clone()
+    }
+
     pub fn is_closed(&self) -> bool {
         self.shared.log().closed
     }
@@ -625,6 +695,8 @@ impl SessionHandle {
             created_millis: self.shared.created_millis,
             stats: log.stats,
             peers: log.peers.clone(),
+            endpoints: log.endpoints.clone(),
+            sample: self.shared.sample.clone(),
             first_seq: log.records.front().map_or(0, |r| r.seq),
             last_seq: log.last_seq,
         }
@@ -833,19 +905,33 @@ impl SessionManager {
     }
 
     /// Opens the transport and starts the session. Blocks while connecting.
-    pub fn open(&self, mut profile: Profile) -> Result<SessionHandle> {
+    pub fn open(&self, profile: Profile) -> Result<SessionHandle> {
+        self.open_for(profile, None)
+    }
+
+    /// Like [`open`](Self::open), on behalf of a sample.
+    pub(crate) fn open_for(
+        &self,
+        mut profile: Profile,
+        sample: Option<String>,
+    ) -> Result<SessionHandle> {
         self.make_room(&mut self.sessions())?;
         let session = profile.clone().open()?;
-        if let Profile::Dds { xml_content, .. } = &mut profile {
-            // Read by now, and not worth keeping for as long as the session is listed.
-            *xml_content = None;
+        // Read by now, and not worth keeping for as long as the session is listed.
+        match &mut profile {
+            Profile::Dds { xml_content, .. } => *xml_content = None,
+            Profile::DdsTopics(topics) => {
+                topics.documents.iter_mut().for_each(|d| d.content = None);
+                topics.domain = session.topics().map(|view| view.domain);
+            }
+            _ => {}
         }
         // Connecting may take seconds, so the list is not locked meanwhile and is checked again.
         let mut sessions = self.sessions();
         self.make_room(&mut sessions)?;
         let n = self.created.fetch_add(1, Ordering::Relaxed) + 1;
         let id = SessionId(format!("{}-{n}", self.prefix));
-        let handle = SessionHandle::start(id, profile, session, self.config)?;
+        let handle = SessionHandle::start(id, profile, session, sample, self.config)?;
         sessions.push(handle.clone());
         Ok(handle)
     }

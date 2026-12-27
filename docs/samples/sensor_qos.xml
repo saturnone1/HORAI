@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- QoS document of the "room sensor" sample. -->
+<dds>
+  <qos_library name="HomeQos">
+    <!-- A lost value does not matter: the next one follows soon. -->
+    <qos_profile name="Periodic" is_default_qos="true">
+      <datawriter_qos>
+        <reliability><kind>BEST_EFFORT_RELIABILITY_QOS</kind></reliability>
+        <history><kind>KEEP_LAST_HISTORY_QOS</kind><depth>1</depth></history>
+      </datawriter_qos>
+      <datareader_qos>
+        <reliability><kind>BEST_EFFORT_RELIABILITY_QOS</kind></reliability>
+        <history><kind>KEEP_LAST_HISTORY_QOS</kind><depth>5</depth></history>
+      </datareader_qos>
+    </qos_profile>
+  </qos_library>
+</dds>

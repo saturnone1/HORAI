@@ -6,9 +6,12 @@ pub const CREATE: &str = r#"Examples:
   horai session create --transport tcp --role server --bind 127.0.0.1:0
   horai session create --transport udp --bind 127.0.0.1:0 --target 127.0.0.1:9001
   horai session create --transport udp --bind 0.0.0.0:0 --target 239.1.2.3:5000 --multicast 239.1.2.3
+  horai session create --transport udp --bind 127.0.0.1:0 --target 127.255.255.255:9001 --broadcast
+  horai session create --transport dds --document robot_topics.xml --document robot_qos.xml --topic RobotState=subscribe --local-only
   horai session create --transport dds --xml-file app.xml --participant Lib::Node --writer Pub::W --reader "" --qos Lib::Reliable
 
---writer and --reader may be empty, but dds needs both options."#;
+dds: either --document with --topic, or a file with --participant, --writer and --reader. --writer
+and --reader may be empty, but both are needed there."#;
 
 pub const SEND: &str = r#"Examples:
   horai send $ID --text PING

@@ -3,7 +3,8 @@
 use crate::{
     manager::{Record, RecordBody},
     packet::Span,
-    Data, Profile, TcpFraming,
+    topics::{self, TopicChoice},
+    Data, Profile, SampleMeta, TcpFraming,
 };
 use serde::Serialize;
 use sf_core::TransportKind;
@@ -38,6 +39,9 @@ pub struct Frame {
     pub reason: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub spans: Vec<Span>,
+    /// Only for samples received by a DDS session by topic.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dds: Option<SampleMeta>,
     #[serde(flatten)]
     pub data: Data,
 }
@@ -63,6 +67,13 @@ impl Frame {
                 (TransportKind::Udp, Some(*target), target.to_string(), None)
             }
             Profile::Dds { writer, .. } => (TransportKind::Dds, None, writer.clone(), None),
+            Profile::DdsTopics(profile) => {
+                // Without a destination there is only one topic to publish.
+                let published = |c: &&TopicChoice| c.direction != topics::Direction::Subscribe;
+                let topic = profile.topics.iter().find(published);
+                let topic = topic.map_or_else(String::new, |c| c.topic.clone());
+                (TransportKind::Dds, None, topic, None)
+            }
         };
         let mut frame = Self {
             seq: record.seq,
@@ -76,6 +87,7 @@ impl Frame {
             framing,
             reason: None,
             spans: vec![],
+            dds: None,
             data: vec![].into(),
         };
         match &record.body {
@@ -89,7 +101,10 @@ impl Frame {
                 frame.data = data.clone();
                 frame.spans.clone_from(spans);
             }
-            RecordBody::Rx { source, data, .. } => {
+            RecordBody::Rx {
+                source, dds, data, ..
+            } => {
+                frame.dds.clone_from(dds);
                 frame.dir = Direction::Rx;
                 frame.src = source.parse().ok();
                 frame.dst = local;

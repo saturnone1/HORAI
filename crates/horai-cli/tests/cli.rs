@@ -152,7 +152,10 @@ fn commands_without_a_session() {
     assert_eq!(server.ok(&["filter", "rx && frame.len > 3"]), "valid");
     assert_eq!(server.run(&["filter", "rx &&"]).status.code(), Some(1));
 
-    let xml = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/samples/DDSSim.xml");
+    let xml = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/samples/robot_topics.xml"
+    );
     let schema = server.json(&["dds", "schema", xml]);
     assert!(!schema["types"].as_array().unwrap().is_empty());
     let missing = server.run(&["dds", "schema", "no-such-file.xml"]);
@@ -435,7 +438,10 @@ fn status_and_the_new_session_options() {
         json!(["239.255.1.2", "239.255.1.3"])
     );
 
-    let xml = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/samples/DDSSim.xml");
+    let xml = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/samples/robot_topics.xml"
+    );
     let dds = [
         "session",
         "create",
@@ -531,4 +537,52 @@ fn dds_between_processes_with_equal_names_in_two_participants() {
         let error = String::from_utf8_lossy(&refused.stderr);
         assert!(error.contains("App::A, App::B"), "{error}");
     }
+}
+
+#[test]
+fn samples_and_dds_documents_on_the_command_line() {
+    let server = Server::start("samples");
+    assert_eq!(server.ok(&["sample", "list"]).lines().count(), 6);
+    let started = server.ok(&["sample", "start", "udp-multicast"]);
+    assert_eq!(started.lines().count(), 3, "{started}");
+    assert!(server
+        .ok(&["sample", "list"])
+        .contains("udp-multicast\trunning"));
+    assert_eq!(server.ok(&["sample", "stop", "udp-multicast"]), "stopped");
+    assert_eq!(
+        server.ok(&["sample", "stop", "udp-multicast"]),
+        "was not running"
+    );
+
+    let samples = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/samples/");
+    let (topics, qos) = (
+        format!("{samples}robot_topics.xml"),
+        format!("{samples}robot_qos.xml"),
+    );
+    let found = server.ok(&["dds", "documents", &topics, &qos]);
+    assert!(found.contains("topic\tRobotState"), "{found}");
+    assert!(found.contains("qos\tRobotQos::Reliable"), "{found}");
+
+    let create = [
+        "session",
+        "create",
+        "--transport",
+        "dds",
+        "--local-only",
+        "--domain",
+        "95",
+    ];
+    let from = [
+        "--document",
+        &topics,
+        "--document",
+        &qos,
+        "--topic",
+        "RobotOrder=publish",
+    ];
+    let id = server.ok(&[&create[..], &from[..]].concat());
+    let order =
+        r#"{"order_number":1,"mode":"PARKED","destination":{"x_m":1,"y_m":2,"heading_deg":0}}"#;
+    server.ok(&["send", &id, "--json", order, "--to", "RobotOrder"]);
+    assert!(server.ok(&["session", "list"]).contains("RobotOrder"));
 }

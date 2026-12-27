@@ -1,0 +1,170 @@
+//! The HTTP client of `/api/v1`. The command line and the MCP server both go through it.
+
+use serde_json::{json, Value};
+use std::{net::IpAddr, time::Duration};
+
+/// Longer than the server holds any answer back.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// `{code, message, field, retryable}`, from the server or in the same form from here.
+#[derive(Debug)]
+pub struct Error(pub Value);
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+impl Error {
+    pub fn new(code: &str, message: impl Into<String>) -> Self {
+        let message = message.into();
+        Self(json!({"code": code, "message": message, "field": null, "retryable": false}))
+    }
+
+    pub fn argument(name: &str, message: impl Into<String>) -> Self {
+        let mut error = Self::new("invalid_arguments", message);
+        error.0["field"] = name.into();
+        error
+    }
+}
+
+pub struct Client {
+    url: String,
+    token: Option<String>,
+    agent: ureq::Agent,
+}
+
+impl Client {
+    pub fn new(url: &str, token: Option<String>) -> Self {
+        let config = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            // Neither a proxy nor another server may get the token.
+            .proxy(None)
+            .max_redirects(0)
+            .timeout_connect(Some(Duration::from_secs(5)))
+            .timeout_recv_response(Some(ANSWER_TIMEOUT))
+            .build();
+        Self {
+            url: url.trim_end_matches('/').to_owned(),
+            token,
+            agent: config.into(),
+        }
+    }
+
+    /// The given token, or the one a local server saved. That is looked up for every request,
+    /// because the server may be started after this client.
+    fn token(&self) -> Option<String> {
+        let saved = || is_loopback(&self.url).then(sf_web::config::saved_token);
+        self.token.clone().or_else(|| saved().flatten())
+    }
+
+    pub fn get(&self, path: &str) -> Result<Value> {
+        self.request("GET", path, None)
+    }
+
+    pub fn delete(&self, path: &str) -> Result<Value> {
+        self.request("DELETE", path, None)
+    }
+
+    pub fn post(&self, path: &str, body: &Value) -> Result<Value> {
+        self.request("POST", path, Some(body.to_string()))
+    }
+
+    /// JSON answers are parsed, others returned as a string and empty ones as null.
+    pub fn request(&self, method: &str, path: &str, body: Option<String>) -> Result<Value> {
+        let mut request = ureq::http::Request::builder()
+            .method(method)
+            .uri(format!("{}/api/v1{path}", self.url));
+        if let Some(token) = self.token() {
+            request = request.header("Authorization", format!("Bearer {token}"));
+        }
+        let invalid = |e: ureq::http::Error| Error::argument("url", e.to_string());
+        let sent = match body {
+            Some(body) => self.agent.run(request.body(body).map_err(invalid)?),
+            None => self.agent.run(request.body(()).map_err(invalid)?),
+        };
+        let unreachable = |e: ureq::Error| {
+            let hint = "is the server running? start it with 'horai serve'";
+            let mut error = Error::new("unreachable", format!("{}: {e}; {hint}", self.url));
+            error.0["retryable"] = true.into();
+            error
+        };
+        let mut reply = sent.map_err(unreachable)?;
+        let is_json = reply
+            .headers()
+            .get("content-type")
+            .is_some_and(|kind| kind.as_bytes().starts_with(b"application/json"));
+        // An exported log can be far larger than the default limit.
+        let text = reply
+            .body_mut()
+            .with_config()
+            .limit(u64::MAX)
+            .read_to_string()
+            .map_err(unreachable)?;
+        let status = reply.status();
+        let value = if text.is_empty() {
+            Value::Null
+        } else if is_json {
+            serde_json::from_str(&text)
+                .map_err(|e| Error::new("invalid_answer", format!("{}: {e}", self.url)))?
+        } else {
+            Value::String(text)
+        };
+        if status.is_success() {
+            return Ok(value);
+        }
+        if value["code"].is_string() {
+            return Err(Error(value));
+        }
+        let message = format!("{} answered {status}; it is not HORAI /api/v1", self.url);
+        Err(Error::new("invalid_answer", message))
+    }
+}
+
+fn is_loopback(url: &str) -> bool {
+    let Ok(uri) = url.parse::<ureq::http::Uri>() else {
+        return false;
+    };
+    let host = uri.host().unwrap_or_default();
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost")
+        || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Percent-encodes one path segment or query value.
+pub fn encode(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                char::from(b).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_saved_token_only_goes_to_this_machine() {
+        for local in [
+            "http://127.0.0.1:3210",
+            "http://localhost",
+            "http://[::1]:1",
+        ] {
+            assert!(is_loopback(local), "{local}");
+        }
+        for other in [
+            "http://10.0.0.1:3210",
+            "http://localhost.evil.example",
+            "http://127.0.0.1@evil.example",
+            "nonsense url",
+        ] {
+            assert!(!is_loopback(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn text_is_encoded_for_urls() {
+        assert_eq!(encode("a/b &한?"), "a%2Fb%20%26%ED%95%9C%3F");
+    }
+}

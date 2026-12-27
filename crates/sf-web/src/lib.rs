@@ -16,10 +16,21 @@ use axum::{
     routing::get,
     Router,
 };
+use config::Config;
 use error::ApiError;
-use std::net::SocketAddr;
+use std::{io, net::SocketAddr};
 
 const CSP: &str = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'";
+
+/// Runs the server until the process ends. Prints its address first, then where the token is.
+pub async fn serve(config: Config) -> io::Result<()> {
+    let listener = tokio::net::TcpListener::bind(config.address).await?;
+    let address = listener.local_addr()?;
+    println!("HORAI http://{address}");
+    println!("API token: {}", config.token_note);
+    let api = Api::new(config.scenarios);
+    axum::serve(listener, app(address, config.token, api)).await
+}
 
 /// `address` is the one clients connect to; `token` is asked from callers without a browser.
 pub fn app(address: SocketAddr, token: Option<String>, api: Api) -> Router {

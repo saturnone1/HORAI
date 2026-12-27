@@ -25,6 +25,7 @@ async fn main() -> std::io::Result<()> {
             Html(view::page())
         )}))
         .route("/style.css",get(||async {([(header::CONTENT_TYPE,"text/css")],include_str!("style.css"))}))
+        .route("/favicon.svg",get(||async {([(header::CONTENT_TYPE,"image/svg+xml")],include_str!("favicon.svg"))}))
         .route("/theme.js",get(||async {([(header::CONTENT_TYPE,"text/javascript")],include_str!("theme.js"))}))
         .route("/session.js",get(||async {([(header::CONTENT_TYPE,"text/javascript")],include_str!("session.js"))}))
         .route("/api/dds-xml",get(read_dds_xml))
@@ -198,6 +199,7 @@ fn commands_carry_text_or_hex_but_not_both() {
 fn page_renders_without_panicking() {
     let html = view::page();
     assert!(html.contains("HORAI"));
+    assert!(html.contains("/favicon.svg"));
     assert!(html.contains("scenario-pane"));
 }
 

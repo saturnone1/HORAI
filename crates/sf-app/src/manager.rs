@@ -1,0 +1,788 @@
+//! Server-owned sessions that any number of clients can watch and drive.
+//!
+//! Every session has one worker thread that owns the transport and one ordered, bounded log
+//! holding everything that happened (sent, received, rejected, status). Subscribers keep only a
+//! cursor into that log, so a slow reader never holds back the session or another reader: it
+//! learns how many events it missed and continues.
+
+use crate::{parse_hex, Data, Profile, Session, SessionEvent};
+use serde::{Deserialize, Serialize};
+use sf_core::{Error, Result, Status};
+use std::{
+    collections::{HashSet, VecDeque},
+    fmt,
+    net::SocketAddr,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Condvar, Mutex, MutexGuard,
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tokio::sync::{mpsc, oneshot, watch};
+
+/// Commands waiting for the worker before `submit` waits or `try_submit` reports `Busy`.
+const COMMAND_QUEUE: usize = 64;
+/// Commands handled, and events recorded, before the worker looks at the other side.
+const BATCH: usize = 64;
+/// Records handed to a subscriber at once.
+const PAGE: usize = 256;
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Unique across server restarts, so a stale id never reaches an unrelated session.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SessionId(String);
+
+impl SessionId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for SessionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ManagerConfig {
+    /// Sessions kept at once, including ended ones nobody has closed yet.
+    pub max_sessions: usize,
+    /// Records kept per session.
+    pub max_records: usize,
+    /// Approximate bytes kept per session. The newest record is always kept.
+    pub max_bytes: usize,
+}
+
+impl Default for ManagerConfig {
+    fn default() -> Self {
+        Self {
+            max_sessions: 64,
+            max_records: 10_000,
+            max_bytes: 64 << 20,
+        }
+    }
+}
+
+/// One entry of a session log. `seq` starts at 1 and has no gaps.
+#[derive(Debug, Serialize)]
+pub struct Record {
+    pub seq: u64,
+    /// Unix time in milliseconds.
+    pub millis: u64,
+    #[serde(flatten)]
+    pub body: RecordBody,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RecordBody {
+    Tx {
+        req_id: String,
+        /// Running number of sent messages.
+        count: u64,
+        /// Explicit destination; `None` means the target in the profile.
+        to: Option<String>,
+        #[serde(flatten)]
+        data: Data,
+    },
+    Rx {
+        /// Running number of received messages.
+        count: u64,
+        source: String,
+        #[serde(flatten)]
+        data: Data,
+    },
+    /// The command was not sent. The session continues.
+    Rejected {
+        req_id: String,
+        reason: String,
+    },
+    Status {
+        status: Status,
+    },
+    /// Always the last record. `reason` is `None` when the close was requested.
+    Closed {
+        reason: Option<String>,
+    },
+}
+
+impl Record {
+    fn weight(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + match &self.body {
+                RecordBody::Tx {
+                    req_id, to, data, ..
+                } => req_id.len() + to.as_ref().map_or(0, String::len) + data.bytes().len(),
+                RecordBody::Rx { source, data, .. } => source.len() + data.bytes().len(),
+                RecordBody::Rejected { req_id, reason } => req_id.len() + reason.len(),
+                RecordBody::Status { .. } | RecordBody::Closed { .. } => 0,
+            }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Stats {
+    pub tx: u64,
+    pub tx_bytes: u64,
+    pub rx: u64,
+    pub rx_bytes: u64,
+    pub rejected: u64,
+    pub warnings: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionState {
+    Active,
+    Closed,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionInfo {
+    pub id: SessionId,
+    pub profile: Profile,
+    pub local: Option<SocketAddr>,
+    pub state: SessionState,
+    /// Why the session ended on its own.
+    pub error: Option<String>,
+    pub created_millis: u64,
+    pub stats: Stats,
+    /// Oldest record still readable; 0 when nothing was recorded yet.
+    pub first_seq: u64,
+    pub last_seq: u64,
+}
+
+/// `{"req_id": "a1", "text": "..."}` or `{"hex": "48 65"}`, with optional `"to": "ip:port"`.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SendRequest {
+    /// Chosen by the caller to match the outcome; generated when absent. It must differ from
+    /// the ids of commands still in flight in the same session.
+    pub req_id: Option<String>,
+    pub text: Option<String>,
+    pub hex: Option<String>,
+    pub to: Option<String>,
+}
+
+impl SendRequest {
+    pub fn text(text: impl Into<String>) -> Self {
+        Self {
+            text: Some(text.into()),
+            ..Self::default()
+        }
+    }
+
+    pub fn with_id(mut self, req_id: impl Into<String>) -> Self {
+        self.req_id = Some(req_id.into());
+        self
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>> {
+        match (&self.text, &self.hex) {
+            (Some(text), None) => Ok(text.as_bytes().to_vec()),
+            (None, Some(hex)) => parse_hex(hex),
+            _ => Err(Error::Config(
+                "command needs exactly one of text or hex".into(),
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Ack {
+    pub req_id: String,
+    /// Position of the matching `tx` record.
+    pub seq: u64,
+    pub count: u64,
+    pub size: usize,
+    pub to: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SendError {
+    #[error("command queue is full")]
+    Busy,
+    #[error("req_id {0} is already in flight")]
+    DuplicateRequest(String),
+    #[error("session is closed")]
+    Closed,
+    /// `seq` is the position of the matching `rejected` record.
+    #[error("{reason}")]
+    Rejected { seq: u64, reason: String },
+}
+
+pub type Outcome = std::result::Result<Ack, SendError>;
+
+/// Resolves to the outcome of one accepted command.
+#[derive(Debug)]
+pub struct Ticket {
+    req_id: String,
+    outcome: oneshot::Receiver<Outcome>,
+    known: Option<Outcome>,
+}
+
+impl Ticket {
+    pub fn req_id(&self) -> &str {
+        &self.req_id
+    }
+    /// The outcome if it is already known.
+    pub fn peek(&mut self) -> Option<&Outcome> {
+        if self.known.is_none() {
+            self.known = match self.outcome.try_recv() {
+                Ok(outcome) => Some(outcome),
+                Err(oneshot::error::TryRecvError::Closed) => Some(Err(SendError::Closed)),
+                Err(oneshot::error::TryRecvError::Empty) => None,
+            };
+        }
+        self.known.as_ref()
+    }
+    pub async fn wait(self) -> Outcome {
+        match self.known {
+            Some(outcome) => outcome,
+            None => self.outcome.await.unwrap_or(Err(SendError::Closed)),
+        }
+    }
+    /// Like [`wait`](Self::wait) for plain threads. Panics inside an async runtime.
+    pub fn blocking_wait(self) -> Outcome {
+        match self.known {
+            Some(outcome) => outcome,
+            None => self
+                .outcome
+                .blocking_recv()
+                .unwrap_or(Err(SendError::Closed)),
+        }
+    }
+}
+
+/// A slice of the log.
+#[derive(Debug, Serialize)]
+pub struct Page {
+    pub records: Vec<Arc<Record>>,
+    /// Records after the cursor that were already evicted.
+    pub missed: u64,
+    /// The session has ended; nothing follows `last_seq`.
+    pub closed: bool,
+    pub last_seq: u64,
+}
+
+struct Job {
+    req_id: String,
+    request: SendRequest,
+    reply: oneshot::Sender<Outcome>,
+}
+
+#[derive(Default)]
+struct Log {
+    records: VecDeque<Arc<Record>>,
+    bytes: usize,
+    last_seq: u64,
+    stats: Stats,
+    in_flight: HashSet<String>,
+    closed: bool,
+    error: Option<String>,
+}
+
+struct Shared {
+    id: SessionId,
+    profile: Profile,
+    local: Option<SocketAddr>,
+    created_millis: u64,
+    config: ManagerConfig,
+    commands: mpsc::Sender<Job>,
+    stop: AtomicBool,
+    generated: AtomicU64,
+    log: Mutex<Log>,
+    recorded: Condvar,
+    /// Carries the last sequence number to async subscribers.
+    notify: watch::Sender<u64>,
+}
+
+fn millis(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+impl Shared {
+    fn log(&self) -> MutexGuard<'_, Log> {
+        // Each update finishes before its lock is released, so a poisoned log is still usable.
+        self.log.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn record(&self, millis: u64, body: RecordBody) -> u64 {
+        let mut log = self.log();
+        match &body {
+            RecordBody::Tx {
+                req_id,
+                count,
+                data,
+                ..
+            } => {
+                log.stats.tx = *count;
+                log.stats.tx_bytes += data.bytes().len() as u64;
+                log.in_flight.remove(req_id);
+            }
+            RecordBody::Rx { count, data, .. } => {
+                log.stats.rx = *count;
+                log.stats.rx_bytes += data.bytes().len() as u64;
+            }
+            RecordBody::Rejected { req_id, .. } => {
+                log.stats.rejected += 1;
+                log.in_flight.remove(req_id);
+            }
+            RecordBody::Status { status } => {
+                log.stats.warnings += u64::from(matches!(status, Status::Warning(_)));
+            }
+            RecordBody::Closed { reason } => {
+                log.closed = true;
+                log.error.clone_from(reason);
+                log.in_flight.clear();
+            }
+        }
+        log.last_seq += 1;
+        let seq = log.last_seq;
+        let record = Arc::new(Record { seq, millis, body });
+        log.bytes += record.weight();
+        log.records.push_back(record);
+        while log.records.len() > 1
+            && (log.records.len() > self.config.max_records || log.bytes > self.config.max_bytes)
+        {
+            if let Some(old) = log.records.pop_front() {
+                log.bytes -= old.weight();
+            }
+        }
+        drop(log);
+        self.recorded.notify_all();
+        self.notify.send_replace(seq);
+        seq
+    }
+
+    fn execute(&self, session: &mut Session, job: Job) {
+        let Job {
+            req_id,
+            request,
+            reply,
+        } = job;
+        let to = request.to.clone().filter(|to| !to.trim().is_empty());
+        let now = millis(SystemTime::now());
+        let sent = request.bytes().and_then(|bytes| {
+            let count = session.send_bytes_to(&bytes, to.as_deref())?;
+            Ok((count, bytes))
+        });
+        let outcome = match sent {
+            Ok((count, bytes)) => {
+                let size = bytes.len();
+                let seq = self.record(
+                    now,
+                    RecordBody::Tx {
+                        req_id: req_id.clone(),
+                        count,
+                        to: to.clone(),
+                        data: Data::from(bytes),
+                    },
+                );
+                Ok(Ack {
+                    req_id,
+                    seq,
+                    count,
+                    size,
+                    to,
+                })
+            }
+            Err(error) => {
+                let reason = error.to_string();
+                let seq = self.record(
+                    now,
+                    RecordBody::Rejected {
+                        req_id,
+                        reason: reason.clone(),
+                    },
+                );
+                Err(SendError::Rejected { seq, reason })
+            }
+        };
+        let _ = reply.send(outcome);
+    }
+
+    /// Runs until the session is stopped (`None`) or fails. Consumes the transport and the
+    /// queue, so both are released before the session is reported as closed.
+    fn drive(&self, mut session: Session, mut commands: mpsc::Receiver<Job>) -> Option<String> {
+        while !self.stop.load(Ordering::Relaxed) {
+            let mut wait = Duration::from_millis(20);
+            for _ in 0..BATCH {
+                let Ok(job) = commands.try_recv() else {
+                    break;
+                };
+                self.execute(&mut session, job);
+                wait = Duration::ZERO;
+            }
+            for _ in 0..BATCH {
+                match session.poll(wait) {
+                    Ok(Some(SessionEvent::Sample(sample))) => {
+                        self.record(
+                            sample.millis,
+                            RecordBody::Rx {
+                                count: sample.sequence,
+                                source: sample.source,
+                                data: sample.data,
+                            },
+                        );
+                    }
+                    Ok(Some(SessionEvent::Status(status))) => {
+                        self.record(millis(SystemTime::now()), RecordBody::Status { status });
+                    }
+                    Ok(None) => break,
+                    Err(error) => return Some(error.to_string()),
+                }
+                wait = Duration::ZERO;
+            }
+        }
+        None
+    }
+}
+
+/// Records the end of the session even if the worker panics.
+struct Finish {
+    shared: Arc<Shared>,
+    reason: Option<String>,
+}
+
+impl Drop for Finish {
+    fn drop(&mut self) {
+        let reason = self.reason.take();
+        self.shared
+            .record(millis(SystemTime::now()), RecordBody::Closed { reason });
+    }
+}
+
+/// Cheap to clone. Remains readable after the session has ended.
+#[derive(Clone)]
+pub struct SessionHandle {
+    shared: Arc<Shared>,
+}
+
+impl SessionHandle {
+    fn start(
+        id: SessionId,
+        profile: Profile,
+        session: Session,
+        config: ManagerConfig,
+    ) -> Result<Self> {
+        let (commands, queue) = mpsc::channel(COMMAND_QUEUE);
+        let shared = Arc::new(Shared {
+            id,
+            profile,
+            local: session.local_addr(),
+            created_millis: millis(SystemTime::now()),
+            config,
+            commands,
+            stop: AtomicBool::new(false),
+            generated: AtomicU64::new(0),
+            log: Mutex::default(),
+            recorded: Condvar::new(),
+            notify: watch::Sender::new(0),
+        });
+        let worker = shared.clone();
+        std::thread::Builder::new()
+            .name(format!("sf-session-{}", shared.id))
+            .spawn(move || {
+                let mut finish = Finish {
+                    shared: worker.clone(),
+                    reason: Some("session worker panicked".into()),
+                };
+                finish.reason = worker.drive(session, queue);
+            })?;
+        Ok(Self { shared })
+    }
+
+    pub fn id(&self) -> &SessionId {
+        &self.shared.id
+    }
+
+    pub fn local_addr(&self) -> Option<SocketAddr> {
+        self.shared.local
+    }
+
+    pub fn info(&self) -> SessionInfo {
+        let log = self.shared.log();
+        SessionInfo {
+            id: self.shared.id.clone(),
+            profile: self.shared.profile.clone(),
+            local: self.shared.local,
+            state: if log.closed {
+                SessionState::Closed
+            } else {
+                SessionState::Active
+            },
+            error: log.error.clone(),
+            created_millis: self.shared.created_millis,
+            stats: log.stats,
+            first_seq: log.records.front().map_or(0, |r| r.seq),
+            last_seq: log.last_seq,
+        }
+    }
+
+    /// Queues a command, waiting while the queue is full. Dropping the future before it
+    /// completes queues nothing.
+    pub async fn submit(&self, request: SendRequest) -> std::result::Result<Ticket, SendError> {
+        let slot = self.shared.commands.reserve().await;
+        self.enqueue(slot.map_err(|_| SendError::Closed)?, request)
+    }
+
+    /// Queues a command or reports [`SendError::Busy`] at once.
+    pub fn try_submit(&self, request: SendRequest) -> std::result::Result<Ticket, SendError> {
+        let slot = self.shared.commands.try_reserve().map_err(|e| match e {
+            mpsc::error::TrySendError::Full(()) => SendError::Busy,
+            mpsc::error::TrySendError::Closed(()) => SendError::Closed,
+        })?;
+        self.enqueue(slot, request)
+    }
+
+    fn enqueue(
+        &self,
+        slot: mpsc::Permit<'_, Job>,
+        mut request: SendRequest,
+    ) -> std::result::Result<Ticket, SendError> {
+        let req_id = {
+            let mut log = self.shared.log();
+            if log.closed {
+                return Err(SendError::Closed);
+            }
+            let req_id = match request.req_id.take() {
+                Some(id) if log.in_flight.contains(&id) => {
+                    return Err(SendError::DuplicateRequest(id))
+                }
+                Some(id) => id,
+                None => loop {
+                    let n = self.shared.generated.fetch_add(1, Ordering::Relaxed) + 1;
+                    let id = format!("auto-{n}");
+                    if !log.in_flight.contains(&id) {
+                        break id;
+                    }
+                },
+            };
+            log.in_flight.insert(req_id.clone());
+            req_id
+        };
+        let (reply, outcome) = oneshot::channel();
+        slot.send(Job {
+            req_id: req_id.clone(),
+            request,
+            reply,
+        });
+        Ok(Ticket {
+            req_id,
+            outcome,
+            known: None,
+        })
+    }
+
+    /// Up to `limit` records after `after_seq` (0 = from the oldest), without waiting.
+    pub fn read(&self, after_seq: u64, limit: usize) -> Page {
+        Self::page(&self.shared.log(), after_seq, limit)
+    }
+
+    /// Like [`read`](Self::read), but waits up to `timeout` for the first record.
+    pub fn wait(&self, after_seq: u64, limit: usize, timeout: Duration) -> Page {
+        let (log, _) = self
+            .shared
+            .recorded
+            .wait_timeout_while(self.shared.log(), timeout, |log| {
+                log.last_seq <= after_seq && !log.closed
+            })
+            .unwrap_or_else(|e| e.into_inner());
+        Self::page(&log, after_seq, limit)
+    }
+
+    fn page(log: &Log, after_seq: u64, limit: usize) -> Page {
+        let first = log.records.front().map_or(1, |r| r.seq);
+        // Sequence numbers are contiguous, so the offset is plain arithmetic.
+        let skip = usize::try_from(after_seq.saturating_add(1).saturating_sub(first))
+            .unwrap_or(usize::MAX);
+        Page {
+            records: log.records.iter().skip(skip).take(limit).cloned().collect(),
+            missed: first.saturating_sub(after_seq.saturating_add(1)),
+            closed: log.closed,
+            last_seq: log.last_seq,
+        }
+    }
+
+    /// Follows the log from `after_seq`. Subscribers are independent of each other.
+    pub fn subscribe(&self, after_seq: u64) -> Subscription {
+        Subscription {
+            session: self.clone(),
+            cursor: after_seq,
+            changed: self.shared.notify.subscribe(),
+        }
+    }
+
+    fn stop(&self) {
+        self.shared.stop.store(true, Ordering::Relaxed);
+    }
+
+    fn wait_closed(&self, timeout: Duration) -> bool {
+        let (log, _) = self
+            .shared
+            .recorded
+            .wait_timeout_while(self.shared.log(), timeout, |log| !log.closed)
+            .unwrap_or_else(|e| e.into_inner());
+        log.closed
+    }
+}
+
+pub struct Subscription {
+    session: SessionHandle,
+    cursor: u64,
+    changed: watch::Receiver<u64>,
+}
+
+impl Subscription {
+    /// Pass this to [`SessionHandle::subscribe`] to resume after a reconnect.
+    pub fn cursor(&self) -> u64 {
+        self.cursor
+    }
+
+    /// The next records, or `None` once the session has ended and everything was read.
+    /// Cancel safe.
+    pub async fn next(&mut self) -> Option<Page> {
+        loop {
+            self.changed.borrow_and_update();
+            let page = self.session.read(self.cursor, PAGE);
+            if let Some(last) = page.records.last() {
+                self.cursor = last.seq;
+                return Some(page);
+            }
+            if page.closed || self.changed.changed().await.is_err() {
+                return None;
+            }
+        }
+    }
+}
+
+/// Owns every session of the server.
+pub struct SessionManager {
+    config: ManagerConfig,
+    prefix: String,
+    created: AtomicU64,
+    /// In creation order.
+    sessions: Mutex<Vec<SessionHandle>>,
+}
+
+impl Default for SessionManager {
+    fn default() -> Self {
+        Self::new(ManagerConfig::default())
+    }
+}
+
+impl SessionManager {
+    pub fn new(config: ManagerConfig) -> Self {
+        Self {
+            config,
+            prefix: format!("s{:x}", millis(SystemTime::now())),
+            created: AtomicU64::new(0),
+            sessions: Mutex::default(),
+        }
+    }
+
+    fn sessions(&self) -> MutexGuard<'_, Vec<SessionHandle>> {
+        self.sessions.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Opens the transport and starts the session. Blocks while connecting.
+    pub fn open(&self, profile: Profile) -> Result<SessionHandle> {
+        self.check_capacity(self.sessions().len())?;
+        let session = profile.clone().open()?;
+        // Connecting may take seconds, so the list is not locked meanwhile and is checked again.
+        let mut sessions = self.sessions();
+        self.check_capacity(sessions.len())?;
+        let n = self.created.fetch_add(1, Ordering::Relaxed) + 1;
+        let id = SessionId(format!("{}-{n}", self.prefix));
+        let handle = SessionHandle::start(id, profile, session, self.config)?;
+        sessions.push(handle.clone());
+        Ok(handle)
+    }
+
+    fn check_capacity(&self, open: usize) -> Result<()> {
+        if open >= self.config.max_sessions {
+            return Err(Error::Config(format!(
+                "session limit of {} reached",
+                self.config.max_sessions
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn get(&self, id: &str) -> Option<SessionHandle> {
+        self.sessions()
+            .iter()
+            .find(|s| s.id().as_str() == id)
+            .cloned()
+    }
+
+    /// Sessions in creation order. One that ended on its own stays listed, with its log, until
+    /// it is closed.
+    pub fn list(&self) -> Vec<SessionInfo> {
+        self.sessions().iter().map(SessionHandle::info).collect()
+    }
+
+    /// Stops a session, waits until its transport is released and forgets it. `Ok(None)` means
+    /// there is no such session. If the transport does not let go in time the session stays
+    /// listed and closing can be retried. Blocks.
+    pub fn close(&self, id: &str) -> Result<Option<SessionInfo>> {
+        let Some(session) = self.get(id) else {
+            return Ok(None);
+        };
+        session.stop();
+        if !session.wait_closed(CLOSE_TIMEOUT) {
+            return Err(Error::Backend(format!(
+                "session {id} is still releasing its transport"
+            )));
+        }
+        self.sessions().retain(|s| s.id().as_str() != id);
+        Ok(Some(session.info()))
+    }
+}
+
+impl Drop for SessionManager {
+    fn drop(&mut self) {
+        for session in self.sessions().iter() {
+            session.stop();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_carry_text_or_hex_but_not_both() {
+        let bytes = |json: &str| serde_json::from_str::<SendRequest>(json).unwrap().bytes();
+        assert_eq!(bytes(r#"{"text":"안"}"#).unwrap(), "안".as_bytes());
+        assert_eq!(bytes(r#"{"hex":"00 ff"}"#).unwrap(), [0, 255]);
+        assert!(bytes(r#"{"hex":"0"}"#).is_err());
+        assert!(bytes(r#"{"text":"a","hex":"00"}"#).is_err());
+        assert!(bytes("{}").is_err());
+    }
+
+    #[test]
+    fn records_serialize_flat() {
+        let record = Record {
+            seq: 3,
+            millis: 9,
+            body: RecordBody::Tx {
+                req_id: "a".into(),
+                count: 1,
+                to: None,
+                data: Data::from(b"Hi".to_vec()),
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(record).unwrap(),
+            serde_json::json!({"seq":3,"millis":9,"type":"tx","req_id":"a","count":1,"to":null,
+                "size":2,"text":"Hi","hex":"48 69"})
+        );
+    }
+}

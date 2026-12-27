@@ -1570,6 +1570,8 @@ dependencies = [
  "sf-dds",
  "sf-tcp",
  "sf-udp",
+ "thiserror 2.0.24",
+ "tokio",
 ]
 
 [[package]]

@@ -310,6 +310,57 @@ fn runs_can_be_paused_stopped_and_end_with_the_session() {
 }
 
 #[test]
+fn expectation_preserves_remaining_time_across_pause() {
+    let manager = SessionManager::default();
+    let session = open(&manager, &silent());
+    let run = start(
+        &session,
+        r#"[{"kind":"expect","pattern":"x","timeout":400}]"#,
+    );
+    thread::sleep(Duration::from_millis(100));
+    run.pause();
+    assert_eq!(
+        run.wait(Duration::from_millis(500)).status,
+        RunStatus::Paused
+    );
+    run.resume();
+    assert_eq!(
+        run.wait(Duration::from_millis(100)).status,
+        RunStatus::Running
+    );
+    assert_eq!(statuses(&run), [Failed]);
+    assert_eq!(run.report().steps[0].error.as_deref(), Some("timed out"));
+}
+
+#[test]
+fn recording_keeps_printable_hex_and_default_udp_destination() {
+    let manager = SessionManager::default();
+    let peer = silent();
+    let session = open(&manager, &peer);
+    let recorder = Recorder::start(session.clone());
+    session
+        .try_submit(SendRequest {
+            hex: Some("41 42".into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    let recording = recorder.recording();
+    let [Step::Send {
+        mode: SendMode::Hex,
+        payload,
+        to,
+        ..
+    }] = recording.steps.as_slice()
+    else {
+        panic!("{recording:?}");
+    };
+    assert_eq!(payload, "41 42");
+    assert_eq!(*to, peer.local_addr().unwrap().to_string());
+}
+
+#[test]
 fn recording_turns_live_traffic_into_steps() {
     let peer = silent();
     let manager = SessionManager::default();

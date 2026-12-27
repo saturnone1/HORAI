@@ -294,11 +294,13 @@ impl DdsXmlSchema {
             .cloned()
             .or_else(|| self.resolve_struct(&topic).map(|s| s.name.clone()))
             .unwrap_or_else(|| topic.clone());
+        // The schema preview and transport parse independently. Use the same fallback
+        // across processes even when multiple profiles exist and no writer was declared.
         let qos = self
             .qos_profiles
-            .values()
-            .next()
-            .cloned()
+            .iter()
+            .min_by_key(|(name, _)| *name)
+            .map(|(_, qos)| qos.clone())
             .unwrap_or_default();
         EndpointBinding {
             name: name.to_owned(),

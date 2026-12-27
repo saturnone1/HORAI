@@ -16,8 +16,8 @@
     --row-rule: rgba(255, 255, 255, 0.035);
 
     --ink: #eef1f6;
-    --ink-2: #9ba3b4;
-    --ink-3: #646d7e;
+    --ink-2: #bac3d4;
+    --ink-3: #a5afc1;
 
     --tx: #f59e0b;
     --tx-ink: #111317;
@@ -25,10 +25,10 @@
     --tx-wash: rgba(245, 158, 11, 0.22);
     --tx-wash-ink: #fde68a;
 
-    --rx: #10b981;
+    --rx: #37d6a0;
     --rx-tint: rgba(16, 185, 129, 0.14);
 
-    --err: #f43f5e;
+    --err: #ff8298;
     --err-ink: #fda4af;
     --err-tint: rgba(244, 63, 94, 0.14);
 
@@ -48,24 +48,24 @@
 
     --ink: #111827;
     --ink-2: #4b5563;
-    --ink-3: #7c8594;
+    --ink-3: #505b6c;
 
-    --tx: #d97706;
+    --tx: #934300;
     --tx-ink: #ffffff;
     --tx-tint: rgba(217, 119, 6, 0.12);
     --tx-wash: rgba(217, 119, 6, 0.18);
     --tx-wash-ink: #92400e;
 
-    --rx: #059669;
+    --rx: #006447;
     --rx-tint: rgba(5, 150, 105, 0.12);
 
     --err: #dc2626;
-    --err-ink: #b91c1c;
+    --err-ink: #9b1820;
     --err-tint: rgba(220, 38, 38, 0.1);
 
     --warn: #b45309;
     --warn-tint: rgba(180, 83, 9, 0.12);
-    --accent: #d97706;
+    --accent: #934300;
     color-scheme: light;
 }
 
@@ -94,6 +94,7 @@ svg { width: 1.05em; height: 1.05em; fill: none; stroke: currentColor; stroke-wi
 
 .app {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto 1fr 26px;
     height: 100dvh;
 }
@@ -236,7 +237,7 @@ svg { width: 1.05em; height: 1.05em; fill: none; stroke: currentColor; stroke-wi
     padding: 8px 16px; background: var(--err-tint); color: var(--err-ink); font-size: 12.5px;
     animation: slideReveal 200ms var(--ease);
 }
-.err-banner .cause { flex: 1; color: var(--ink) }
+.err-banner .cause { overflow-wrap: anywhere; min-width: 0; flex: 1; color: var(--ink) }
 .err-banner strong { color: var(--err); font-family: var(--mono); margin-right: 6px }
 .err-banner button { color: var(--err-ink); padding: 3px; border-radius: 5px; display: grid; place-items: center }
 .err-banner button:hover { background: rgba(244, 63, 94, 0.2) }
@@ -252,7 +253,8 @@ svg { width: 1.05em; height: 1.05em; fill: none; stroke: currentColor; stroke-wi
     to { opacity: 1; transform: translateY(0) }
 }
 .transport-drawer { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px }
-.transport-drawer:disabled { opacity: 0.65 }
+.transport-drawer:disabled input, .transport-drawer:disabled select { color: var(--ink-2); opacity: 1 }
+#dds-binding, .status-readout { overflow-wrap: anywhere; max-width: 100% }
 .tf { display: flex; align-items: center; gap: 6px }
 .tf span { color: var(--ink-3); font-size: 11px; font-weight: 600 }
 .tf input, .sel {
@@ -275,7 +277,7 @@ svg { width: 1.05em; height: 1.05em; fill: none; stroke: currentColor; stroke-wi
 .sessions-strip { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 5px 14px }
 .sessions-strip[hidden] { display: none }
 .session-item { display: inline-flex; align-items: center; gap: 2px }
-.session-item[data-state="closed"] .chip { opacity: 0.65 }
+.session-item[data-state="closed"] .chip { color: var(--ink-3) }
 .synthetic-tag { margin-left: 8px; padding: 0 5px; border: 1px solid var(--divider); border-radius: 4px; color: var(--ink-3); font-size: 10px; font-style: normal }
 .insp-note { color: var(--ink-3); font-size: 11px }
 .saved-chips { display: flex; align-items: center; gap: 5px; flex-wrap: wrap }
@@ -287,7 +289,7 @@ svg { width: 1.05em; height: 1.05em; fill: none; stroke: currentColor; stroke-wi
 }
 .chip:hover:not(:disabled) { background: var(--bg-3); color: var(--ink) }
 .chip:active:not(:disabled) { transform: scale(0.97) }
-.chip:disabled { opacity: 0.4; cursor: not-allowed }
+.chip:disabled { background: var(--bg-1); color: var(--ink-3); cursor: not-allowed }
 .chip b { color: var(--tx); font-size: 10px }
 .lock-pill { margin-left: auto; font: 500 11px var(--mono); color: var(--ink-3) }
 
@@ -304,7 +306,10 @@ svg { width: 1.05em; height: 1.05em; fill: none; stroke: currentColor; stroke-wi
     background: var(--bg-1);
 }
 
-/* Modern Quiet Resize Handles — invisible at rest, crisp accent glow on hover/drag */
+/* Resize handles */
+.split-v::after, .split-h::after { content: ""; background: var(--ink-3); opacity: .6; border-radius: 2px }
+.split-v::after { width: 3px; height: 32px }
+.split-h::after { width: 32px; height: 3px }
 .split-v {
     width: 6px; flex: none; cursor: col-resize; touch-action: none;
     background: transparent; position: relative; user-select: none;
@@ -451,7 +456,7 @@ svg { width: 1.05em; height: 1.05em; fill: none; stroke: currentColor; stroke-wi
 .pane-head button { white-space: nowrap }
 
 .gen-body {
-    flex: 1; display: flex; flex-direction: column; gap: 8px; padding: 2px 14px 10px; min-height: 0;
+    overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 8px; padding: 2px 14px 10px; min-height: 0;
 }
 .gen-body textarea {
     flex: 1; min-height: 70px; resize: none;
@@ -555,7 +560,7 @@ svg { width: 1.05em; height: 1.05em; fill: none; stroke: currentColor; stroke-wi
 .link-btn:hover { color: var(--ink) }
 
 /* Scenario Builder / Runner / Recorder (Consolidated 1-row bar + 6-dot drag grip) */
-.sc-body { flex: 1; display: flex; flex-direction: column; gap: 7px; padding: 2px 14px 10px; min-height: 0; overflow: hidden }
+.sc-body { flex: 1; display: flex; flex-direction: column; gap: 7px; padding: 2px 14px 10px; min-height: 0; overflow-y: auto }
 .sc-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap }
 .sc-identity { display: flex; align-items: center; gap: 4px; flex: 1 1 170px; min-width: 0 }
 .sc-identity .sel { max-width: 112px; flex: none }
@@ -564,7 +569,8 @@ svg { width: 1.05em; height: 1.05em; fill: none; stroke: currentColor; stroke-wi
     padding: 4px 8px; font: 600 11.5px var(--sans); color: var(--ink);
 }
 .sc-name:focus { background: var(--bg-3); outline: none }
-.sc-controls { display: inline-flex; align-items: center; gap: 4px }
+.connect-hint { color: var(--ink-2); font-size: 12px }
+.sc-controls { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px }
 .sc-menu-anchor { position: relative }
 .sc-menu {
     position: absolute; top: calc(100% + 6px); right: 0; min-width: 136px; z-index: 30;
@@ -579,11 +585,11 @@ svg { width: 1.05em; height: 1.05em; fill: none; stroke: currentColor; stroke-wi
     cursor: pointer; transition: background-color 120ms, color 120ms;
 }
 .sc-menu button:hover, .sc-menu-file:hover { background: var(--bg-3); color: var(--ink) }
-.sc-summary { font: 600 11px var(--mono); color: var(--ink-3); font-variant-numeric: tabular-nums; white-space: nowrap }
+.sc-summary { overflow-wrap: anywhere; font: 600 12px var(--mono); color: var(--ink-3); font-variant-numeric: tabular-nums; white-space: normal }
 .sc-summary.pass { color: var(--rx) }
 .sc-summary.fail { color: var(--err-ink) }
 
-.sc-steps { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 5px; padding: 2px 0 }
+.sc-steps { flex: 1; min-height: 82px; overflow-y: auto; display: flex; flex-direction: column; gap: 5px; padding: 2px 0 }
 .sc-step {
     position: relative; display: flex; align-items: flex-start; gap: 6px;
     padding: 7px 9px 7px 5px; background: var(--bg-2); border-radius: 8px;
@@ -595,7 +601,7 @@ svg { width: 1.05em; height: 1.05em; fill: none; stroke: currentColor; stroke-wi
 .sc-step-head { display: flex; align-items: center; gap: 6px; font: 600 11px var(--mono) }
 .sc-idx { color: var(--ink-3) }
 .sc-kind { padding: 1px 6px; border-radius: 4px; background: var(--bg-3); color: var(--ink) }
-.sc-badge { margin-left: auto; padding: 2px 7px; border-radius: 4px; font: 600 10.5px var(--mono); background: var(--bg-1); color: var(--ink-3) }
+.sc-badge { margin-left: auto; padding: 2px 7px; border-radius: 4px; font: 600 12px var(--mono); background: var(--bg-1); color: var(--ink-3) }
 .sc-badge.running { background: var(--tx-tint); color: var(--tx) }
 .sc-badge.pass { background: var(--rx-tint); color: var(--rx) }
 .sc-badge.fail { background: var(--err-tint); color: var(--err-ink) }
@@ -640,7 +646,7 @@ svg { width: 1.05em; height: 1.05em; fill: none; stroke: currentColor; stroke-wi
 /* Subtle Ghost Delete Button */
 .btn-del {
     display: grid; place-items: center; width: 22px; height: 22px; border-radius: 5px;
-    color: var(--ink-3); opacity: 0.55; font-size: 13px; line-height: 1; flex: none;
+    color: var(--ink-3); opacity: 1; font-size: 14px; line-height: 1; flex: none;
     transition: opacity 140ms, background-color 140ms, color 140ms, transform 120ms;
 }
 .sc-step:hover .btn-del, .b-row:hover .btn-del, .btn-del:hover, .btn-del:focus-visible { opacity: 1 }
@@ -711,7 +717,15 @@ svg { width: 1.05em; height: 1.05em; fill: none; stroke: currentColor; stroke-wi
     .pane-right { width: 100%; min-width: 0; max-width: none }
     .split-v, .split-h, .spark, .statusbar .right { display: none }
     .bezel-controls { flex-wrap: wrap; width: 100% }
-    .endpoint-group { flex: 1 1 200px }
+    .endpoint-group { flex: 1 1 100%; min-width: 0 }
+    .bezel-telemetry, .statusbar, .sc-controls { flex-wrap: wrap; white-space: normal }
+    .sc-controls { flex-basis: 100% }
+    .statusbar { padding-block: 5px }
+    .saved-chips, .chip, .chip span, .session-item, .transport-drawer, .tf, .sel, .sc-step-row input {
+        min-width: 0; max-width: 100%; overflow-wrap: anywhere;
+    }
+    .entry.selected .entry-head { grid-template-areas: "rail dir time size" "rail peer peer peer" "rail prev prev prev" }
+    .entry.selected .peer { display: block; grid-area: peer; white-space: normal; overflow-wrap: anywhere }
     .endpoint-bar { flex: 1; min-width: 0 }
     .endpoint-bar input { width: 100% }
     .bezel-telemetry { margin-left: 0; width: 100%; padding-top: 4px }

@@ -360,6 +360,9 @@ fn dds_xml_becomes_a_structured_schema() {
         serde_json::json!({"name":"Tracks","type":"M::Track"})
     );
     assert_eq!(json["writers"][0]["name"], "Pub::W");
+    assert!(json.get("resolved_writer").is_none());
+    let bound = dds_schema::parse_for_writer(XML, "inline", Some("Pub::W")).unwrap();
+    assert_eq!(bound.resolved_writer.as_ref(), bound.writers.first());
     assert_eq!(json["readers"][0]["type"], "M::Track");
     assert_eq!(json["qos_profiles"][0]["reliability"], "best_effort");
     assert!(dds_schema::parse("<dds>", "broken").is_err());

@@ -467,7 +467,11 @@ function treeNode(node, open) {
 }
 
 const renderInspector = latest(entry => api("GET", sessionPath(`/frames/${entry.seq}/dissection`)), (packet, entry) => {
-    byId("insp-meta").textContent = `#${entry.seq} (${entry.size} B payload)`;
+    if (entry.dir === "err") {
+        byId("insp-meta").textContent = `#${entry.seq} · 송신 거절`;
+        return showInspectorText(entry.reason || "미전송");
+    }
+    byId("insp-meta").textContent = `#${entry.seq} · ${entry.size} B ${entry.transport === "dds" ? "JSON" : "payload"}${packet.synthetic ? " · 헤더 합성" : ""}`;
     if (packet.error) return showInspectorText(packet.error.message);
     const body = byId("insp-body");
     const tree = document.createElement("div");
@@ -527,13 +531,32 @@ const NUMERIC = /int|byte|octet|short|long|float|double/i;
 const isNumber = f => f.kind === "basic" && NUMERIC.test(f.type) && !f.sequence && f.array_len === null;
 const isPlain = f => !f.sequence && f.array_len === null;
 
+let schemaVersion = 0;
+async function loadServerSchema(xml, writer) {
+    const version = ++schemaVersion;
+    const schema = await api("GET", "/dds/schema?" + new URLSearchParams({ file: xml, writer }));
+    if (version !== schemaVersion) throw new Error("DDS 설정이 변경되었습니다. 다시 연결하세요.");
+    if (JSON.stringify(schema) !== JSON.stringify(ddsSchema)) applyDdsSchema(schema);
+    else showBinding(schema.resolved_writer);
+}
+
 function applyDdsSchema(schema) {
     ddsSchema = schema;
     byId("dds-schema-badge").textContent = `${schema.source} (${schema.types.length}개 타입)`;
     const option = item => new Option(item.name, item.name);
     byId("dds-type-select").replaceChildren(...schema.types.map(option));
-    byId("dds-qos-select").replaceChildren(...schema.qos_profiles.map(option));
+    const binding = schema.resolved_writer;
+    const select = byId("dds-type-select");
+    select.disabled = !!binding;
+    if (binding) select.value = binding.type;
+    showBinding(binding);
     renderDdsFields();
+}
+
+function showBinding(binding) {
+    byId("dds-binding").textContent = binding
+        ? `서버 XML · ${binding.name} → ${binding.topic} (${binding.type}) · QoS ${binding.qos.reliability} / ${binding.qos.durability}`
+        : "미리보기 전용 · 연결할 때 서버 XML과 Writer 설정을 적용합니다.";
 }
 
 /// Shows the selected type with the sample values of the server.
@@ -541,7 +564,13 @@ function renderDdsFields() {
     const wrap = byId("dds-fields");
     wrap.replaceChildren();
     const type = ddsSchema.types.find(t => t.name === byId("dds-type-select").value);
-    if (!type) return;
+    if (!type) {
+        if (transportName() === "dds" && sendMode() === "form") {
+            input.value = "";
+            updateByteAndMtu();
+        }
+        return;
+    }
     for (const f of type.fields) {
         const val = type.sample[f.name] ?? null;
         const field = document.createElement("div");
@@ -564,42 +593,66 @@ function renderDdsFields() {
         } else {
             ctrl = document.createElement("input");
             ctrl.type = isNumber(f) ? "number" : "text";
+            if (isNumber(f)) ctrl.step = "any";
             ctrl.value = typeof val === "object" ? JSON.stringify(val) : String(val);
         }
         ctrl.oninput = ctrl.onchange = syncDdsFormToJson;
+        ctrl.disabled = sendMode() !== "form";
         ctrl.field = f;
+        ctrl.setAttribute("aria-label", f.name);
         field.append(lbl, ctrl);
         wrap.append(field);
     }
-    if (transportName() === "dds") syncDdsFormToJson();
+    if (transportName() === "dds" && sendMode() === "form") syncDdsFormToJson();
 }
 
 function syncDdsFormToJson() {
-    const obj = {};
+    const obj = Object.create(null);
+    let valid = true;
     for (const ctrl of byId("dds-fields").querySelectorAll("input, select")) {
         const f = ctrl.field, text = ctrl.value;
-        if (isNumber(f)) obj[f.name] = Number(text || 0);
+        if (isNumber(f)) {
+            const n = ctrl.valueAsNumber;
+            const ok = Number.isFinite(n) && (!Number.isInteger(n) || Number.isSafeInteger(n));
+            ctrl.setCustomValidity(ok ? "" : "정확하게 표현할 수 있는 숫자를 입력하세요.");
+            valid &&= ok;
+            obj[f.name] = n;
+        }
         else if (isPlain(f) && f.type === "boolean") obj[f.name] = text === "true";
         else if (isPlain(f) && f.kind !== "struct" && f.kind !== "unresolved") obj[f.name] = text;
         else { const p = tryParseJson(text); obj[f.name] = p.ok ? p.value : text; }
     }
-    input.value = JSON.stringify(obj, null, 2);
+    input.value = valid && byId("dds-type-select").value ? JSON.stringify(obj) : "";
+    if (sendMode() === "form") {
+        send.disabled = !live || !input.value;
+        byId("send-hint").hidden = !send.disabled;
+        byId("send-hint").textContent = !live ? "먼저 연결하세요" : valid ? "타입 없음 · JSON 모드를 사용하세요" : "숫자 필드를 확인하세요";
+    }
     updateByteAndMtu();
 }
 
 const parseDdsXml = (xml, source) => api("POST", "/dds/schema?source=" + encodeURIComponent(source), xml);
-const loadSampleSchema = () => parseDdsXml(SAMPLE_DDS_XML, "샘플 스키마").then(applyDdsSchema, e => showError(e.message));
+async function previewSchema(xml, name) {
+    const version = ++schemaVersion;
+    const schema = await parseDdsXml(xml, name);
+    if (version === schemaVersion) applyDdsSchema(schema);
+}
+const loadSampleSchema = () => previewSchema(SAMPLE_DDS_XML, "샘플 스키마").catch(e => showError(e.message));
+for (const field of [setup.elements.xml, setup.elements.writer]) field.oninput = () => {
+    schemaVersion++;
+    byId("dds-binding").textContent = "설정 변경됨 · XML 읽기로 Writer 설정을 확인하세요.";
+};
 byId("dds-type-select").onchange = renderDdsFields;
 byId("dds-reset-fields").onclick = renderDdsFields;
 byId("dds-sample-xml").onclick = loadSampleSchema;
 byId("dds-load-xml").onclick = async () => {
     const file = setup.elements.xml.value.trim();
-    try { applyDdsSchema(await api("GET", "/dds/schema?file=" + encodeURIComponent(file))); showError(""); }
-    catch (e) { showError(`XML 불러오기 실패 (${e.message})`, "서버 폴더에 파일이 없으면 [파일 열기] 또는 [샘플]을 사용하세요."); }
+    try { await loadServerSchema(file, setup.elements.writer.value); showError(""); }
+    catch (e) { showError(`XML 불러오기 실패 (${e.message})`, "서버 폴더에 파일이 없으면 [로컬 미리보기] 또는 [샘플]을 사용하세요."); }
 };
 byId("dds-xml-file").onchange = async e => {
     const file = e.target.files?.[0]; if (!file) return;
-    try { applyDdsSchema(await parseDdsXml(await file.text(), file.name)); setup.elements.xml.value = file.name; showError(""); }
+    try { await previewSchema(await file.text(), "로컬 미리보기 · " + file.name); showError(""); }
     catch (error) { showError(`XML 파싱 오류 (${error.message})`, "올바른 RTI Connext DDS XML 파일인지 확인하세요."); }
     e.target.value = "";
 };
@@ -649,10 +702,34 @@ function updateByteAndMtu() {
     }
 }
 
+const initialBlocks = structuredClone(builderBlocks);
+const drafts = new Map();
+let composerProtocol;
+function switchDraft(protocol) {
+    if (composerProtocol === protocol) return;
+    if (composerProtocol) drafts.set(composerProtocol, {
+        mode: sendMode(), text: input.value, hex: byId("hex-in").value,
+        blocks: structuredClone(builderBlocks), checksum: byId("ck-auto").checked, algo: byId("ck-algo").value,
+    });
+    composerProtocol = protocol;
+    const draft = drafts.get(protocol);
+    const mode = draft?.mode ?? (protocol === "dds" ? "form" : "text");
+    document.querySelector(`input[name=mode][value=${mode}]`).checked = true;
+    input.value = draft?.text ?? "";
+    byId("hex-in").value = draft?.hex ?? "";
+    byId("ck-auto").checked = draft?.checksum ?? false;
+    byId("ck-algo").selectedIndex = 0;
+    if (draft) byId("ck-algo").value = draft.algo;
+    builderBlocks.splice(0, builderBlocks.length, ...structuredClone(draft?.blocks ?? initialBlocks));
+    renderBuilderBlocks();
+    composeError("");
+}
+
 function render(state, local) {
     const mode = transportName();
     const tcp = mode === "tcp", udp = mode === "udp", dds = mode === "dds";
     const locked = live || busy;
+    switchDraft(mode);
 
     byId("network").hidden = dds; byId("network").disabled = dds || locked;
     byId("adapter-wrap").hidden = dds;
@@ -664,7 +741,7 @@ function render(state, local) {
     byId("locked").hidden = !locked;
     byId("tcp-framing-note").textContent = FRAMING_NOTES[framingName()] || "";
     byId("sb-proto").textContent = dds ? labels.ddsHelp : udp ? labels.udpHelp : "TCP " + framingName().toUpperCase();
-    byId("opts-summary").textContent = dds ? (setup.elements.xml?.value || "DDS") : udp ? "UDP" : framingName().toUpperCase();
+    byId("opts-summary").textContent = "옵션 · " + (dds ? "DDS" : udp ? "UDP" : framingName().toUpperCase());
     if (dds && byId("opts-drawer").hidden) setOptsOpen(true);
 
     byId("mode-form-wrap").hidden = !dds;
@@ -675,11 +752,14 @@ function render(state, local) {
     else if (!dds && sendMode() === "form") document.querySelector("input[name=mode][value=text]").checked = true;
 
     const activeMode = sendMode();
+    for (const ctrl of byId("dds-fields").querySelectorAll("input, select")) ctrl.disabled = activeMode !== "form";
+    if (activeMode === "form") syncDdsFormToJson();
     const isScenario = deckTab() === "scenario";
     byId("modes").hidden = isScenario;
     byId("gen-meta").hidden = isScenario;
     byId("compose").hidden = isScenario;
     byId("scenario-pane").hidden = !isScenario;
+    if (isScenario && !running && !recording) renderScenarioSteps();
 
     byId("udp-override-bar").hidden = !udp;
     byId("dds-form-wrap").hidden = !(dds && activeMode === "form");
@@ -695,7 +775,13 @@ function render(state, local) {
     connect.disabled = busy;
     connect.classList.toggle("stop", locked);
     byId("connect-label").textContent = locked && !own && !busy ? labels.leave : udp ? (locked ? labels.stop : labels.start) : (locked ? labels.disconnect : labels.connect);
-    send.disabled = state !== "active";
+    if (activeMode !== "form") {
+        send.disabled = state !== "active";
+        byId("send-hint").hidden = live;
+        byId("send-hint").textContent = "먼저 연결하세요";
+    }
+    byId("run-hint").hidden = live;
+    byId("sc-run").disabled = !live || running || recording;
     byId("repeat-go").disabled = state !== "active" && !repeatTimer;
     byId("status").dataset.state = state;
     byId("status-text").textContent = local ? labels.listening + " " + local : labels[state];
@@ -754,7 +840,7 @@ function selectRow(row) {
     selectedRow = row;
     row.classList.add("selected");
     selectedSeq = row.entry.seq;
-    for (const id of ["insp-copy-text", "insp-copy-hex", "insp-load"]) byId(id).disabled = false;
+    for (const id of ["insp-copy-text", "insp-copy-hex", "insp-load"]) byId(id).disabled = row.entry.dir === "err";
     renderInspector(row.entry);
 }
 async function copyFeedback(button, text) {
@@ -807,7 +893,7 @@ function buildRow(entry) {
     head.type = "button"; head.className = "entry-head"; head.title = labels.detailHint;
     const rail = document.createElement("span"); rail.className = "rail"; head.append(rail);
     const dirName = entry.dir === "rx" ? labels.dirRx : entry.dir === "tx" ? labels.dirTx : labels.dirErr;
-    for (const [name, value] of [["dir", dirName], ["time", clock(entry.millis)], ["peer", entry.peer], ["size", entry.size + " B"], ["preview", previewOf(entry)]]) {
+    for (const [name, value] of [["dir", dirName], ["time", clock(entry.millis)], ["peer", entry.peer], ["size", entry.dir === "err" ? "미전송" : entry.size + " B"], ["preview", previewOf(entry)]]) {
         const cell = document.createElement("span");
         cell.className = name + (name === "peer" && entry.transport === "udp" && entry.dir === "rx" ? " udp-src" : "");
         cell.textContent = value;
@@ -964,6 +1050,10 @@ function show(info, mine) {
     clearedAt = 0; warnedSeq = info.last_seq; connectedAt = live ? info.created_millis : 0; lastStats = null; localAddress = info.local;
     sessionStorage.setItem("horai-session", JSON.stringify({ id: view, own }));
     fillProfile(info.profile);
+    if (info.profile.transport === "dds" && !mine) {
+        applyDdsSchema({ source: "서버 XML", types: [], enums: [] });
+        loadServerSchema(info.profile.xml, info.profile.writer).then(idleOrActive, e => showError(e.message));
+    }
     clearInspector(); openStream(); renderStats(info.stats); renderUptime();
     showError(info.error ? `${labels.failed} (${info.error})` : "", explain(info.error ?? ""));
     idleOrActive(); renderSaved(); renderRecent();
@@ -973,7 +1063,9 @@ function show(info, mine) {
 /// The session on screen is over, or no longer ours to drive. Its log stays.
 function ended(problem) {
     live = false; connectedAt = 0;
-    stopRepeat(); stopScenario();
+    stopRepeat();
+    if (!problem && !stopping) stopScenario();
+    if (recording) byId("sc-summary").textContent = "녹화 종료";
     if (recording) { setRecording(false); takeRecording("POST", "/record/stop").catch(() => {}); }
     render("idle"); renderSaved(); renderRecent(); renderUptime();
     if (problem) showError(problem.message, problem.cause); else showError("");
@@ -995,7 +1087,7 @@ async function disconnect() {
     setTimeout(() => { if (live && view === id) leave(); }, 1500);
 }
 
-setup.onchange = e => { if (e.target.name === "transport" || e.target.name === "framing") { showError(""); render("idle"); if (sendMode() === "form") syncDdsFormToJson(); } };
+setup.onchange = e => { if (e.target.name === "transport" || e.target.name === "framing") { showError(""); render("idle"); } };
 setup.onsubmit = async e => {
     e.preventDefault();
     if (busy) return;
@@ -1009,6 +1101,7 @@ setup.onsubmit = async e => {
     if (profile.transport === "tcp" && selectedAdapterIp() !== "0.0.0.0") profile.bind = `${selectedAdapterIp()}:0`;
     busy = true; render("busy");
     try {
+        if (profile.transport === "dds") await loadServerSchema(profile.xml, profile.writer);
         const info = await api("POST", "/sessions", profile);
         busy = false; show(info, true); remember(profile);
     } catch (error) {
@@ -1072,6 +1165,7 @@ function withTarget(request) {
 /// The command for what is in the composer, or null when that is empty.
 function composed() {
     const mode = sendMode();
+    if (mode === "form") syncDdsFormToJson();
     if (mode === "builder") return builderBlocks.length ? withTarget(structuredClone(binaryRequest())) : null;
     const text = mode === "hex" ? byId("hex-in").value.trim() : input.value;
     return text ? textRequest(mode, text) : null;
@@ -1082,10 +1176,16 @@ async function transmit(request) {
     composeError("");
     if (request.json !== undefined && !tryParseJson(request.json).ok) { stopRepeat(); composeError(labels.jsonInvalid); return false; }
     inFlight++;
-    try { await api("POST", sessionPath("/send"), request); return true; }
+    const id = view;
+    try {
+        const ack = await api("POST", sessionPath("/send"), request);
+        if (!ack?.seq) throw new Error("송신 확인 응답이 없습니다.");
+        if (view === id && live && !running) showError("");
+        return true;
+    }
     catch (e) {
         stopRepeat();
-        if (live) showError(`${labels.sendError} (${e.message})`, explain(e.message));
+        if (view === id) showError(`${labels.sendError} (${e.message})`, explain(e.message));
         return false;
     } finally { inFlight--; }
 }
@@ -1139,7 +1239,7 @@ byId("repeat-go").onclick = async () => {
 
 let scenarios = [];
 let activeScenarioIdx = 0, scSteps = [], scStatuses = [];
-let runId = null, recording = false, recorded = 0;
+let runId = null, running = false, recording = false, recorded = 0;
 
 async function loadScenarios(select) {
     scenarios = (await api("GET", "/scenarios")).scenarios;
@@ -1174,6 +1274,10 @@ function moveScenarioStep(from, to) {
 }
 
 function renderScenarioSteps() {
+    if (!running && !recording && !scStatuses.length) {
+        byId("sc-summary").className = "sc-summary";
+        byId("sc-summary").textContent = "준비됨";
+    }
     byId("sc-count").textContent = String(scSteps.length);
     const list = byId("sc-steps"); list.replaceChildren();
     scSteps.forEach((step, idx) => {
@@ -1198,6 +1302,13 @@ function renderScenarioSteps() {
             const pin = document.createElement("input"); pin.className = "grow"; pin.value = step.payload || "";
             pin.oninput = () => { step.payload = pin.value; };
             row.append(msel, pin);
+            if (step.to || transportName() === "udp") {
+                const to = document.createElement("input");
+                to.className = "grow"; to.value = step.to || ""; to.placeholder = "UDP 기본 목적지";
+                to.setAttribute("aria-label", "UDP 목적지");
+                to.oninput = () => { step.to = to.value.trim(); };
+                row.append(to);
+            }
         } else if (step.kind === "delay") {
             const din = document.createElement("input"); din.type = "number"; din.className = "num"; din.value = String(step.ms || 200);
             din.oninput = () => { step.ms = Math.max(10, Math.round(Number(din.value)) || 100); };
@@ -1239,29 +1350,42 @@ document.addEventListener("click", e => {
 });
 function setRecording(on) {
     recording = on;
-    for (const id of ["sc-rec", "rec-quick"]) { const b = byId(id); b.setAttribute("aria-pressed", String(on)); b.textContent = on ? "● 녹화 중" : "● 녹화"; }
+    for (const id of ["sc-rec", "rec-quick"]) { const b = byId(id); b.setAttribute("aria-pressed", String(on)); b.textContent = on ? "■ 녹화 종료" : id === "sc-rec" ? "● 새 녹화" : "● 이어 녹화"; }
+    byId("sc-append").hidden = on;
+    byId("sc-run").disabled = !live || running || on;
 }
 /// Appends the steps the server recorded since the last time.
 async function takeRecording(method, path) {
-    const { steps } = await api(method, sessionPath(path));
+    const id = view;
+    const { steps, missed } = await api(method, sessionPath(path));
+    if (id !== view) return;
+    if (missed) return showError(`녹화 로그 ${missed}건이 만료되었습니다. 새 녹화를 시작하세요.`);
     if (steps.length <= recorded) return;
     scSteps.push(...steps.slice(recorded));
     recorded = steps.length;
     renderScenarioSteps();
 }
-async function toggleRecording() {
+async function toggleRecording(fresh = false) {
     if (!live) return showError(labels.needSession);
     const on = !recording;
-    setRecording(on);
+    if (fresh && on && scSteps.length && !confirm("기존 단계를 지우고 새 녹화를 시작할까요?")) return;
     try {
-        if (on) { recorded = 0; await api("POST", sessionPath("/record/start")); }
-        else await takeRecording("POST", "/record/stop");
-    } catch (e) {
-        // Another client of this session started or stopped it already.
-        if (e.code !== "already_recording" && e.code !== "not_recording") { setRecording(false); showError(e.message); }
-    }
+        if (on) {
+            await api("POST", sessionPath("/record/start"));
+            recorded = 0;
+            if (fresh) { scSteps = []; byId("sc-name").value = "새 녹화"; }
+            scStatuses = []; renderScenarioSteps();
+            byId("sc-summary").className = "sc-summary";
+            byId("sc-summary").textContent = "녹화 중";
+        } else {
+            await takeRecording("POST", "/record/stop");
+            byId("sc-summary").textContent = "녹화 종료";
+        }
+        setRecording(on);
+    } catch (e) { setRecording(false); showError(e.message); }
 }
-for (const id of ["sc-rec", "rec-quick"]) byId(id).onclick = toggleRecording;
+setRecording(false);
+for (const id of ["sc-rec", "sc-append", "rec-quick"]) byId(id).onclick = () => toggleRecording(id === "sc-rec");
 for (const btn of document.querySelectorAll(".sc-addbar [data-add]")) {
     btn.onclick = () => {
         const k = btn.dataset.add;
@@ -1277,7 +1401,11 @@ async function saveScenario(scenario) {
 }
 byId("sc-save").onclick = async () => {
     const name = byId("sc-name").value.trim() || "시나리오";
-    if (await saveScenario({ name, steps: scSteps })) byId("sc-summary").textContent = "저장됨 (" + name + ")";
+    if (await saveScenario({ name, steps: scSteps })) {
+        const button = byId("sc-save");
+        button.textContent = "저장됨";
+        setTimeout(() => { button.textContent = "저장"; }, 1500);
+    }
 };
 byId("sc-export").onclick = () => {
     const blob = new Blob([JSON.stringify({ name: byId("sc-name").value.trim() || "scenario", steps: scSteps }, null, 2)], { type: "application/json" });
@@ -1305,35 +1433,66 @@ function stepLabel(step, result) {
     return step?.kind === "loop" ? `${step.count}회 완료` : step?.kind === "delay" ? `${result.elapsed_ms}ms` : `통과 ${result.elapsed_ms}ms`;
 }
 function renderRun(run) {
-    const statuses = run.steps.map(r => ({ state: STEP_STATES[r.status], label: stepLabel(scSteps[r.index], r), title: r.error }));
+    const statuses = run.steps.map(r => ({ state: STEP_STATES[r.status], label: run.status === "paused" && r.status === "running" ? "일시정지됨" : stepLabel(scSteps[r.index], r), title: r.error }));
     if (JSON.stringify(statuses) !== JSON.stringify(scStatuses)) { scStatuses = statuses; renderScenarioSteps(); }
     const sum = byId("sc-summary");
     sum.className = "sc-summary" + (run.status === "failed" ? " fail" : run.status === "passed" ? " pass" : "");
     const outcome = `${run.passed} 통과 / ${run.failed} 실패 (${run.elapsed_ms} ms)`;
     sum.textContent = { running: "실행 중…", paused: "일시정지됨", stopped: "중지됨", passed: "완료 · " + outcome, failed: "실패 · " + outcome }[run.status];
+    if (run.status === "failed") {
+        const step = run.steps.find(r => r.status === "failed");
+        const reason = step?.error || "실행 실패";
+        showError(`${scSteps[step?.index]?.kind === "send" ? labels.sendError : "시나리오 실패"} (${reason})`, explain(reason));
+    }
     byId("sc-pause").textContent = run.status === "paused" ? "재개" : "일시정지";
     return run.status !== "running" && run.status !== "paused";
 }
 function showRunControls(on) {
-    byId("sc-run").disabled = on;
+    running = on;
+    byId("sc-run").disabled = on || !live || recording;
+    for (const id of ["sc-steps", "sc-select", "sc-name", "sc-menu-btn", "sc-save", "sc-rec", "sc-append", "rec-quick"]) byId(id).inert = on;
+    document.querySelector(".sc-addbar").inert = on;
     for (const id of ["sc-pause", "sc-stop"]) { byId(id).hidden = !on; byId(id).disabled = !on; }
 }
+let controlVersion = 0;
 async function controlRun(action) {
     if (!runId) return;
-    try { renderRun(await api("POST", `/runs/${runId}/${action}`)); } catch (e) { showError(e.message); }
+    const id = runId;
+    const version = ++controlVersion;
+    try {
+        const run = await api("POST", `/runs/${id}/${action}`);
+        if (id === runId && version === controlVersion) renderRun(run);
+    } catch (e) { if (id === runId) showError(e.message); }
 }
 function stopScenario() { controlRun("stop"); }
 byId("sc-stop").onclick = stopScenario;
 byId("sc-pause").onclick = () => controlRun(byId("sc-pause").textContent === "재개" ? "resume" : "pause");
 byId("sc-run").onclick = async () => {
-    if (runId) return;
+    if (running) return;
     if (!live) return showError(labels.needSession);
+    showError("");
+    scStatuses = []; renderScenarioSteps();
+    byId("sc-summary").className = "sc-summary";
+    byId("sc-summary").textContent = "실행 중…";
     showRunControls(true);
     try {
         let run = await api("POST", sessionPath("/scenarios/run"), { name: byId("sc-name").value.trim(), steps: scSteps });
         runId = run.run_id;
-        while (!renderRun(run)) { await pause(100); run = await api("GET", "/runs/" + runId); }
-    } catch (e) { byId("sc-summary").textContent = "실행 실패"; showError(e.message); }
+        while (!renderRun(run)) {
+            await pause(100);
+            let version;
+            do {
+                version = controlVersion;
+                run = await api("GET", "/runs/" + runId);
+            } while (version !== controlVersion);
+        }
+    } catch (e) {
+        scStatuses = scStatuses.map(st => st.state === "running" ? { state: "fail", label: "확인 실패" } : st);
+        renderScenarioSteps();
+        byId("sc-summary").className = "sc-summary fail";
+        byId("sc-summary").textContent = "실행 결과 확인 실패";
+        showError(e.message);
+    }
     runId = null; showRunControls(false);
 };
 

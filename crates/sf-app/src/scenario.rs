@@ -144,7 +144,8 @@ impl RunReport {
 
 struct Progress {
     stop: bool,
-    paused: bool,
+    paused: Option<Instant>,
+    paused_time: Duration,
     outcome: Option<RunStatus>,
     elapsed: Option<Duration>,
     steps: Vec<StepResult>,
@@ -183,7 +184,8 @@ impl ScenarioRun {
                 .as_millis() as u64,
             progress: Mutex::new(Progress {
                 stop: false,
-                paused: false,
+                paused: None,
+                paused_time: Duration::ZERO,
                 outcome: None,
                 elapsed: None,
                 steps,
@@ -214,15 +216,20 @@ impl ScenarioRun {
         self.shared.changed.notify_all();
     }
 
-    /// Holds the run before the next step or within a `delay`. An `expect` in progress keeps its
-    /// deadline, because the other side does not pause either.
+    /// Freeze delay and receive deadlines. Incoming messages stay in the log.
     pub fn pause(&self) {
-        self.shared.progress().paused = true;
+        self.shared
+            .progress()
+            .paused
+            .get_or_insert_with(Instant::now);
         self.shared.changed.notify_all();
     }
 
     pub fn resume(&self) {
-        self.shared.progress().paused = false;
+        let mut progress = self.shared.progress();
+        if let Some(start) = progress.paused.take() {
+            progress.paused_time += start.elapsed();
+        }
         self.shared.changed.notify_all();
     }
 
@@ -247,7 +254,7 @@ impl Shared {
         RunReport {
             name: self.name.clone(),
             session: self.session.id().to_string(),
-            status: progress.outcome.unwrap_or(if progress.paused {
+            status: progress.outcome.unwrap_or(if progress.paused.is_some() {
                 RunStatus::Paused
             } else {
                 RunStatus::Running
@@ -320,9 +327,7 @@ impl Worker {
         let mut repeats: Vec<Option<u32>> = vec![None; self.steps.len()];
         let mut index = 0;
         while index < self.steps.len() {
-            if self.hold(Duration::ZERO).is_err() {
-                return RunStatus::Stopped;
-            }
+            let ready = self.hold(Duration::ZERO);
             let started = Instant::now();
             self.update(index, |step| {
                 step.status = StepStatus::Running;
@@ -333,7 +338,7 @@ impl Worker {
             });
             let step = self.steps[index].clone();
             let mut next = index + 1;
-            let outcome = match &step {
+            let outcome = ready.and_then(|()| match &step {
                 Step::Send {
                     mode,
                     payload,
@@ -354,7 +359,7 @@ impl Worker {
                     }
                     Ok(None)
                 }
-            };
+            });
             let elapsed_ms = started.elapsed().as_millis() as u64;
             match outcome {
                 Ok(matched_seq) => self.update(index, |step| {
@@ -394,10 +399,10 @@ impl Worker {
             if progress.stop {
                 return Err(Halt::Stopped);
             }
-            if left.is_zero() && !progress.paused {
+            if left.is_zero() && progress.paused.is_none() {
                 return Ok(());
             }
-            let running = !progress.paused;
+            let running = progress.paused.is_none();
             let since = Instant::now();
             let nap = if running { left.min(TICK) } else { TICK };
             progress = self
@@ -409,7 +414,7 @@ impl Worker {
             if running {
                 left = left.saturating_sub(since.elapsed());
             }
-            if !left.is_zero() && self.shared.session.is_closed() {
+            if (!left.is_zero() || progress.paused.is_some()) && self.shared.session.is_closed() {
                 return failed("session is closed");
             }
         }
@@ -493,14 +498,24 @@ impl Worker {
             MatchMode::Text => data.text().to_lowercase().contains(&text),
             MatchMode::Hex => hex_contains(data.bytes(), pattern),
         };
-        let deadline = Instant::now() + timeout;
+        let active_time = || {
+            let progress = self.shared.progress();
+            progress
+                .paused
+                .unwrap_or_else(Instant::now)
+                .duration_since(self.shared.started)
+                .saturating_sub(progress.paused_time)
+        };
+        let start = active_time();
         let mut missed = 0;
         // What the log holds at the deadline still counts, but nothing newer: otherwise a
         // steady stream of other messages would keep this step alive forever.
         let mut end = u64::MAX;
         loop {
-            let left = deadline.saturating_duration_since(Instant::now());
+            self.hold(Duration::ZERO)?;
+            let left = timeout.saturating_sub(active_time().saturating_sub(start));
             let page = self.shared.session.wait(self.cursor, 256, left.min(TICK));
+            self.hold(Duration::ZERO)?;
             missed += page.missed;
             if left.is_zero() && end == u64::MAX {
                 end = page.last_seq;
@@ -586,12 +601,18 @@ impl Recorder {
     /// The steps up to now. Can be called repeatedly; the last call ends the recording.
     pub fn recording(&self) -> Recording {
         let page = self.session.read(self.from, usize::MAX);
+        let destination = match self.session.info().profile {
+            crate::Profile::Udp { target, .. } => target.to_string(),
+            _ => String::new(),
+        };
         let mut steps = Vec::new();
         let mut previous: Option<u64> = None;
         for record in &page.records {
             let gap = previous.map_or(0, |at| record.millis.saturating_sub(at));
             match &record.body {
-                RecordBody::Tx { to, data, .. } => {
+                RecordBody::Tx {
+                    to, data, binary, ..
+                } => {
                     if gap > IGNORED_GAP_MS {
                         steps.push(Step::Delay {
                             ms: gap.min(MAX_DELAY_MS),
@@ -600,13 +621,13 @@ impl Recorder {
                     // The bytes as sent, so an attached checksum is part of the payload and
                     // must not be attached again.
                     let (mode, payload) = match printable(data) {
-                        Some(text) => (SendMode::Text, text.to_owned()),
-                        None => (SendMode::Hex, data.hex()),
+                        Some(text) if !binary => (SendMode::Text, text.to_owned()),
+                        _ => (SendMode::Hex, data.hex()),
                     };
                     steps.push(Step::Send {
                         mode,
                         payload,
-                        to: to.clone().unwrap_or_default(),
+                        to: to.clone().unwrap_or_else(|| destination.clone()),
                         checksum: None,
                     });
                 }

@@ -10,7 +10,7 @@ connext = ["sf-dds/connext"]
 
 [dependencies]
 sf-core.workspace = true
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 thiserror.workspace = true
 if-addrs = "0.13"

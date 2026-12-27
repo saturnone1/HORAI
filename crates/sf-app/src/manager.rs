@@ -5,7 +5,12 @@
 //! cursor into that log, so a slow reader never holds back the session or another reader: it
 //! learns how many events it missed and continues.
 
-use crate::{parse_hex, Data, Profile, Session, SessionEvent};
+use crate::{
+    filter::Filter,
+    frame::Frame,
+    packet::{self, Block, Checksum, Packet, Span},
+    parse_hex, Data, Profile, Session, SessionEvent,
+};
 use serde::{Deserialize, Serialize};
 use sf_core::{Error, Result, Status};
 use std::{
@@ -84,6 +89,9 @@ pub enum RecordBody {
         count: u64,
         /// Explicit destination; `None` means the target in the profile.
         to: Option<String>,
+        /// Blocks and checksum of a built packet.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        spans: Vec<Span>,
         #[serde(flatten)]
         data: Data,
     },
@@ -113,8 +121,19 @@ impl Record {
         std::mem::size_of::<Self>()
             + match &self.body {
                 RecordBody::Tx {
-                    req_id, to, data, ..
-                } => req_id.len() + to.as_ref().map_or(0, String::len) + data.bytes().len(),
+                    req_id,
+                    to,
+                    data,
+                    spans,
+                    ..
+                } => {
+                    let names: usize = spans.iter().map(|s| s.name.len()).sum();
+                    req_id.len()
+                        + to.as_ref().map_or(0, String::len)
+                        + data.bytes().len()
+                        + names
+                        + std::mem::size_of_val(spans.as_slice())
+                }
                 RecordBody::Rx { source, data, .. } => source.len() + data.bytes().len(),
                 RecordBody::Rejected { req_id, reason } => req_id.len() + reason.len(),
                 RecordBody::Status { .. } | RecordBody::Closed { .. } => 0,
@@ -154,7 +173,8 @@ pub struct SessionInfo {
     pub last_seq: u64,
 }
 
-/// `{"req_id": "a1", "text": "..."}` or `{"hex": "48 65"}`, with optional `"to": "ip:port"`.
+/// `{"req_id": "a1", "text": "..."}`, `{"hex": "48 65"}` or `{"blocks": [...]}`, with optional
+/// `"checksum": "crc16m"` and `"to": "ip:port"`.
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SendRequest {
@@ -163,6 +183,9 @@ pub struct SendRequest {
     pub req_id: Option<String>,
     pub text: Option<String>,
     pub hex: Option<String>,
+    pub blocks: Option<Vec<Block>>,
+    /// Computed over the payload and appended to it.
+    pub checksum: Option<Checksum>,
     pub to: Option<String>,
 }
 
@@ -179,14 +202,33 @@ impl SendRequest {
         self
     }
 
-    fn bytes(&self) -> Result<Vec<u8>> {
-        match (&self.text, &self.hex) {
-            (Some(text), None) => Ok(text.as_bytes().to_vec()),
-            (None, Some(hex)) => parse_hex(hex),
-            _ => Err(Error::Config(
-                "command needs exactly one of text or hex".into(),
-            )),
+    fn packet(&self) -> Result<Packet> {
+        let mut bytes = match (&self.text, &self.hex, &self.blocks) {
+            (Some(text), None, None) => text.as_bytes().to_vec(),
+            (None, Some(hex), None) => parse_hex(hex)?,
+            (None, None, Some(blocks)) => {
+                return packet::build(blocks, self.checksum)
+                    .map_err(|e| Error::Codec(e.to_string()))
+            }
+            _ => {
+                return Err(Error::Config(
+                    "command needs exactly one of text, hex or blocks".into(),
+                ))
+            }
+        };
+        let mut spans = Vec::new();
+        if self.checksum.is_some() {
+            spans.push(Span {
+                name: "Data".into(),
+                offset: 0,
+                len: bytes.len(),
+            });
         }
+        packet::attach(&mut bytes, &mut spans, self.checksum);
+        Ok(Packet {
+            data: bytes.into(),
+            spans,
+        })
     }
 }
 
@@ -265,6 +307,18 @@ pub struct Page {
     /// The session has ended; nothing follows `last_seq`.
     pub closed: bool,
     pub last_seq: u64,
+}
+
+/// Messages of a session that match a filter.
+#[derive(Debug, Serialize)]
+pub struct FramePage {
+    pub frames: Vec<Frame>,
+    /// Pass this as `after_seq` to continue.
+    pub cursor: u64,
+    /// Records after `after_seq` that were already evicted.
+    pub missed: u64,
+    /// The session has ended.
+    pub closed: bool,
 }
 
 struct Job {
@@ -367,20 +421,21 @@ impl Shared {
         } = job;
         let to = request.to.clone().filter(|to| !to.trim().is_empty());
         let now = millis(SystemTime::now());
-        let sent = request.bytes().and_then(|bytes| {
-            let count = session.send_bytes_to(&bytes, to.as_deref())?;
-            Ok((count, bytes))
+        let sent = request.packet().and_then(|packet| {
+            let count = session.send_bytes_to(packet.data.bytes(), to.as_deref())?;
+            Ok((count, packet))
         });
         let outcome = match sent {
-            Ok((count, bytes)) => {
-                let size = bytes.len();
+            Ok((count, Packet { data, spans })) => {
+                let size = data.bytes().len();
                 let seq = self.record(
                     now,
                     RecordBody::Tx {
                         req_id: req_id.clone(),
                         count,
                         to: to.clone(),
-                        data: Data::from(bytes),
+                        spans,
+                        data,
                     },
                 );
                 Ok(Ack {
@@ -505,6 +560,14 @@ impl SessionHandle {
         self.shared.local
     }
 
+    pub fn profile(&self) -> &Profile {
+        &self.shared.profile
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.shared.log().closed
+    }
+
     pub fn info(&self) -> SessionInfo {
         let log = self.shared.log();
         SessionInfo {
@@ -606,6 +669,37 @@ impl SessionHandle {
             missed: first.saturating_sub(after_seq.saturating_add(1)),
             closed: log.closed,
             last_seq: log.last_seq,
+        }
+    }
+
+    /// The record as a message; `None` if it is not one or no longer kept.
+    pub fn frame(&self, seq: u64) -> Option<Frame> {
+        let page = self.read(seq.checked_sub(1)?, 1);
+        let record = page.records.first().filter(|r| r.seq == seq)?;
+        Frame::from_record(self.profile(), self.local_addr(), record)
+    }
+
+    /// Up to `limit` messages after `after_seq` that match `filter`.
+    pub fn frames(&self, after_seq: u64, limit: usize, filter: &Filter) -> FramePage {
+        // Records are shared, so the log is only locked while they are listed.
+        let page = self.read(after_seq, usize::MAX);
+        let mut frames = Vec::new();
+        let mut cursor = after_seq;
+        for record in &page.records {
+            if frames.len() >= limit {
+                break;
+            }
+            cursor = record.seq;
+            frames.extend(
+                Frame::from_record(self.profile(), self.local_addr(), record)
+                    .filter(|frame| filter.matches(frame)),
+            );
+        }
+        FramePage {
+            frames,
+            cursor,
+            missed: page.missed,
+            closed: page.closed,
         }
     }
 
@@ -758,12 +852,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn requests_carry_text_or_hex_but_not_both() {
-        let bytes = |json: &str| serde_json::from_str::<SendRequest>(json).unwrap().bytes();
+    fn requests_carry_exactly_one_payload() {
+        let bytes = |json: &str| {
+            let request = serde_json::from_str::<SendRequest>(json).unwrap();
+            request.packet().map(|p| p.data.bytes().to_vec())
+        };
         assert_eq!(bytes(r#"{"text":"안"}"#).unwrap(), "안".as_bytes());
         assert_eq!(bytes(r#"{"hex":"00 ff"}"#).unwrap(), [0, 255]);
+        assert_eq!(
+            bytes(r#"{"hex":"01 02","checksum":"sum8"}"#).unwrap(),
+            [1, 2, 3]
+        );
+        assert_eq!(
+            bytes(r#"{"blocks":[{"kind":"ctrl","ctrl":"STX"},{"kind":"str","val":"A"}],"checksum":"xor"}"#)
+                .unwrap(),
+            [2, 0x41, 0x43]
+        );
         assert!(bytes(r#"{"hex":"0"}"#).is_err());
         assert!(bytes(r#"{"text":"a","hex":"00"}"#).is_err());
+        assert!(bytes(r#"{"text":"a","blocks":[]}"#).is_err());
         assert!(bytes("{}").is_err());
     }
 
@@ -776,6 +883,7 @@ mod tests {
                 req_id: "a".into(),
                 count: 1,
                 to: None,
+                spans: vec![],
                 data: Data::from(b"Hi".to_vec()),
             },
         };

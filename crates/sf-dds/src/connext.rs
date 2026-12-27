@@ -85,7 +85,10 @@ unsafe impl Send for DdsTransport {}
 
 impl DdsTransport {
     pub fn open(cfg: DdsConfig) -> Result<Self> {
-        let url = cstr(&file_url(&cfg.xml_path)?, "xml path")?;
+        let url = cstr(
+            &file_url(&crate::resolve_xml_path(&cfg.xml_path)?)?,
+            "xml path",
+        )?;
         let name = cstr(&cfg.participant, "participant name")?;
         let mut err = [0u8; ERR_CAP];
         // SAFETY: pointers are valid NUL-terminated strings / a writable buffer of ERR_CAP bytes.

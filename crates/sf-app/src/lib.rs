@@ -155,6 +155,14 @@ pub struct Sample {
     pub hex: String,
 }
 
+/// What [`Session::poll`] observed.
+#[derive(Debug)]
+pub enum SessionEvent<'a> {
+    Sample(&'a Sample),
+    /// Connection, discovery and warning notices. The session stays usable.
+    Status(Status),
+}
+
 /// Parses "48 65 6c", "4865-6C" or "0x48,0x65" into bytes.
 pub fn parse_hex(input: &str) -> Result<Vec<u8>> {
     let digits: String = input
@@ -216,7 +224,9 @@ impl Session {
         self.sent += 1;
         Ok(self.sent)
     }
-    pub fn poll(&mut self, timeout: Duration) -> Result<Option<&Sample>> {
+    /// Waits up to `timeout` for one event. `Err` means the session is over; adapter
+    /// warnings are not errors and arrive as [`SessionEvent::Status`].
+    pub fn poll(&mut self, timeout: Duration) -> Result<Option<SessionEvent<'_>>> {
         match self.transport.poll(timeout)? {
             Some(Event::Message(message)) => {
                 self.received += 1;
@@ -242,16 +252,119 @@ impl Session {
                         Payload::Structured(value) => value.to_string(),
                     },
                 });
-                Ok(self.history.back())
+                Ok(self.history.back().map(SessionEvent::Sample))
             }
             Some(Event::Status(Status::Disconnected { .. })) => Err(Error::Closed),
-            Some(Event::Status(Status::Warning(reason))) => Err(Error::Backend(reason)),
-            _ => Ok(None),
+            Some(Event::Status(status)) => Ok(Some(SessionEvent::Status(status))),
+            None => Ok(None),
         }
     }
 }
 impl Drop for Session {
     fn drop(&mut self) {
         let _ = self.transport.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sf_core::{
+        Capabilities, Discovery, Message, QosModel, TimeDomain, TransportKind, TypeModel,
+    };
+
+    /// Replays scripted events and echoes whatever is sent.
+    struct Scripted {
+        caps: Capabilities,
+        events: VecDeque<Event>,
+    }
+
+    impl Transport for Scripted {
+        fn capabilities(&self) -> &Capabilities {
+            &self.caps
+        }
+        fn send(&mut self, endpoint: &str, payload: &Payload, _to: Option<&str>) -> Result<()> {
+            self.events.push_back(Event::Message(Message {
+                endpoint: endpoint.into(),
+                payload: payload.clone(),
+                peer: None,
+                received_at: std::time::SystemTime::now(),
+                source_time: None,
+            }));
+            Ok(())
+        }
+        fn poll(&mut self, _timeout: Duration) -> Result<Option<Event>> {
+            Ok(self.events.pop_front())
+        }
+        fn close(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    fn scripted(statuses: Vec<Status>) -> Session {
+        Session {
+            transport: Box::new(Scripted {
+                caps: Capabilities {
+                    kind: TransportKind::Udp,
+                    discovery: Discovery::AddressOrGroup,
+                    types: TypeModel::FramedBytes,
+                    qos: QosModel::SocketOptions,
+                    time: TimeDomain::None,
+                    supports_structured_payload: false,
+                    supports_multiple_peers: true,
+                },
+                events: statuses.into_iter().map(Event::Status).collect(),
+            }),
+            endpoint: "message".into(),
+            local: None,
+            received: 0,
+            sent: 0,
+            history: VecDeque::new(),
+        }
+    }
+
+    #[test]
+    fn statuses_are_forwarded_and_a_warning_does_not_end_the_session() {
+        let statuses = vec![
+            Status::Connected {
+                peer: "127.0.0.1:9".into(),
+            },
+            Status::Matched {
+                endpoint: "P::W".into(),
+                count: 1,
+            },
+            Status::Warning("recv failed".into()),
+        ];
+        let mut session = scripted(statuses.clone());
+        for expected in statuses {
+            match session.poll(Duration::ZERO).unwrap() {
+                Some(SessionEvent::Status(status)) => assert_eq!(status, expected),
+                other => panic!("expected {expected:?}, got {other:?}"),
+            }
+        }
+
+        assert_eq!(session.send("still alive").unwrap(), 1);
+        match session.poll(Duration::ZERO).unwrap() {
+            Some(SessionEvent::Sample(sample)) => assert_eq!(sample.text, "still alive"),
+            other => panic!("expected the echo, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn disconnect_still_ends_the_session() {
+        let mut session = scripted(vec![Status::Disconnected { peer: "p".into() }]);
+        assert!(matches!(session.poll(Duration::ZERO), Err(Error::Closed)));
+    }
+
+    #[test]
+    fn status_json_is_structured() {
+        assert_eq!(
+            serde_json::to_value(Status::Warning("w".into())).unwrap(),
+            serde_json::json!({"state": "warning", "detail": "w"})
+        );
+        assert_eq!(
+            serde_json::to_value(Status::Connected { peer: "p".into() }).unwrap(),
+            serde_json::json!({"state": "connected", "detail": {"peer": "p"}})
+        );
     }
 }

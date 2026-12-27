@@ -15,5 +15,10 @@ axum = { version = "0.8", features = ["ws"] }
 leptos = { version = "0.8", features = ["ssr"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
 
+[dev-dependencies]
+futures-util = { version = "0.3", features = ["sink"] }
+tokio = { version = "1", features = ["time"] }
+tokio-tungstenite = "0.29"
+
 [lints]
 workspace = true

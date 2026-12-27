@@ -1456,7 +1456,11 @@ fn dds_qos_mismatch_and_topic_only_document_work_over_http() {
         thread::sleep(Duration::from_millis(100));
     }
     assert!(saw_mismatch, "expected reliability QoS mismatch");
-    server.call("DELETE", &format!("/sessions/{}", pub_sess["id"].as_str().unwrap()), "");
+    server.call(
+        "DELETE",
+        &format!("/sessions/{}", pub_sess["id"].as_str().unwrap()),
+        "",
+    );
     server.call("DELETE", &format!("/sessions/{sub_id}"), "");
 
     // Topic-only document without any participant/writer/reader still prepares entities itself
@@ -1495,10 +1499,15 @@ fn dds_qos_mismatch_and_topic_only_document_work_over_http() {
     let mut got = false;
     for _ in 0..40 {
         let frames = server.get(&format!("/sessions/{id}/frames"));
-        if frames["frames"]
-            .as_array()
-            .is_some_and(|fs| fs.iter().any(|f| f["dir"] == "rx" && f["text"].as_str().unwrap_or("").contains("prepared automatically")))
-        {
+        if frames["frames"].as_array().is_some_and(|fs| {
+            fs.iter().any(|f| {
+                f["dir"] == "rx"
+                    && f["text"]
+                        .as_str()
+                        .unwrap_or("")
+                        .contains("prepared automatically")
+            })
+        }) {
             got = true;
             break;
         }

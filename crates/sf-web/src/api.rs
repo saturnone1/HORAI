@@ -18,19 +18,21 @@ use futures_util::{stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sf_app::{
-    dds_schema::{self, SchemaInfo},
+    dds_schema::{self, CatalogInfo, SchemaInfo},
     dissect::{dissect, Dissection},
     export::{csv_row, CSV_HEADER},
     filter::Filter,
+    firewall::{self, Firewall},
     frame::Frame,
     manager::{
         Ack, FramePage, Page, Record, RecordBody, SendRequest, SessionHandle, SessionInfo,
         SessionManager, SessionState, Stats,
     },
     packet::{self, Checksum, NetInterface, Packet},
+    samples::{RunningSample, SampleInfo, Samples, SAMPLES},
     scenario::{Recorder, Recording, RunReport, RunStatus, Scenario, ScenarioRun, Step},
     store::ScenarioStore,
-    Profile,
+    DocumentRef, Profile, TopicsView,
 };
 use std::{
     collections::{HashMap, VecDeque},
@@ -54,14 +56,17 @@ const MAX_RUN_WAIT: Duration = Duration::from_secs(30);
 /// Runs kept, finished ones first to go.
 const MAX_RUNS: usize = 100;
 /// What a client may rely on, for those that have to work with several versions.
-const CAPABILITIES: [&str; 14] = [
+const CAPABILITIES: [&str; 18] = [
     "tcp.client",
     "tcp.server",
     "udp.unicast",
+    "udp.broadcast",
     "udp.multicast",
     "dds.xml_file",
     "dds.xml_content",
     "dds.qos_override",
+    "dds.documents",
+    "dds.topics",
     "frames.filter",
     "frames.dissection",
     "events.sse",
@@ -69,6 +74,7 @@ const CAPABILITIES: [&str; 14] = [
     "export.json",
     "scenarios.run",
     "recording.append",
+    "samples.run",
 ];
 
 /// The state behind the API. Cheap to clone.
@@ -78,6 +84,7 @@ pub struct Api(Arc<Inner>);
 struct Inner {
     manager: SessionManager,
     scenarios: ScenarioStore,
+    samples: Samples,
     /// By session. Every client of a session shares its recording.
     recorders: Mutex<HashMap<String, Recorder>>,
     /// The last finished recording by session, to be continued on request.
@@ -119,6 +126,7 @@ impl Api {
         Self(Arc::new(Inner {
             manager,
             scenarios: ScenarioStore::new(scenarios),
+            samples: Samples::default(),
             recorders: Mutex::default(),
             recorded: Mutex::default(),
             started_millis: started,
@@ -194,9 +202,14 @@ pub fn router(api: Api) -> Router {
     Router::new()
         .route("/status", get(status))
         .route("/interfaces", get(interfaces))
+        .route("/firewall", get(firewall))
+        .route("/samples", get(list_samples))
+        .route("/samples/{id}/start", post(start_sample))
+        .route("/samples/{id}/stop", post(stop_sample))
         .route("/sessions", get(list_sessions).post(open_session))
         .route("/sessions/{id}", get(get_session).delete(close_session))
         .route("/sessions/{id}/send", post(send))
+        .route("/sessions/{id}/topics", get(session_topics))
         .route("/sessions/{id}/frames", get(frames))
         .route("/sessions/{id}/frames/{seq}/dissection", get(dissection))
         .route("/sessions/{id}/events", get(events))
@@ -213,6 +226,7 @@ pub fn router(api: Api) -> Router {
         .route("/packets/build", post(build_packet))
         .route("/packets/checksum", post(checksums))
         .route("/dds/schema", get(read_schema).post(parse_schema))
+        .route("/dds/documents", post(read_documents))
         .route("/scenarios", get(list_scenarios).post(save_scenario))
         .route(
             "/scenarios/{name}",
@@ -236,6 +250,11 @@ async fn interfaces() -> ApiResult<Json<Vec<NetInterface>>> {
     blocking(packet::list_interfaces).await.map(Json)
 }
 
+/// Whether this computer lets the server receive from others.
+async fn firewall() -> ApiResult<Json<Firewall>> {
+    blocking(firewall::look).await.map(Json)
+}
+
 #[derive(Serialize)]
 struct Sessions {
     sessions: Vec<SessionInfo>,
@@ -251,7 +270,8 @@ async fn open_session(
     State(api): State<Api>,
     Body(request): Body<Value>,
 ) -> ApiResult<(StatusCode, Json<SessionInfo>)> {
-    let profile = Profile::deserialize(&request).map_err(|e| {
+    // Written out because `Profile::deserialize` is the helper for only a part of the forms.
+    let profile = <Profile as Deserialize>::deserialize(&request).map_err(|e| {
         let error = ApiError::bad("invalid_profile", e.to_string());
         match profile_field(&request, &e.to_string()) {
             Some(field) => error.field(field),
@@ -264,6 +284,9 @@ async fn open_session(
     if let Profile::Dds { xml: Some(xml), .. } = &profile {
         // Only local, operator-provisioned files. No URLs, absolute paths or traversal.
         check_xml_name(xml).map_err(|e| e.field("xml"))?;
+    }
+    if let Profile::DdsTopics(topics) = &profile {
+        check_documents(&topics.documents)?;
     }
     if api.0.manager.is_full() {
         return Err(ApiError::conflict("session_limit", "too many open sessions").retryable());
@@ -299,6 +322,8 @@ fn profile_field(request: &Value, message: &str) -> Option<String> {
             "framing"
         } else if message.contains("server") {
             "role"
+        } else if message.contains("subscribe") {
+            "topics"
         } else {
             "transport"
         };
@@ -307,6 +332,10 @@ fn profile_field(request: &Value, message: &str) -> Option<String> {
     let groups = request.get("multicast");
     if groups.is_some_and(|v| Vec::<Ipv4Addr>::deserialize(v).is_err()) {
         return Some("multicast".to_owned());
+    }
+    let adapter = request.get("interface");
+    if adapter.is_some_and(|v| Option::<Ipv4Addr>::deserialize(v).is_err()) {
+        return Some("interface".to_owned());
     }
     ["target", "bind"]
         .into_iter()
@@ -322,6 +351,20 @@ async fn get_session(
     Route(id): Route<String>,
 ) -> ApiResult<Json<SessionInfo>> {
     Ok(Json(api.session(&id)?.info()))
+}
+
+/// Topics, QoS in use and types of a DDS session by topic.
+async fn session_topics(
+    State(api): State<Api>,
+    Route(id): Route<String>,
+) -> ApiResult<Json<Arc<TopicsView>>> {
+    let topics = api.session(&id)?.topics();
+    topics.map(Json).ok_or_else(|| {
+        ApiError::conflict(
+            "no_topics",
+            "this is not a DDS session that was opened by topic",
+        )
+    })
 }
 
 #[derive(Deserialize)]
@@ -668,6 +711,31 @@ fn check_xml_name(name: &str) -> ApiResult<()> {
     ))
 }
 
+/// Documents without content are files of the server, named like the others.
+fn check_documents(documents: &[DocumentRef]) -> ApiResult<()> {
+    for (i, document) in documents.iter().enumerate() {
+        if document.content.is_none() {
+            check_xml_name(&document.name).map_err(|e| e.field(format!("documents[{i}].name")))?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct DocumentsRequest {
+    documents: Vec<DocumentRef>,
+}
+
+/// Lists what QoS and topic documents define together. Problems in them are part of the answer,
+/// not an error.
+async fn read_documents(Body(request): Body<DocumentsRequest>) -> ApiResult<Json<CatalogInfo>> {
+    check_documents(&request.documents)?;
+    let catalog = blocking(move || dds_schema::read_catalog(&request.documents)).await?;
+    catalog.map(Json).map_err(|e| {
+        ApiError::new(StatusCode::NOT_FOUND, "not_found", e.to_string()).field("documents")
+    })
+}
+
 #[derive(Deserialize)]
 struct FileQuery {
     file: String,
@@ -714,6 +782,72 @@ fn parse_xml(
     schema
         .map(Json)
         .map_err(|e| ApiError::bad("invalid_xml", e.to_string()))
+}
+
+// ---- samples ----------------------------------------------------------------------------------
+
+#[derive(Serialize)]
+struct SampleView {
+    #[serde(flatten)]
+    info: SampleInfo,
+    /// `null` while it is stopped.
+    running: Option<RunningSample>,
+}
+
+#[derive(Serialize)]
+struct SampleViews {
+    samples: Vec<SampleView>,
+}
+
+async fn list_samples(State(api): State<Api>) -> ApiResult<Json<SampleViews>> {
+    let running = blocking(move || api.0.samples.list(&api.0.manager)).await?;
+    let samples = SAMPLES
+        .into_iter()
+        .map(|info| SampleView {
+            running: running.iter().find(|r| r.id == info.id).cloned(),
+            info,
+        })
+        .collect();
+    Ok(Json(SampleViews { samples }))
+}
+
+#[derive(Deserialize)]
+struct StartQuery {
+    /// Start only the other side; the answer has the profile for the first one.
+    #[serde(default)]
+    partner_only: bool,
+}
+
+/// Opens both ends of a sample on this computer and starts the traffic. Starting a sample that
+/// runs returns it.
+async fn start_sample(
+    State(api): State<Api>,
+    Route(id): Route<String>,
+    Params(query): Params<StartQuery>,
+) -> ApiResult<Json<RunningSample>> {
+    blocking(move || {
+        let started = api
+            .0
+            .samples
+            .start(&api.0.manager, &id, query.partner_only)?;
+        started
+            .map(Json)
+            .ok_or_else(|| ApiError::not_found("sample", &id))
+    })
+    .await?
+}
+
+/// Closes the sessions of a sample. Has no effect on one that does not run.
+async fn stop_sample(State(api): State<Api>, Route(id): Route<String>) -> ApiResult<Json<Value>> {
+    if !SAMPLES.iter().any(|s| s.id == id) {
+        return Err(ApiError::not_found("sample", &id));
+    }
+    let stopped = blocking(move || {
+        let stopped = api.0.samples.stop(&api.0.manager, &id);
+        api.tidy();
+        stopped
+    });
+    Ok(Json(json!({"stopped": stopped.await??})))
 }
 
 // ---- scenarios --------------------------------------------------------------------------------

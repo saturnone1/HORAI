@@ -55,6 +55,9 @@ enum Cmd {
     Status,
     /// List network interfaces
     Interfaces,
+    /// Run the built-in samples for TCP, UDP and DDS
+    #[command(subcommand)]
+    Sample(SampleCmd),
     /// Open, list, show and close sessions
     #[command(subcommand)]
     Session(SessionCmd),
@@ -220,9 +223,29 @@ enum SessionCmd {
         /// udp: IPv4 group to join; several separated by commas
         #[arg(long, value_name = "GROUP", value_delimiter = ',')]
         multicast: Option<Vec<String>>,
+        /// udp: IPv4 address of the adapter for multicast
+        #[arg(long, value_name = "IP")]
+        interface: Option<String>,
+        /// udp: allow broadcast targets; several sessions can share the port to receive them
+        #[arg(long)]
+        broadcast: bool,
         /// tcp: how messages are separated [default: lf]
         #[arg(long, value_parser = ["lf", "crlf", "raw", "len2be", "len4be"])]
         framing: Option<String>,
+        /// dds: QoS or topic document (DDS XML, IDL or .msg), a local file or the name of one on
+        /// the server; several times for several documents
+        #[arg(long = "document", value_name = "FILE", requires = "topics", conflicts_with_all = ["xml", "xml_file"])]
+        documents: Vec<PathBuf>,
+        /// dds: topic to use, as NAME, NAME=publish, NAME=subscribe or NAME=both; several times
+        /// for several topics
+        #[arg(long = "topic", value_name = "TOPIC", requires = "documents")]
+        topics: Vec<String>,
+        /// dds with --topic: domain ID [default: the one of the topic]
+        #[arg(long, requires = "topics")]
+        domain: Option<u16>,
+        /// dds with --topic: use the loopback adapter only
+        #[arg(long, requires = "topics")]
+        local_only: bool,
         /// dds: name of an .xml, .idl or .msg file on the server
         #[arg(long)]
         xml: Option<String>,
@@ -273,7 +296,28 @@ enum PacketCmd {
 }
 
 #[derive(Subcommand)]
+enum SampleCmd {
+    /// List the samples and which run
+    List,
+    /// Open both ends of a sample on this computer, start its traffic and print the sessions
+    Start {
+        id: String,
+        /// Start only the other side
+        #[arg(long)]
+        partner_only: bool,
+    },
+    /// Stop a sample and close its sessions
+    Stop { id: String },
+}
+
+#[derive(Subcommand)]
 enum DdsCmd {
+    /// Show the topics and QoS profiles of documents, and problems in them
+    Documents {
+        /// Local files, or names of files on the server
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+    },
     /// Describe a local schema file, or one on the server when there is no such local file
     Schema { xml: String },
 }
@@ -397,6 +441,19 @@ fn read_scenario(path: &Path) -> Result<Value> {
     Ok(json!({"name": name, "steps": scenario["steps"]}))
 }
 
+/// A local file with its content, else the name for the server to look up.
+fn documents(files: &[PathBuf]) -> Result<Vec<Value>> {
+    let read = |path: &PathBuf| {
+        if !path.is_file() {
+            return Ok(json!({"name": path}));
+        }
+        let content = fs::read_to_string(path).map_err(|e| file_error(path, e))?;
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        Ok(json!({"name": name, "content": content}))
+    };
+    files.iter().map(read).collect()
+}
+
 /// The tool and the arguments a command stands for. `serve` and `mcp` are handled before.
 fn request(command: Cmd) -> Result<(&'static str, Value)> {
     Ok(match command {
@@ -409,6 +466,12 @@ fn request(command: Cmd) -> Result<(&'static str, Value)> {
             target,
             bind,
             multicast,
+            interface,
+            broadcast,
+            documents: files,
+            topics,
+            domain,
+            local_only,
             framing,
             xml,
             xml_file,
@@ -424,10 +487,32 @@ fn request(command: Cmd) -> Result<(&'static str, Value)> {
                 "transport": transport, "role": role, "target": target, "bind": bind,
                 "multicast": multicast, "framing": framing, "xml": xml,
                 "xml_content": xml_content, "qos": qos, "participant": participant,
-                "writer": writer, "reader": reader,
+                "writer": writer, "reader": reader, "interface": interface,
+                "broadcast": broadcast.then_some(true),
             });
+            if !topics.is_empty() {
+                let choice = |topic: &String| {
+                    let (name, direction) = topic.split_once('=').unwrap_or((topic, "both"));
+                    json!({"topic": name, "direction": direction, "qos": qos})
+                };
+                let args = json!({
+                    "transport": transport, "documents": documents(&files)?, "domain": domain,
+                    "local_only": local_only, "topics": topics.iter().map(choice).collect::<Vec<_>>(),
+                });
+                return Ok(("create_session", args));
+            }
             ("create_session", args)
         }
+        Cmd::Sample(SampleCmd::List) => ("list_samples", json!({})),
+        Cmd::Sample(SampleCmd::Start { id, partner_only }) => (
+            "start_sample",
+            json!({"id": id, "partner_only": partner_only}),
+        ),
+        Cmd::Sample(SampleCmd::Stop { id }) => ("stop_sample", json!({"id": id})),
+        Cmd::Dds(DdsCmd::Documents { files }) => (
+            "read_dds_documents",
+            json!({"documents": documents(&files)?}),
+        ),
         Cmd::Session(SessionCmd::List) => ("list_sessions", json!({})),
         Cmd::Session(SessionCmd::Get { session_id }) => {
             ("get_session", json!({"session_id": session_id}))
@@ -721,6 +806,52 @@ fn printable(text: &str) -> String {
         .collect()
 }
 
+fn describe_documents(answer: &Value) -> String {
+    let list = |name: &str| answer[name].as_array().cloned().unwrap_or_default();
+    let mut lines = Vec::new();
+    for topic in list("topics") {
+        let domain = show(&topic["domain"]);
+        lines.push(format!(
+            "topic\t{}\t{domain}",
+            columns(&topic, &["name", "type"])
+        ));
+    }
+    for profile in list("qos_profiles") {
+        let side = |side: &str| {
+            let qos = &profile[side];
+            let depth = &qos["history_depth"];
+            let depth = if depth.is_null() {
+                "all".to_owned()
+            } else {
+                depth.to_string()
+            };
+            format!(
+                "{side}={},{},keep {depth}",
+                show(&qos["reliability"]),
+                show(&qos["durability"])
+            )
+        };
+        let (publish, subscribe) = (side("publish"), side("subscribe"));
+        lines.push(format!(
+            "qos\t{}\t{publish}\t{subscribe}",
+            show(&profile["name"])
+        ));
+    }
+    for problem in list("problems") {
+        let line = problem["line"]
+            .as_u64()
+            .map(|n| format!(":{n}"))
+            .unwrap_or_default();
+        let place = format!("{}{line}", show(&problem["document"]));
+        lines.push(format!(
+            "{}\t{place}\t{}",
+            show(&problem["severity"]),
+            show(&problem["message"])
+        ));
+    }
+    lines.join("\n")
+}
+
 /// One line per item where that says enough, otherwise indented JSON.
 fn describe(tool: &str, answer: &Value) -> String {
     let lines = |items: &Value, line: &dyn Fn(&Value) -> String| {
@@ -729,10 +860,25 @@ fn describe(tool: &str, answer: &Value) -> String {
     };
     match tool {
         "list_interfaces" => lines(answer, &|i| columns(i, &["ip", "name"])),
+        "list_samples" => lines(&answer["samples"], &|s| {
+            let state = if s["running"].is_null() {
+                "stopped"
+            } else {
+                "running"
+            };
+            format!("{}\t{state}\t{}", show(&s["id"]), show(&s["about"]))
+        }),
+        "start_sample" => lines(&answer["sessions"], &|s| {
+            columns(s, &["session_id", "role"])
+        }),
+        "stop_sample" if answer["stopped"] == true => "stopped".to_owned(),
+        "stop_sample" => "was not running".to_owned(),
+        "read_dds_documents" => describe_documents(answer),
         "create_session" => show(&answer["id"]),
         "list_sessions" => lines(&answer["sessions"], &|s| {
             let profile = &s["profile"];
-            let ends = [&profile["target"], &profile["writer"], &s["local"]];
+            let topic = &profile["topics"][0]["topic"];
+            let ends = [&profile["target"], &profile["writer"], topic, &s["local"]];
             let peer = ends.into_iter().find(|end| !end.is_null());
             let peer = peer.unwrap_or(&Value::Null);
             let (rx, tx) = (&s["stats"]["rx"], &s["stats"]["tx"]);

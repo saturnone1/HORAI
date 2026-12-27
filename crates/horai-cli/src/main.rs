@@ -1,0 +1,669 @@
+//! `horai`: starts the HORAI server, and controls a running one from the command line or as an
+//! MCP server for AI agents.
+
+mod client;
+mod mcp;
+mod tools;
+
+use clap::{
+    Arg, ArgAction, ArgMatches, Args, Command, CommandFactory, FromArgMatches, Parser, Subcommand,
+};
+use client::{Client, Error, Result};
+use serde_json::{json, Map, Value};
+use std::{
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+const DEFAULT_URL: &str = "http://127.0.0.1:3210";
+
+/// TCP, UDP and DDS message workbench: server, command line and MCP server
+///
+/// Exit codes: 0 success, 1 failure (also of a scenario), 2 wrong usage.
+#[derive(Parser)]
+#[command(name = "horai", version)]
+struct Cli {
+    /// Server to talk to
+    #[arg(
+        long,
+        global = true,
+        env = "HORAI_URL",
+        default_value = DEFAULT_URL
+    )]
+    url: String,
+    /// API token; by default the one a local server saved
+    #[arg(long, global = true, env = "HORAI_API_TOKEN", hide_env_values = true)]
+    token: Option<String>,
+    #[command(subcommand)]
+    command: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Start the server: browser UI and /api/v1
+    Serve {
+        /// Loopback address to listen on [default: HORAI_ADDR or 127.0.0.1:3210]
+        #[arg(long)]
+        addr: Option<String>,
+    },
+    /// Serve the Model Context Protocol on stdin and stdout
+    Mcp,
+    /// List network interfaces
+    Interfaces,
+    /// Open, list, show and close sessions
+    #[command(subcommand)]
+    Session(SessionCmd),
+    /// Send one message and wait for the confirmation
+    Send {
+        session_id: String,
+        #[command(flatten)]
+        payload: Payload,
+        /// udp: send to this ip:port instead of the target
+        #[arg(long)]
+        to: Option<String>,
+        /// Your id for the message
+        #[arg(long)]
+        req_id: Option<String>,
+    },
+    /// Show messages of a session
+    Frames {
+        session_id: String,
+        /// Only what follows this sequence number
+        #[arg(long)]
+        after: Option<u64>,
+        /// Display filter, such as 'rx && payload contains "OK"'
+        #[arg(long)]
+        filter: Option<String>,
+        #[arg(long)]
+        limit: Option<u64>,
+        /// Wait this long for the first message
+        #[arg(long)]
+        wait_ms: Option<u64>,
+    },
+    /// Split a message into fields
+    Dissect { session_id: String, seq: u64 },
+    /// Check a display filter
+    Filter { filter: String },
+    /// Build packets and compute checksums without sending
+    #[command(subcommand)]
+    Packet(PacketCmd),
+    /// Inspect DDS XML
+    #[command(subcommand)]
+    Dds(DdsCmd),
+    /// Save, run and delete scenarios
+    #[command(subcommand)]
+    Scenario(ScenarioCmd),
+    /// Turn the traffic of a session into a scenario
+    #[command(subcommand)]
+    Record(RecordCmd),
+    /// Show message and byte counts
+    Stats { session_id: String },
+    /// Write the log of a session as CSV or JSON
+    Export {
+        session_id: String,
+        #[arg(long, value_parser = ["csv", "json"])]
+        format: String,
+        #[arg(long)]
+        after: Option<u64>,
+        #[arg(long)]
+        filter: Option<String>,
+        /// File to write instead of standard output
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
+}
+
+#[derive(Args)]
+struct Payload {
+    #[command(flatten)]
+    content: Content,
+    /// Append a checksum
+    #[arg(long, value_parser = ["sum8", "sum16", "xor", "crc16m", "crc16c"])]
+    checksum: Option<String>,
+}
+
+#[derive(Args)]
+#[group(required = true, multiple = false)]
+struct Content {
+    /// UTF-8 text
+    #[arg(long, allow_hyphen_values = true)]
+    text: Option<String>,
+    /// Hex bytes, such as "02 48 69 03"
+    #[arg(long)]
+    hex: Option<String>,
+    /// JSON document
+    #[arg(long = "json", id = "json_payload", value_name = "JSON")]
+    json: Option<String>,
+    /// JSON array of packet blocks
+    #[arg(long, value_name = "JSON")]
+    blocks: Option<String>,
+}
+
+impl Content {
+    fn args(self) -> Result<Value> {
+        let blocks = self.blocks.map(|text| {
+            serde_json::from_str::<Value>(&text)
+                .map_err(|e| Error::argument("blocks", format!("--blocks: {e}")))
+        });
+        let blocks = blocks.transpose()?;
+        Ok(json!({"text": self.text, "hex": self.hex, "json": self.json, "blocks": blocks}))
+    }
+}
+
+/// The content without the option --json, which means the output format everywhere but in `send`.
+#[derive(Args)]
+#[group(required = true, multiple = false)]
+struct PlainContent {
+    /// UTF-8 text
+    #[arg(long, allow_hyphen_values = true)]
+    text: Option<String>,
+    /// Hex bytes, such as "02 48 69 03"
+    #[arg(long)]
+    hex: Option<String>,
+    /// JSON array of packet blocks
+    #[arg(long, value_name = "JSON")]
+    blocks: Option<String>,
+}
+
+impl From<PlainContent> for Content {
+    fn from(plain: PlainContent) -> Self {
+        Self {
+            text: plain.text,
+            hex: plain.hex,
+            json: None,
+            blocks: plain.blocks,
+        }
+    }
+}
+
+#[derive(Subcommand)]
+enum SessionCmd {
+    /// Open a session and print its id
+    Create {
+        #[arg(long, value_parser = ["tcp", "udp", "dds"])]
+        transport: String,
+        /// tcp, udp: remote ip:port
+        #[arg(long)]
+        target: Option<String>,
+        /// Local ip:port; required for udp, where port 0 picks a free one
+        #[arg(long)]
+        bind: Option<String>,
+        /// tcp: how messages are separated [default: lf]
+        #[arg(long, value_parser = ["lf", "crlf", "raw", "len2be", "len4be"])]
+        framing: Option<String>,
+        /// dds: XML file on the server
+        #[arg(long)]
+        xml: Option<String>,
+        #[arg(long)]
+        participant: Option<String>,
+        #[arg(long)]
+        writer: Option<String>,
+        #[arg(long)]
+        reader: Option<String>,
+    },
+    List,
+    Get {
+        session_id: String,
+    },
+    Close {
+        session_id: String,
+        /// Keep the log readable
+        #[arg(long)]
+        keep_log: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum PacketCmd {
+    /// Show the bytes of a packet
+    Build {
+        #[command(flatten)]
+        content: PlainContent,
+        /// Append a checksum
+        #[arg(long, value_parser = ["sum8", "sum16", "xor", "crc16m", "crc16c"])]
+        checksum: Option<String>,
+    },
+    /// Show the checksums of a payload
+    Checksum {
+        #[command(flatten)]
+        content: PlainContent,
+        /// Only this one
+        #[arg(long, value_parser = ["sum8", "sum16", "xor", "crc16m", "crc16c"])]
+        algorithm: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum DdsCmd {
+    /// Describe a local XML file, or one on the server when there is no such local file
+    Schema { xml: String },
+}
+
+#[derive(Subcommand)]
+enum ScenarioCmd {
+    List,
+    Get {
+        name: String,
+    },
+    /// Save a scenario file on the server
+    Save {
+        file: PathBuf,
+        /// Name to use instead of the one in the file
+        #[arg(long)]
+        name: Option<String>,
+    },
+    Delete {
+        name: String,
+    },
+    /// Run a scenario file or a saved scenario and wait for the result; exit code 1 unless it passes
+    Run {
+        session_id: String,
+        /// File, or name of a saved scenario
+        scenario: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum RecordCmd {
+    Start {
+        session_id: String,
+    },
+    /// Stop and print the steps as a scenario
+    Stop {
+        session_id: String,
+        /// Also save them on the server under this name
+        #[arg(long)]
+        save: Option<String>,
+    },
+}
+
+/// Adds the output option --json to every command except `send`, whose --json is the payload.
+/// Before the command it works for all of them.
+fn with_output_option(command: Command) -> Command {
+    let command = if command.get_name() == "send" {
+        command
+    } else {
+        command.arg(
+            Arg::new("json_output")
+                .long("json")
+                .action(ArgAction::SetTrue)
+                .help("Print the answer of the server as JSON"),
+        )
+    };
+    command.mut_subcommands(with_output_option)
+}
+
+fn json_output(matches: &ArgMatches) -> bool {
+    matches!(matches.try_get_one::<bool>("json_output"), Ok(Some(true)))
+        || matches
+            .subcommand()
+            .is_some_and(|(_, sub)| json_output(sub))
+}
+
+fn main() -> ExitCode {
+    let matches = with_output_option(Cli::command()).get_matches();
+    let as_json = json_output(&matches);
+    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    match run(cli, as_json) {
+        Ok(code) => code,
+        Err(Error(error)) => {
+            let text = if as_json {
+                error.to_string()
+            } else {
+                let text = |key: &str| error[key].as_str().unwrap_or_default().to_owned();
+                let field = error["field"].as_str().map(|f| format!(" ({f})"));
+                format!(
+                    "error: {}{}: {}",
+                    text("code"),
+                    field.unwrap_or_default(),
+                    printable(&text("message"))
+                )
+            };
+            let _ = writeln!(io::stderr(), "{text}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn file_error(path: &Path, error: impl std::fmt::Display) -> Error {
+    Error::new("file", format!("{}: {error}", path.display()))
+}
+
+fn read_scenario(path: &Path) -> Result<Value> {
+    let bytes = fs::read(path).map_err(|e| file_error(path, e))?;
+    // Windows editors like to start files with a byte order mark.
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    let scenario: Value = serde_json::from_slice(bytes).map_err(|e| file_error(path, e))?;
+    if !scenario["steps"].is_array() {
+        return Err(file_error(path, "not a scenario: there are no steps"));
+    }
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let name = scenario["name"].as_str().unwrap_or(&stem);
+    Ok(json!({"name": name, "steps": scenario["steps"]}))
+}
+
+/// The tool and the arguments a command stands for. `serve` and `mcp` are handled before.
+fn request(command: Cmd) -> Result<(&'static str, Value)> {
+    Ok(match command {
+        Cmd::Serve { .. } | Cmd::Mcp => unreachable!("not requests"),
+        Cmd::Interfaces => ("list_interfaces", json!({})),
+        Cmd::Session(SessionCmd::Create {
+            transport,
+            target,
+            bind,
+            framing,
+            xml,
+            participant,
+            writer,
+            reader,
+        }) => (
+            "create_session",
+            json!({
+                "transport": transport, "target": target, "bind": bind, "framing": framing,
+                "xml": xml, "participant": participant, "writer": writer, "reader": reader,
+            }),
+        ),
+        Cmd::Session(SessionCmd::List) => ("list_sessions", json!({})),
+        Cmd::Session(SessionCmd::Get { session_id }) => {
+            ("get_session", json!({"session_id": session_id}))
+        }
+        Cmd::Session(SessionCmd::Close {
+            session_id,
+            keep_log,
+        }) => (
+            "close_session",
+            json!({"session_id": session_id, "keep_log": keep_log}),
+        ),
+        Cmd::Send {
+            session_id,
+            payload,
+            to,
+            req_id,
+        } => {
+            let mut args = payload.content.args()?;
+            args["session_id"] = session_id.into();
+            args["checksum"] = payload.checksum.into();
+            args["to"] = to.into();
+            args["req_id"] = req_id.into();
+            ("send", args)
+        }
+        Cmd::Frames {
+            session_id,
+            after,
+            filter,
+            limit,
+            wait_ms,
+        } => (
+            "get_frames",
+            json!({
+                "session_id": session_id, "after": after, "filter": filter,
+                "limit": limit, "wait_ms": wait_ms,
+            }),
+        ),
+        Cmd::Dissect { session_id, seq } => (
+            "dissect_frame",
+            json!({"session_id": session_id, "seq": seq}),
+        ),
+        Cmd::Filter { filter } => ("check_filter", json!({"filter": filter})),
+        Cmd::Packet(PacketCmd::Build { content, checksum }) => {
+            let mut args = Content::from(content).args()?;
+            args["checksum"] = checksum.into();
+            ("build_packet", args)
+        }
+        Cmd::Packet(PacketCmd::Checksum { content, algorithm }) => {
+            let mut args = Content::from(content).args()?;
+            args["algorithm"] = algorithm.into();
+            ("compute_checksum", args)
+        }
+        Cmd::Dds(DdsCmd::Schema { xml }) => {
+            let path = Path::new(&xml);
+            if path.is_file() {
+                let text = fs::read_to_string(path).map_err(|e| file_error(path, e))?;
+                let source = path.file_name().unwrap_or_default().to_string_lossy();
+                ("get_dds_schema", json!({"xml": text, "source": source}))
+            } else {
+                ("get_dds_schema", json!({"file": xml}))
+            }
+        }
+        Cmd::Scenario(ScenarioCmd::List) => ("list_scenarios", json!({})),
+        Cmd::Scenario(ScenarioCmd::Get { name }) => ("get_scenario", json!({"name": name})),
+        Cmd::Scenario(ScenarioCmd::Save { file, name }) => {
+            let mut scenario = read_scenario(&file)?;
+            if let Some(name) = name {
+                scenario["name"] = name.into();
+            }
+            ("save_scenario", scenario)
+        }
+        Cmd::Scenario(ScenarioCmd::Delete { name }) => ("delete_scenario", json!({"name": name})),
+        Cmd::Scenario(ScenarioCmd::Run {
+            session_id,
+            scenario,
+        }) => {
+            let path = Path::new(&scenario);
+            let mut args = if path.is_file() {
+                read_scenario(path)?
+            } else {
+                json!({"scenario": scenario})
+            };
+            args["session_id"] = session_id.into();
+            // Until it ends: a script needs the outcome.
+            args["wait_ms"] = u64::MAX.into();
+            ("run_scenario", args)
+        }
+        Cmd::Record(RecordCmd::Start { session_id }) => {
+            ("start_recording", json!({"session_id": session_id}))
+        }
+        Cmd::Record(RecordCmd::Stop { session_id, .. }) => {
+            ("stop_recording", json!({"session_id": session_id}))
+        }
+        Cmd::Stats { session_id } => ("get_stats", json!({"session_id": session_id})),
+        Cmd::Export {
+            session_id,
+            format,
+            after,
+            filter,
+            ..
+        } => (
+            "export_log",
+            json!({"session_id": session_id, "format": format, "after": after, "filter": filter}),
+        ),
+    })
+}
+
+fn run(cli: Cli, as_json: bool) -> Result<ExitCode> {
+    let token = cli.token.filter(|token| !token.trim().is_empty());
+    // A variable set to nothing counts as not set, as it does for the server.
+    let url = Some(cli.url.trim()).filter(|url| !url.is_empty());
+    let client = Client::new(url.unwrap_or(DEFAULT_URL), token.clone());
+    let io_error = |e: io::Error| Error::new("io", e.to_string());
+    match cli.command {
+        Cmd::Serve { addr } => {
+            let config = sf_web::config::Config::load(addr, token).map_err(io_error)?;
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .map_err(io_error)?;
+            runtime.block_on(sf_web::serve(config)).map_err(io_error)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Mcp => {
+            mcp::serve(&client, io::stdin().lock(), io::stdout()).map_err(io_error)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        command => {
+            let output = match &command {
+                Cmd::Export { output, .. } => output.clone(),
+                _ => None,
+            };
+            let save = match &command {
+                Cmd::Record(RecordCmd::Stop { save, .. }) => save.clone(),
+                _ => None,
+            };
+            let (name, args) = request(command)?;
+            let answer = call(&client, name, args)?;
+            if name == "stop_recording" && answer["missed"].as_u64() > Some(0) {
+                let missed = &answer["missed"];
+                let _ = writeln!(io::stderr(), "warning: {missed} messages were not recorded");
+            }
+            if let Some(name) = &save {
+                let scenario = json!({"name": name, "steps": answer["steps"]});
+                call(&client, "save_scenario", scenario).inspect_err(|_| {
+                    // The recording is over, so this is the only copy of the steps.
+                    print(&answer.to_string());
+                })?;
+            }
+            let text = match &answer {
+                Value::String(text) => text.clone(),
+                answer if as_json || name == "export_log" => answer.to_string(),
+                answer => describe(name, answer),
+            };
+            if let Some(path) = output {
+                fs::write(&path, text).map_err(|e| file_error(&path, e))?;
+            } else {
+                print(&text);
+            }
+            let failed = name == "run_scenario" && answer["status"] != "passed";
+            Ok(if failed {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            })
+        }
+    }
+}
+
+fn call(client: &Client, name: &str, args: Value) -> Result<Value> {
+    let tools = tools::all();
+    let tool = tools.iter().find(|tool| tool.name == name);
+    let args = match args {
+        Value::Object(args) => args,
+        _ => Map::new(),
+    };
+    tools::call(client, tool.expect("a tool of the table"), args)
+}
+
+/// A reader that stops early, such as `head`, is not a failure.
+fn print(text: &str) {
+    let mut out = io::stdout().lock();
+    let _ = out.write_all(text.as_bytes());
+    if !text.is_empty() && !text.ends_with('\n') {
+        let _ = out.write_all(b"\n");
+    }
+}
+
+/// Received bytes must not control the terminal.
+fn printable(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
+/// One line per item where that says enough, otherwise indented JSON.
+fn describe(tool: &str, answer: &Value) -> String {
+    let show = |value: &Value| match value {
+        Value::String(text) => printable(text),
+        Value::Null => "-".to_owned(),
+        other => other.to_string(),
+    };
+    let lines = |items: &Value, line: &dyn Fn(&Value) -> String| {
+        let items = items.as_array().map(Vec::as_slice).unwrap_or_default();
+        items.iter().map(line).collect::<Vec<_>>().join("\n")
+    };
+    let columns = |value: &Value, names: &[&str]| {
+        let cells: Vec<_> = names.iter().map(|name| show(&value[name])).collect();
+        cells.join("\t")
+    };
+    match tool {
+        "list_interfaces" => lines(answer, &|i| columns(i, &["ip", "name"])),
+        "create_session" => show(&answer["id"]),
+        "list_sessions" => lines(&answer["sessions"], &|s| {
+            let profile = &s["profile"];
+            let peer = if profile["target"].is_null() {
+                &profile["writer"]
+            } else {
+                &profile["target"]
+            };
+            let (rx, tx) = (&s["stats"]["rx"], &s["stats"]["tx"]);
+            let transport = show(&profile["transport"]);
+            let start = columns(s, &["id", "state"]);
+            format!("{start}\t{transport}\t{}\ttx={tx}\trx={rx}", show(peer))
+        }),
+        "send" => format!("sent #{} ({} bytes)", answer["seq"], answer["size"]),
+        "get_frames" => lines(&answer["frames"], &|f| {
+            let content = if f["reason"].is_null() {
+                "text"
+            } else {
+                "reason"
+            };
+            columns(f, &["seq", "dir", "peer", "size", content])
+        }),
+        "check_filter" => "valid".to_owned(),
+        "build_packet" => show(&answer["hex"]),
+        "compute_checksum" => lines(&answer["checksums"], &|c| columns(c, &["algorithm", "hex"])),
+        "list_scenarios" => lines(&answer["scenarios"], &|s| show(&s["name"])),
+        "save_scenario" => format!("saved {}", show(&answer["name"])),
+        "delete_scenario" => format!("deleted {}", show(&answer["deleted"])),
+        "start_recording" => "recording".to_owned(),
+        "stop_recording" => {
+            let scenario = json!({"name": "recording", "steps": answer["steps"]});
+            serde_json::to_string_pretty(&scenario).unwrap_or_default()
+        }
+        "run_scenario" => {
+            let steps = lines(&answer["steps"], &|s| {
+                let number = s["index"].as_u64().unwrap_or(0) + 1;
+                let (status, ms) = (show(&s["status"]), &s["elapsed_ms"]);
+                let error = s["error"].as_str().map(|e| format!("\t{}", printable(e)));
+                format!("#{number}\t{status}\t{ms} ms{}", error.unwrap_or_default())
+            });
+            let (status, passed, failed) = (
+                show(&answer["status"]),
+                &answer["passed"],
+                &answer["failed"],
+            );
+            format!("{steps}\n{status}: {passed} passed, {failed} failed")
+        }
+        _ => serde_json::to_string_pretty(answer).unwrap_or_default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_means_the_output_except_in_send() {
+        let command = || with_output_option(Cli::command());
+        command().debug_assert();
+        for (line, output) in [
+            ("horai interfaces", false),
+            ("horai interfaces --json", true),
+            ("horai --json interfaces", true),
+            ("horai session list --json", true),
+            ("horai send s --json {}", false),
+            ("horai --json send s --json {}", true),
+        ] {
+            let matches = command().try_get_matches_from(line.split(' ')).unwrap();
+            assert_eq!(json_output(&matches), output, "{line}");
+            let cli = Cli::from_arg_matches(&matches).unwrap();
+            if let Cmd::Send { payload, .. } = cli.command {
+                assert_eq!(payload.content.json.as_deref(), Some("{}"));
+            }
+        }
+        for wrong in ["horai send s", "horai send s --text a --hex 00", "horai"] {
+            assert!(command().try_get_matches_from(wrong.split(' ')).is_err());
+        }
+    }
+
+    #[test]
+    fn received_text_cannot_control_the_terminal() {
+        assert_eq!(printable("a\u{1b}[2J한\n"), "a\\u{1b}[2J한\\n");
+    }
+}

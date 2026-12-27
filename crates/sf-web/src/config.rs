@@ -36,20 +36,35 @@ fn data_dir() -> Option<PathBuf> {
         .map(|dir| dir.join("horai"))
 }
 
+fn token_file() -> Option<PathBuf> {
+    data_dir().map(|dir| dir.join("api-token"))
+}
+
+/// The token a server of this user created, for clients on the same machine.
+pub fn saved_token() -> Option<String> {
+    let token = fs::read_to_string(token_file()?).ok()?;
+    Some(token.trim().to_owned()).filter(|token| !token.is_empty())
+}
+
 impl Config {
     pub fn from_env() -> io::Result<Self> {
-        let address = parse_address(&set("HORAI_ADDR").unwrap_or(DEFAULT_ADDRESS.into()))?;
+        Self::load(None, None)
+    }
+
+    /// The arguments win over the environment.
+    pub fn load(address: Option<String>, token: Option<String>) -> io::Result<Self> {
+        let address = address.or_else(|| set("HORAI_ADDR"));
+        let address = parse_address(&address.unwrap_or(DEFAULT_ADDRESS.into()))?;
         let dir = data_dir();
         let (token, token_note) = if set("HORAI_NO_AUTH").is_some_and(|v| v == "1") {
             (None, "off (HORAI_NO_AUTH=1)".to_owned())
-        } else if let Some(token) = set("HORAI_API_TOKEN") {
+        } else if let Some(token) = token.or_else(|| set("HORAI_API_TOKEN")) {
             (
                 Some(token.trim().to_owned()),
-                "taken from HORAI_API_TOKEN".to_owned(),
+                "set by --token or HORAI_API_TOKEN".to_owned(),
             )
         } else {
-            let path = dir.as_ref().map(|dir| dir.join("api-token"));
-            match path.map(|path| (stored_token(&path), path)) {
+            match token_file().map(|path| (stored_token(&path), path)) {
                 Some((Ok(token), path)) => (Some(token), path.display().to_string()),
                 // Still usable, so the operator has to see this one.
                 Some((Err(e), path)) => {

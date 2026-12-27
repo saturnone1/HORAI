@@ -18,6 +18,7 @@
 | `crates/sf-dds` | Uses the Connext C API directly, without DDSClient. Types, topics and QoS come from XML with no code generation. One publish/subscribe round trip verified on Windows; needs the `connext` feature |
 | MAK RTI (HLA) | Deferred until a MAK RTI installation is available; design only |
 | Web UI (`crates/sf-web`) | `cargo run -p sf-web` — Leptos web workbench with NIC selector, TCP framing / UDP MTU / DDS XML field form, ComAnalyzer HEX↔ASCII & Packet Builder with checksums, Wireshark 3-pane dissector & display filter, scenario builder/runner/recorder, and interactive tutorial tour |
+| CLI and MCP server (`crates/horai-cli`) | `horai` — server start, command line and MCP server for AI agents, all on top of `/api/v1` |
 
 Design: [`docs/02-design.md`](docs/02-design.md) · Parity checklist: [`docs/01-legacy-analysis.md`](docs/01-legacy-analysis.md) (both Korean)
 
@@ -58,6 +59,54 @@ The endpoints are listed in [`README.ko.md`](README.ko.md) and in `crates/sf-web
 | `HORAI_API_TOKEN` | Sets the token. Otherwise the file `api-token` is created in the data directory |
 | `HORAI_NO_AUTH=1` | Turns the token check off. Host and Origin are still checked |
 | `HORAI_DATA_DIR` | Where the token and the scenarios are kept |
+
+### Command line (`horai`)
+
+`horai` starts the server and controls a running one. Every command is one call to `/api/v1`, so sessions opened here also show up in the browser.
+
+```sh
+cargo install --path crates/horai-cli   # or: cargo run -p horai-cli -- <command>
+horai serve                             # browser UI and API on http://127.0.0.1:3210
+
+ID=$(horai session create --transport udp --bind 127.0.0.1:0 --target 127.0.0.1:9001)
+horai send $ID --text PING              # or --hex "02 03", --json '{"id":7}', --blocks '[...]'
+horai frames $ID --filter 'rx && payload contains "PONG"' --wait-ms 2000
+horai dissect $ID 1
+horai scenario run $ID test.json        # a file or a saved name; exit code 1 unless it passes
+horai record start $ID                  # ... traffic ...
+horai record stop $ID --save smoke
+horai export $ID --format csv -o log.csv
+horai session close $ID
+```
+
+There are also `interfaces`, `session list|get`, `filter`, `packet build|checksum`, `dds schema`, `scenario list|get|save|delete` and `stats`; see `horai <command> --help`.
+
+- `--url` (`HORAI_URL`) picks the server. `--token` (`HORAI_API_TOKEN`) is only needed when the server does not run as the same user on this machine; otherwise the saved token is used.
+- `--json` prints the server's answer as JSON. With `send` put it first, `horai --json send ...`, because there `--json` is the payload.
+- Exit codes: 0 success, 1 failure (including a failed scenario), 2 wrong usage. Errors go to stderr.
+
+### MCP server (`horai mcp`)
+
+`horai mcp` offers the same functions to AI agents as MCP tools over stdin and stdout. It is a client too: start `horai serve` first.
+
+```sh
+claude mcp add horai -- horai mcp       # Claude Code
+codex mcp add horai -- horai mcp        # Codex
+```
+
+Antigravity, Claude Desktop and others with an `mcpServers` file:
+
+```json
+{ "mcpServers": { "horai": { "command": "horai", "args": ["mcp"] } } }
+```
+
+OpenCode (`opencode.json`):
+
+```json
+{ "mcp": { "horai": { "type": "local", "command": ["horai", "mcp"], "enabled": true } } }
+```
+
+Use the full path of the executable if `horai` is not on the `PATH`. For another server address add `"env": { "HORAI_URL": "..." }` (OpenCode: `environment`).
 
 ## Legacy application (.NET)
 

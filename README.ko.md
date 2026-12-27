@@ -18,6 +18,7 @@
 | `crates/sf-dds` | DDSClient 없이 Connext C API를 직접 사용. 타입·토픽·QoS는 XML로 정의하며 코드 생성이 없음. Windows에서 발행/구독 왕복 1건 확인. `connext` feature 필요 |
 | MAK RTI(HLA) | 설치본을 확보할 때까지 보류, 설계만 있음 |
 | 웹 UI (`crates/sf-web`) | `cargo run -p sf-web` — NIC 어댑터 선택, TCP 프레이밍·UDP MTU·DDS XML 필드 폼, ComAnalyzer HEX↔ASCII·패킷 빌더·체크섬, Wireshark 3-Pane 디섹터·디스플레이 필터, 시나리오 빌더·실행기·레코더 및 인터랙티브 튜토리얼 투어 지원 |
+| CLI·MCP 서버 (`crates/horai-cli`) | `horai` — 서버 시작, 명령줄, AI 에이전트용 MCP 서버. 모두 `/api/v1` 위에서 동작 |
 
 설계: [`docs/02-design.md`](docs/02-design.md) · 동등성 체크리스트: [`docs/01-legacy-analysis.md`](docs/01-legacy-analysis.md)
 
@@ -72,6 +73,54 @@ curl -H "$AUTH" -N "$API/sessions/<id>/events?filter=rx"
 | `HORAI_API_TOKEN` | 토큰을 직접 지정. 없으면 데이터 폴더의 `api-token` 파일을 만들어 씁니다 |
 | `HORAI_NO_AUTH=1` | 토큰 검사를 끕니다. Host·Origin 검사는 유지됩니다 |
 | `HORAI_DATA_DIR` | 토큰과 시나리오를 두는 폴더 |
+
+### 명령줄 (`horai`)
+
+`horai`는 서버를 시작하고, 실행 중인 서버를 조작합니다. 명령 하나가 `/api/v1` 호출 하나이므로 여기서 연 세션은 브라우저에도 보입니다.
+
+```sh
+cargo install --path crates/horai-cli   # 또는: cargo run -p horai-cli -- <명령>
+horai serve                             # http://127.0.0.1:3210 에서 화면과 API
+
+ID=$(horai session create --transport udp --bind 127.0.0.1:0 --target 127.0.0.1:9001)
+horai send $ID --text PING              # 또는 --hex "02 03", --json '{"id":7}', --blocks '[...]'
+horai frames $ID --filter 'rx && payload contains "PONG"' --wait-ms 2000
+horai dissect $ID 1
+horai scenario run $ID test.json        # 파일 또는 저장된 이름. 통과하지 못하면 종료 코드 1
+horai record start $ID                  # ... 통신 ...
+horai record stop $ID --save smoke
+horai export $ID --format csv -o log.csv
+horai session close $ID
+```
+
+이 밖에 `interfaces`, `session list|get`, `filter`, `packet build|checksum`, `dds schema`, `scenario list|get|save|delete`, `stats`가 있습니다. `horai <명령> --help`를 참고하세요.
+
+- `--url`(`HORAI_URL`)로 서버를 고릅니다. `--token`(`HORAI_API_TOKEN`)은 서버가 이 PC의 같은 사용자로 실행 중이 아닐 때만 필요하며, 그 외에는 저장된 토큰을 씁니다.
+- `--json`은 서버의 응답을 JSON으로 출력합니다. `send`에서는 `--json`이 보낼 내용이므로 `horai --json send ...`처럼 앞에 붙입니다.
+- 종료 코드: 0 성공, 1 실패(시나리오 실패 포함), 2 잘못된 사용법. 오류는 stderr로 나옵니다.
+
+### MCP 서버 (`horai mcp`)
+
+`horai mcp`는 같은 기능을 표준 입출력 MCP 도구로 AI 에이전트에 제공합니다. 이것도 클라이언트이므로 `horai serve`를 먼저 실행해 두어야 합니다.
+
+```sh
+claude mcp add horai -- horai mcp       # Claude Code
+codex mcp add horai -- horai mcp        # Codex
+```
+
+Antigravity, Claude Desktop처럼 `mcpServers` 설정 파일을 쓰는 경우:
+
+```json
+{ "mcpServers": { "horai": { "command": "horai", "args": ["mcp"] } } }
+```
+
+OpenCode(`opencode.json`):
+
+```json
+{ "mcp": { "horai": { "type": "local", "command": ["horai", "mcp"], "enabled": true } } }
+```
+
+`horai`가 `PATH`에 없으면 실행 파일의 전체 경로를 적습니다. 다른 주소의 서버를 쓰려면 `"env": { "HORAI_URL": "..." }`를 추가합니다(OpenCode는 `environment`).
 
 ## 레거시 앱 (.NET)
 

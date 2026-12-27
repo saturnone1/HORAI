@@ -256,6 +256,7 @@ fn a_live_session_can_be_filtered_and_dissected() {
         .open(Profile::Udp {
             bind: "127.0.0.1:0".parse().unwrap(),
             target: peer.local_addr().unwrap(),
+            multicast: vec![],
         })
         .unwrap();
     let submit = |json: &str| {

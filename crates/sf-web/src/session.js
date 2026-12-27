@@ -1051,8 +1051,9 @@ function show(info, mine) {
     sessionStorage.setItem("horai-session", JSON.stringify({ id: view, own }));
     fillProfile(info.profile);
     if (info.profile.transport === "dds" && !mine) {
-        applyDdsSchema({ source: "서버 XML", types: [], enums: [] });
-        loadServerSchema(info.profile.xml, info.profile.writer).then(idleOrActive, e => showError(e.message));
+        // Without a file name another client gave the XML itself, which only the session knows.
+        applyDdsSchema({ source: info.profile.xml ? "서버 XML" : "인라인 XML", types: [], enums: [] });
+        if (info.profile.xml) loadServerSchema(info.profile.xml, info.profile.writer).then(idleOrActive, e => showError(e.message));
     }
     clearInspector(); openStream(); renderStats(info.stats); renderUptime();
     showError(info.error ? `${labels.failed} (${info.error})` : "", explain(info.error ?? ""));
@@ -1123,7 +1124,7 @@ async function renderSessions() {
         const chip = document.createElement("button"); chip.type = "button"; chip.className = "chip"; chip.title = s.id;
         const kind = document.createElement("b"); kind.textContent = s.profile.transport.toUpperCase();
         const text = document.createElement("span");
-        text.textContent = `${s.profile.target ?? s.profile.writer} · ${s.state === "active" ? "실행 중" : "종료됨"} · ${group(s.stats.tx + s.stats.rx)}건`;
+        text.textContent = `${s.profile.target ?? s.profile.writer ?? s.local} · ${s.state === "active" ? "실행 중" : "종료됨"} · ${group(s.stats.tx + s.stats.rx)}건`;
         chip.append(kind, text);
         chip.onclick = async () => {
             try { show(await api("GET", sessionPath("", s.id)), false); } catch (e) { showError(e.message); }

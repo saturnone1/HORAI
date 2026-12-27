@@ -3,10 +3,11 @@ use sf_app::{
         ManagerConfig, Record, RecordBody, SendError, SendRequest, SessionHandle, SessionManager,
         SessionState,
     },
-    Profile,
+    Profile, TcpRole,
 };
 use std::{
-    net::{TcpListener, UdpSocket},
+    io::{BufRead, BufReader, Write},
+    net::{TcpListener, TcpStream, UdpSocket},
     sync::Arc,
     time::Duration,
 };
@@ -23,6 +24,7 @@ fn udp(peer: &UdpSocket) -> Profile {
     Profile::Udp {
         bind: "127.0.0.1:0".parse().unwrap(),
         target: peer.local_addr().unwrap(),
+        multicast: vec![],
     }
 }
 
@@ -163,7 +165,8 @@ fn a_session_that_ends_by_itself_stays_readable_until_closed() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let session = manager
         .open(Profile::Tcp {
-            target: listener.local_addr().unwrap(),
+            role: Default::default(),
+            target: Some(listener.local_addr().unwrap()),
             framing: Default::default(),
             bind: None,
         })
@@ -257,4 +260,91 @@ async fn an_id_in_flight_cannot_be_reused() {
         }
     }
     panic!("overlap never observed");
+}
+
+#[test]
+fn a_tcp_server_talks_to_all_or_one_of_its_clients_and_outlives_them() {
+    let manager = SessionManager::default();
+    let session = manager
+        .open(Profile::Tcp {
+            role: TcpRole::Server,
+            target: None,
+            framing: Default::default(),
+            bind: Some("127.0.0.1:0".parse().unwrap()),
+        })
+        .unwrap();
+    let refused = session.try_submit(SendRequest::text("nobody")).unwrap();
+    assert!(refused.blocking_wait().is_err());
+
+    let connect = || {
+        let client = TcpStream::connect(session.local_addr().unwrap()).unwrap();
+        client.set_read_timeout(Some(WAIT)).unwrap();
+        client
+    };
+    let (a, b) = (connect(), connect());
+    log_until(&session, 3);
+    let name = |client: &TcpStream| client.local_addr().unwrap().to_string();
+    let mut peers = vec![name(&a), name(&b)];
+    peers.sort();
+    let mut known = session.info().peers;
+    known.sort();
+    assert_eq!(known, peers);
+
+    let line = |client: &TcpStream| {
+        let mut line = String::new();
+        BufReader::new(client).read_line(&mut line).unwrap();
+        line
+    };
+    let seq = send(&session, "all");
+    assert_eq!((line(&a), line(&b)), ("all\n".into(), "all\n".into()));
+    let frame = session.frame(seq).unwrap();
+    assert_eq!((frame.peer.as_str(), frame.dst), ("*", None));
+    let mut only_b = SendRequest::text("b");
+    only_b.to = Some(name(&b));
+    let ticket = session.try_submit(only_b).unwrap();
+    ticket.blocking_wait().unwrap();
+    assert_eq!(line(&b), "b\n");
+
+    let seq = session.info().last_seq;
+    drop(a);
+    log_until(&session, seq + 1);
+    assert_eq!(session.info().peers, [name(&b)]);
+    (&b).write_all(b"still here\n").unwrap();
+    let records = log_until(&session, seq + 2);
+    let RecordBody::Rx { source, data, .. } = &records.last().unwrap().body else {
+        panic!("no message");
+    };
+    assert_eq!((source, &*data.text()), (&name(&b), "still here"));
+
+    let port = session.local_addr().unwrap();
+    manager.close(session.id().as_str()).unwrap();
+    assert!(session.info().peers.is_empty());
+    TcpListener::bind(port).expect("port released");
+}
+
+#[test]
+fn profiles_say_which_setting_does_not_fit() {
+    let field = |json: serde_json::Value| {
+        let profile: Profile = serde_json::from_value(json).unwrap();
+        let error = profile.check().unwrap_err();
+        assert!(profile.open().is_err());
+        error.field
+    };
+    let local = "127.0.0.1:0";
+    let tcp = |rest: serde_json::Value| {
+        let mut json = serde_json::json!({"transport":"tcp"});
+        json.as_object_mut()
+            .unwrap()
+            .extend(rest.as_object().unwrap().clone());
+        json
+    };
+    assert_eq!(field(tcp(serde_json::json!({}))), "target");
+    assert_eq!(field(tcp(serde_json::json!({"role":"server"}))), "bind");
+    let both = serde_json::json!({"role":"server","bind":local,"target":local});
+    assert_eq!(field(tcp(both)), "target");
+    let udp = |bind: &str, group: &str| serde_json::json!({"transport":"udp","bind":bind,"target":local,"multicast":[group]});
+    assert_eq!(field(udp(local, "10.0.0.1")), "multicast");
+    assert_eq!(field(udp("[::1]:0", "239.1.2.3")), "bind");
+    let dds = serde_json::json!({"transport":"dds","participant":"","writer":"","reader":""});
+    assert_eq!(field(dds), "xml");
 }

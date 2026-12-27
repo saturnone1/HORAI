@@ -1,5 +1,6 @@
 //! A session owns one synchronous transport. The caller drives polling.
 pub mod dds_schema;
+mod dds_xml;
 pub mod dissect;
 pub mod export;
 pub mod filter;
@@ -19,7 +20,7 @@ use sf_tcp::{TcpConfig, TcpMode, TcpTransport};
 use sf_udp::{UdpConfig, UdpTransport};
 use std::{
     borrow::Cow,
-    net::SocketAddr,
+    net::{Ipv4Addr, SocketAddr},
     time::{Duration, UNIX_EPOCH},
 };
 
@@ -57,48 +58,143 @@ impl TcpFraming {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TcpRole {
+    #[default]
+    Client,
+    /// Accepts any number of clients. The session goes on when they leave, and a message
+    /// without a destination goes to all of them.
+    Server,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "transport", rename_all = "lowercase")]
 pub enum Profile {
     Tcp {
-        target: SocketAddr,
+        #[serde(default)]
+        role: TcpRole,
+        /// Required for a client, refused for a server.
+        #[serde(default)]
+        target: Option<SocketAddr>,
         #[serde(default)]
         framing: TcpFraming,
+        /// Required for a server; port 0 picks a free one.
         #[serde(default)]
         bind: Option<SocketAddr>,
     },
     Udp {
         bind: SocketAddr,
         target: SocketAddr,
+        /// Groups to join.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        multicast: Vec<Ipv4Addr>,
     },
     Dds {
-        xml: String,
+        /// Name of a file. Without one, `xml_content` is the document.
+        #[serde(default)]
+        xml: Option<String>,
+        /// Never reported back: it can be large.
+        #[serde(default, skip_serializing)]
+        xml_content: Option<String>,
         participant: String,
         writer: String,
         reader: String,
+        /// `Library::Profile` for the writer and the reader instead of the QoS in the XML.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        qos: Option<String>,
     },
 }
 
+/// A setting that does not fit the others.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileError {
+    pub field: &'static str,
+    pub message: String,
+}
+
+/// `rtps` for the built-in implementation, `connext` for RTI Connext.
+pub fn dds_backend() -> &'static str {
+    match sf_dds::backend_name() {
+        "RTI Connext" => "connext",
+        _ => "rtps",
+    }
+}
+
 impl Profile {
+    /// Finds what the types alone cannot rule out. [`open`](Self::open) does this too.
+    pub fn check(&self) -> std::result::Result<(), ProfileError> {
+        let error = |field, message: String| Err(ProfileError { field, message });
+        match self {
+            Self::Tcp {
+                role: TcpRole::Client,
+                target: None,
+                ..
+            } => error("target", "a tcp client needs a target".into()),
+            Self::Tcp {
+                role: TcpRole::Server,
+                target,
+                bind,
+                ..
+            } => {
+                if target.is_some() {
+                    let message = "a tcp server has no target; send with 'to' to reach one client";
+                    return error("target", message.into());
+                }
+                if bind.is_none() {
+                    return error("bind", "a tcp server needs an address to bind to".into());
+                }
+                Ok(())
+            }
+            Self::Udp {
+                bind, multicast, ..
+            } => {
+                if let Some(group) = multicast.iter().find(|group| !group.is_multicast()) {
+                    return error("multicast", format!("{group} is not a multicast address"));
+                }
+                if !multicast.is_empty() && !bind.is_ipv4() {
+                    return error("bind", "multicast needs an IPv4 address to bind to".into());
+                }
+                Ok(())
+            }
+            Self::Dds {
+                xml, xml_content, ..
+            } if xml.is_some() == xml_content.is_some() => {
+                error("xml", "give either xml or xml_content".into())
+            }
+            _ => Ok(()),
+        }
+    }
+
     pub fn open(self) -> Result<Session> {
+        self.check().map_err(|e| Error::Config(e.message))?;
         let endpoint = match &self {
             Self::Dds { writer, .. } => writer.clone(),
             _ => "message".to_owned(),
         };
         let mut local = None;
-        let _ = &local;
+        let mut outlives_peers = false;
         let transport: Box<dyn Transport> = match self {
             Self::Tcp {
+                role,
                 target,
                 framing,
                 bind,
             } => {
+                outlives_peers = role == TcpRole::Server;
+                let text = |address: Option<SocketAddr>| address.map(|a| a.to_string());
+                let mode = match role {
+                    TcpRole::Client => TcpMode::Client {
+                        addr: text(target).unwrap_or_default(),
+                        bind: text(bind),
+                    },
+                    TcpRole::Server => TcpMode::Server {
+                        bind: text(bind).unwrap_or_default(),
+                    },
+                };
                 let tcp = TcpTransport::open(TcpConfig {
                     endpoint: endpoint.clone(),
-                    mode: TcpMode::Client {
-                        addr: target.to_string(),
-                        bind: bind.map(|b| b.to_string()),
-                    },
+                    mode,
                     framing: framing.to_wire(),
                     codec: Codec::Raw,
                     connect_timeout_ms: 3000,
@@ -106,12 +202,16 @@ impl Profile {
                 local = tcp.local_addr();
                 Box::new(tcp)
             }
-            Self::Udp { bind, target } => {
+            Self::Udp {
+                bind,
+                target,
+                multicast,
+            } => {
                 let socket = UdpTransport::open(UdpConfig {
                     endpoint: endpoint.clone(),
                     bind: bind.to_string(),
                     target: Some(target.to_string()),
-                    multicast_groups: vec![],
+                    multicast_groups: multicast,
                     multicast_loopback: true,
                     codec: Codec::Raw,
                 })?;
@@ -120,12 +220,24 @@ impl Profile {
             }
             Self::Dds {
                 xml,
+                xml_content,
                 participant,
                 writer,
                 reader,
+                qos,
             } => {
+                let source = dds_xml::Source::prepare(
+                    xml.as_deref(),
+                    xml_content,
+                    qos.as_deref(),
+                    dds_xml::Endpoints {
+                        participant: &participant,
+                        writer: writer.trim(),
+                        reader: reader.trim(),
+                    },
+                )?;
                 let config = DdsConfig {
-                    xml_path: xml.into(),
+                    xml_path: source.path().into(),
                     participant,
                     writers: if writer.trim().is_empty() {
                         vec![]
@@ -145,6 +257,7 @@ impl Profile {
             transport,
             endpoint,
             local,
+            outlives_peers,
             received: 0,
             sent: 0,
         })
@@ -233,6 +346,8 @@ pub struct Session {
     transport: Box<dyn Transport>,
     endpoint: String,
     local: Option<SocketAddr>,
+    /// A server: a client that leaves does not end the session.
+    outlives_peers: bool,
     received: u64,
     sent: u64,
 }
@@ -281,7 +396,9 @@ impl Session {
                     data: Data(bytes),
                 })))
             }
-            Some(Event::Status(Status::Disconnected { .. })) => Err(Error::Closed),
+            Some(Event::Status(Status::Disconnected { .. })) if !self.outlives_peers => {
+                Err(Error::Closed)
+            }
             Some(Event::Status(status)) => Ok(Some(SessionEvent::Status(status))),
             None => Ok(None),
         }
@@ -345,6 +462,7 @@ mod tests {
             }),
             endpoint: "message".into(),
             local: None,
+            outlives_peers: false,
             received: 0,
             sent: 0,
         }

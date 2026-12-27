@@ -75,7 +75,12 @@ impl Server<'_> {
     fn waits(&self, message: &Value) -> bool {
         match message {
             Value::Array(batch) => batch.iter().any(|message| self.waits(message)),
-            _ => message["method"] == "tools/call" && self.tool(message).is_some_and(|t| t.waits),
+            _ => {
+                message["method"] == "tools/call" && {
+                    let args = &message["params"]["arguments"];
+                    self.tool(message).is_some_and(|tool| (tool.waits)(args))
+                }
+            }
         }
     }
 

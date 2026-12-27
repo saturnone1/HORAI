@@ -15,7 +15,7 @@ connext = ["sf-web/connext"]
 sf-web = { path = "../sf-web" }
 clap = { version = "4.5", features = ["derive", "env"] }
 serde_json.workspace = true
-tokio = { version = "1", features = ["rt-multi-thread"] }
+tokio = { version = "1", features = ["rt-multi-thread", "signal"] }
 # The server is on this machine and speaks plain HTTP.
 ureq = { version = "3", default-features = false }
 

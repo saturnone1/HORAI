@@ -576,7 +576,7 @@ const MAX_DELAY_MS: u64 = 5000;
 const MAX_EXPECT_MS: u64 = 60_000;
 const PATTERN_LIMIT: usize = 64;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
 pub struct Recording {
     pub steps: Vec<Step>,
     /// Events evicted from the session log before they were converted.
@@ -590,12 +590,22 @@ pub struct Recording {
 pub struct Recorder {
     session: SessionHandle,
     from: u64,
+    before: Recording,
 }
 
 impl Recorder {
     pub fn start(session: SessionHandle) -> Self {
+        Self::resume(session, Recording::default())
+    }
+
+    /// Continues an earlier recording. What happened in between is not part of it.
+    pub fn resume(session: SessionHandle, before: Recording) -> Self {
         let from = session.info().last_seq;
-        Self { session, from }
+        Self {
+            session,
+            from,
+            before,
+        }
     }
 
     /// The steps up to now. Can be called repeatedly; the last call ends the recording.
@@ -605,7 +615,7 @@ impl Recorder {
             crate::Profile::Udp { target, .. } => target.to_string(),
             _ => String::new(),
         };
-        let mut steps = Vec::new();
+        let mut steps = self.before.steps.clone();
         let mut previous: Option<u64> = None;
         for record in &page.records {
             let gap = previous.map_or(0, |at| record.millis.saturating_sub(at));
@@ -655,7 +665,7 @@ impl Recorder {
         }
         Recording {
             steps,
-            missed: page.missed,
+            missed: self.before.missed + page.missed,
         }
     }
 }

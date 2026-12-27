@@ -14,8 +14,8 @@ pub struct Tool {
     /// JSON Schema of the arguments by name.
     properties: Value,
     required: &'static [&'static str],
-    /// May take as long as `wait_ms` says.
-    pub waits: bool,
+    /// Whether a call with these arguments may take long.
+    pub waits: fn(&Value) -> bool,
     run: fn(&Client, &Args) -> Result<Value>,
 }
 
@@ -59,12 +59,20 @@ impl Args {
     }
 
     fn wait(&self, default_ms: u64) -> Result<Duration> {
-        let wait = self
-            .0
-            .get("wait_ms")
-            .map_or(Some(default_ms), Value::as_u64);
-        wait.map(Duration::from_millis)
-            .ok_or_else(|| Error::argument("wait_ms", "wait_ms must be a whole number"))
+        self.number("wait_ms", default_ms, 0, u64::MAX)
+            .map(Duration::from_millis)
+    }
+
+    fn number(&self, name: &str, default: u64, min: u64, max: u64) -> Result<u64> {
+        let value = self.0.get(name).map_or(Some(default), Value::as_u64);
+        value.filter(|n| (min..=max).contains(n)).ok_or_else(|| {
+            let message = if max == u64::MAX {
+                format!("{name} must be a whole number")
+            } else {
+                format!("{name} must be a whole number from {min} to {max}")
+            };
+            Error::argument(name, message)
+        })
     }
 }
 
@@ -96,6 +104,14 @@ pub fn call(client: &Client, tool: &Tool, mut args: Map<String, Value>) -> Resul
         ));
     }
     (tool.run)(client, &Args(args))
+}
+
+/// A wrong number must not send for days.
+pub const MAX_REPEAT: u64 = 100_000;
+pub const MAX_INTERVAL_MS: u64 = 60_000;
+
+fn given(args: &Value, name: &str) -> bool {
+    args.get(name).is_some_and(|value| !value.is_null())
 }
 
 fn payload_properties() -> Value {
@@ -158,28 +174,40 @@ fn steps_property() -> Value {
 pub fn all() -> Vec<Tool> {
     vec![
         Tool {
+            name: "get_status",
+            description: "Shows the version of the server, its DDS backend (rtps or connext), its capabilities and the number of active sessions.",
+            properties: json!({}),
+            required: &[],
+            waits: |_| false,
+            run: |client, _| client.get("/status"),
+        },
+        Tool {
             name: "list_interfaces",
             description: "Lists the network interfaces of the host, for the bind address of a session.",
             properties: json!({}),
             required: &[],
-            waits: false,
+            waits: |_| false,
             run: |client, _| client.get("/interfaces"),
         },
         Tool {
             name: "create_session",
-            description: "Opens a TCP client, UDP or DDS session and returns it with its id. It runs on the server until it is closed; the browser UI and other clients see it too.",
+            description: "Opens a TCP client or server, UDP or DDS session and returns it with its id. It runs on the server until it is closed; the browser UI and other clients see it too.",
             properties: json!({
                 "transport": {"type": "string", "enum": ["tcp", "udp", "dds"]},
-                "target": {"type": "string", "description": "tcp, udp: remote ip:port"},
-                "bind": {"type": "string", "description": "Local ip:port. Required for udp, where port 0 picks a free one; optional for tcp"},
+                "role": {"type": "string", "enum": ["client", "server"], "description": "tcp: client by default. A server accepts clients on bind, and what it sends without a destination goes to all of them"},
+                "target": {"type": "string", "description": "tcp client, udp: remote ip:port"},
+                "bind": {"type": "string", "description": "Local ip:port. Required for udp and a tcp server, where port 0 picks a free one; optional for a tcp client"},
                 "framing": {"type": "string", "enum": ["lf", "crlf", "raw", "len2be", "len4be"], "description": "tcp: how messages are separated, lf by default"},
-                "xml": {"type": "string", "description": "dds: name of an XML file on the server"},
+                "multicast": {"type": "array", "items": {"type": "string"}, "description": "udp: IPv4 groups to join, such as [\"239.1.2.3\"]. Bind to 0.0.0.0 and the port of the group"},
+                "xml": {"type": "string", "description": "dds: name of an XML file on the server; give this or xml_content"},
+                "xml_content": {"type": "string", "description": "dds: the XML itself, when the server has no such file"},
+                "qos": {"type": "string", "description": "dds: QoS profile of the XML, as Library::Profile, for the writer and the reader instead of their own"},
                 "participant": {"type": "string", "description": "dds: Library::Participant"},
                 "writer": {"type": "string", "description": "dds: Publisher::Writer, or empty"},
                 "reader": {"type": "string", "description": "dds: Subscriber::Reader, or empty"},
             }),
             required: &["transport"],
-            waits: false,
+            waits: |_| false,
             run: |client, args| client.post("/sessions", &args.body_without(&[])),
         },
         Tool {
@@ -187,7 +215,7 @@ pub fn all() -> Vec<Tool> {
             description: "Lists all sessions, including ended ones whose log is still readable.",
             properties: json!({}),
             required: &[],
-            waits: false,
+            waits: |_| false,
             run: |client, _| client.get("/sessions"),
         },
         Tool {
@@ -195,7 +223,7 @@ pub fn all() -> Vec<Tool> {
             description: "Shows the profile, local address, state, statistics and log range of a session.",
             properties: session_and(json!({})),
             required: &["session_id"],
-            waits: false,
+            waits: |_| false,
             run: |client, args| client.get(&args.session("")),
         },
         Tool {
@@ -203,24 +231,24 @@ pub fn all() -> Vec<Tool> {
             description: "Closes a session and frees its port. Its log is deleted unless keep_log is true.",
             properties: session_and(json!({"keep_log": {"type": "boolean"}})),
             required: &["session_id"],
-            waits: false,
+            waits: |_| false,
             run: |client, args| client.delete(&args.session(&args.query(&["keep_log"]))),
         },
         Tool {
             name: "send",
-            description: "Sends one message, given as exactly one of text, json, hex or blocks. Succeeds only when the session sent it and returns its sequence number; a refused message is an error with code 'rejected'. To read the answer, call get_frames with after set to that number.",
+            description: "Sends one message, given as exactly one of text, json, hex or blocks. Succeeds only when the session sent it and returns its sequence number; a refused message is an error with code 'rejected'. To read the answer, call get_frames with after set to that number. With repeat it sends that many times, stops at the first failure, and returns requested, sent, first_seq and last_seq; an error then has these in details.",
             properties: session_and(with(
                 payload_properties(),
                 json!({
-                    "to": {"type": "string", "description": "udp: ip:port to use instead of the target"},
-                    "req_id": {"type": "string", "description": "Your id for this message, returned with the outcome"},
+                    "to": {"type": "string", "description": "udp: ip:port to use instead of the target. tcp server: one of the peers get_session lists, instead of all"},
+                    "req_id": {"type": "string", "description": "Your id for this message, returned with the outcome. With repeat, -1, -2 and so on are added"},
+                    "repeat": {"type": "integer", "minimum": 1, "maximum": MAX_REPEAT, "description": "Send this many times. close_session ends it early"},
+                    "interval_ms": {"type": "integer", "minimum": 0, "maximum": MAX_INTERVAL_MS, "description": "With repeat: time from one send to the next, 0 by default"},
                 }),
             )),
             required: &["session_id"],
-            waits: false,
-            run: |client, args| {
-                client.post(&args.session("/send"), &args.body_without(&["session_id"]))
-            },
+            waits: |args| given(args, "repeat"),
+            run: send,
         },
         Tool {
             name: "get_frames",
@@ -232,7 +260,7 @@ pub fn all() -> Vec<Tool> {
                 "wait_ms": {"type": "integer", "minimum": 0, "description": "0 by default"},
             })),
             required: &["session_id"],
-            waits: true,
+            waits: |args| given(args, "wait_ms"),
             run: get_frames,
         },
         Tool {
@@ -240,7 +268,7 @@ pub fn all() -> Vec<Tool> {
             description: "Splits one message into named fields with byte offsets. IP, TCP and UDP headers are reconstructed and marked synthetic.",
             properties: session_and(json!({"seq": {"type": "integer", "minimum": 1}})),
             required: &["session_id", "seq"],
-            waits: false,
+            waits: |_| false,
             run: |client, args| {
                 client.get(&args.session(&format!("/frames/{}/dissection", args.text("seq"))))
             },
@@ -250,7 +278,7 @@ pub fn all() -> Vec<Tool> {
             description: "Checks a display filter without a session. An error tells the position.",
             properties: json!({"filter": filter_property()}),
             required: &["filter"],
-            waits: false,
+            waits: |_| false,
             run: |client, args| {
                 client.get(&format!("/filters/check{}", args.query(&["filter"])))?;
                 Ok(json!({"valid": true}))
@@ -261,7 +289,7 @@ pub fn all() -> Vec<Tool> {
             description: "Shows the bytes that send would transmit for the same payload arguments, without sending.",
             properties: payload_properties(),
             required: &[],
-            waits: false,
+            waits: |_| false,
             run: |client, args| client.post("/packets/build", &args.body_without(&[])),
         },
         Tool {
@@ -278,7 +306,7 @@ pub fn all() -> Vec<Tool> {
                 properties
             },
             required: &[],
-            waits: false,
+            waits: |_| false,
             run: |client, args| client.post("/packets/checksum", &args.body_without(&[])),
         },
         Tool {
@@ -290,7 +318,7 @@ pub fn all() -> Vec<Tool> {
                 "source": {"type": "string", "description": "Label for the XML text"},
             }),
             required: &[],
-            waits: false,
+            waits: |_| false,
             run: |client, args| match (args.has("file"), args.0.get("xml")) {
                 (true, None) => client.get(&format!("/dds/schema{}", args.query(&["file"]))),
                 (false, Some(Value::String(xml))) => {
@@ -305,7 +333,7 @@ pub fn all() -> Vec<Tool> {
             description: "Lists the saved scenarios with their steps.",
             properties: json!({}),
             required: &[],
-            waits: false,
+            waits: |_| false,
             run: |client, _| client.get("/scenarios"),
         },
         Tool {
@@ -313,7 +341,7 @@ pub fn all() -> Vec<Tool> {
             description: "Returns one saved scenario.",
             properties: name_property("Name of the scenario"),
             required: &["name"],
-            waits: false,
+            waits: |_| false,
             run: |client, args| client.get(&format!("/scenarios/{}", args.text("name"))),
         },
         Tool {
@@ -324,7 +352,7 @@ pub fn all() -> Vec<Tool> {
                 json!({"steps": steps_property()}),
             ),
             required: &["name", "steps"],
-            waits: false,
+            waits: |_| false,
             run: |client, args| client.post("/scenarios", &args.body_without(&[])),
         },
         Tool {
@@ -332,7 +360,7 @@ pub fn all() -> Vec<Tool> {
             description: "Deletes a saved scenario.",
             properties: name_property("Name of the scenario"),
             required: &["name"],
-            waits: false,
+            waits: |_| false,
             run: |client, args| {
                 client.delete(&format!("/scenarios/{}", args.text("name")))?;
                 Ok(json!({"deleted": args.0["name"]}))
@@ -348,13 +376,21 @@ pub fn all() -> Vec<Tool> {
                 "wait_ms": {"type": "integer", "minimum": 0, "description": "30000 by default; 0 returns at once"},
             })),
             required: &["session_id"],
-            waits: true,
+            waits: |_| true,
             run: |client, args| {
                 let wait = args.wait(30_000)?;
                 let body = args.body_without(&["session_id", "wait_ms"]);
                 let run = client.post(&args.session("/scenarios/run"), &body)?;
                 follow(client, run["run_id"].as_str().unwrap_or_default(), wait)
             },
+        },
+        Tool {
+            name: "list_runs",
+            description: "Lists running and past scenario runs, newest first: status, counts and the error of a failed step. The server keeps the last 100 until it is restarted. get_run shows the steps.",
+            properties: json!({"session": {"type": "string", "description": "Only runs on this session"}}),
+            required: &[],
+            waits: |_| false,
+            run: |client, args| client.get(&format!("/runs{}", args.query(&["session"]))),
         },
         Tool {
             name: "get_run",
@@ -364,7 +400,7 @@ pub fn all() -> Vec<Tool> {
                 "wait_ms": {"type": "integer", "minimum": 0, "description": "0 by default"},
             }),
             required: &["run_id"],
-            waits: true,
+            waits: |args| given(args, "wait_ms"),
             run: |client, args| follow(client, &args.text("run_id"), args.wait(0)?),
         },
         Tool {
@@ -375,7 +411,7 @@ pub fn all() -> Vec<Tool> {
                 "action": {"type": "string", "enum": ["stop", "pause", "resume"]},
             }),
             required: &["run_id", "action"],
-            waits: false,
+            waits: |_| false,
             run: |client, args| {
                 let path = format!("/runs/{}/{}", args.text("run_id"), args.text("action"));
                 client.post(&path, &json!({}))
@@ -383,18 +419,21 @@ pub fn all() -> Vec<Tool> {
         },
         Tool {
             name: "start_recording",
-            description: "Starts turning the traffic of a session, by whichever client, into scenario steps.",
-            properties: session_and(json!({})),
+            description: "Starts turning the traffic of a session, by whichever client, into scenario steps. The default mode new begins an empty recording; append continues the last one of the session and returns its steps.",
+            properties: session_and(json!({"mode": {"type": "string", "enum": ["new", "append"]}})),
             required: &["session_id"],
-            waits: false,
-            run: |client, args| client.post(&args.session("/record/start"), &json!({})),
+            waits: |_| false,
+            run: |client, args| {
+                let path = format!("/record/start{}", args.query(&["mode"]));
+                client.post(&args.session(&path), &json!({}))
+            },
         },
         Tool {
             name: "get_recording",
             description: "Shows the steps recorded so far without stopping.",
             properties: session_and(json!({})),
             required: &["session_id"],
-            waits: false,
+            waits: |_| false,
             run: |client, args| client.get(&args.session("/record")),
         },
         Tool {
@@ -402,7 +441,7 @@ pub fn all() -> Vec<Tool> {
             description: "Stops recording and returns the steps, ready for save_scenario or run_scenario.",
             properties: session_and(json!({})),
             required: &["session_id"],
-            waits: false,
+            waits: |_| false,
             run: |client, args| client.post(&args.session("/record/stop"), &json!({})),
         },
         Tool {
@@ -410,7 +449,7 @@ pub fn all() -> Vec<Tool> {
             description: "Returns message, byte, rejection and warning counts of a session.",
             properties: session_and(json!({})),
             required: &["session_id"],
-            waits: false,
+            waits: |_| false,
             run: |client, args| client.get(&args.session("/stats")),
         },
         Tool {
@@ -422,13 +461,58 @@ pub fn all() -> Vec<Tool> {
                 "filter": filter_property(),
             })),
             required: &["session_id", "format"],
-            waits: false,
+            waits: |_| false,
             run: |client, args| {
                 let query = args.query(&["format", "after", "filter"]);
                 client.get(&args.session(&format!("/export{query}")))
             },
         },
     ]
+}
+
+fn send(client: &Client, args: &Args) -> Result<Value> {
+    let path = args.session("/send");
+    let mut body = args.body_without(&["session_id", "repeat", "interval_ms"]);
+    if !args.has("repeat") {
+        if args.has("interval_ms") {
+            return Err(Error::argument("interval_ms", "interval_ms needs repeat"));
+        }
+        return client.post(&path, &body);
+    }
+    let repeat = args.number("repeat", 1, 1, MAX_REPEAT)?;
+    let interval = args.number("interval_ms", 0, 0, MAX_INTERVAL_MS)?;
+    let interval = Duration::from_millis(interval);
+    let req_id = body["req_id"].as_str().map(str::to_owned);
+    let mut progress = json!({"requested": repeat, "sent": 0, "first_seq": null, "last_seq": null});
+    for n in 1..=repeat {
+        let started = Instant::now();
+        if let Some(req_id) = &req_id {
+            body["req_id"] = format!("{req_id}-{n}").into();
+        }
+        match client.post(&path, &body) {
+            Ok(ack) => {
+                if n == 1 {
+                    progress["first_seq"] = ack["seq"].clone();
+                }
+                progress["last_seq"] = ack["seq"].clone();
+                progress["sent"] = n.into();
+            }
+            Err(mut error) => {
+                // Next to what the server said about the message that failed.
+                if !error.0["details"].is_object() {
+                    error.0["details"] = json!({});
+                }
+                for name in ["requested", "sent", "first_seq", "last_seq"] {
+                    error.0["details"][name] = progress[name].clone();
+                }
+                return Err(error);
+            }
+        }
+        if n < repeat {
+            thread::sleep(interval.saturating_sub(started.elapsed()));
+        }
+    }
+    Ok(progress)
 }
 
 fn get_frames(client: &Client, args: &Args) -> Result<Value> {
@@ -509,7 +593,20 @@ mod tests {
         let missing = run("dissect_frame", json!({"session_id":"s","seq":null}));
         assert_eq!(missing, (invalid.clone(), json!("seq")));
         let wait = run("get_run", json!({"run_id":"r","wait_ms":"soon"}));
-        assert_eq!(wait, (invalid, json!("wait_ms")));
+        assert_eq!(wait, (invalid.clone(), json!("wait_ms")));
+        for (args, field) in [
+            (json!({"session_id":"s","text":"a","repeat":0}), "repeat"),
+            (
+                json!({"session_id":"s","text":"a","interval_ms":5}),
+                "interval_ms",
+            ),
+            (
+                json!({"session_id":"s","text":"a","repeat":2,"interval_ms":60_001}),
+                "interval_ms",
+            ),
+        ] {
+            assert_eq!(run("send", args), (invalid.clone(), json!(field)));
+        }
         assert_eq!(run("list_sessions", json!({})).0, "unreachable");
     }
 }

@@ -1,7 +1,12 @@
 //! The HTTP client of `/api/v1`. The command line and the MCP server both go through it.
 
 use serde_json::{json, Value};
-use std::{net::IpAddr, time::Duration};
+use std::{
+    io::{BufRead, BufReader},
+    net::IpAddr,
+    time::Duration,
+};
+use ureq::{http::Response, Body};
 
 /// Longer than the server holds any answer back.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
@@ -69,6 +74,45 @@ impl Client {
 
     /// JSON answers are parsed, others returned as a string and empty ones as null.
     pub fn request(&self, method: &str, path: &str, body: Option<String>) -> Result<Value> {
+        self.finish(self.start(method, path, body)?)
+    }
+
+    /// Hands every server-sent event to `on_event` with its name, until that returns false or
+    /// the server has no more. It is an error when the connection breaks.
+    pub fn events(&self, path: &str, mut on_event: impl FnMut(&str, Value) -> bool) -> Result<()> {
+        let reply = self.start("GET", path, None)?;
+        if reply.status() != 200 {
+            // 204: the session has ended and everything was read.
+            return self.finish(reply).map(drop);
+        }
+        let (mut name, mut data) = (String::new(), String::new());
+        for line in BufReader::new(reply.into_body().into_reader()).lines() {
+            let line = line.map_err(|e| self.unreachable(e))?;
+            if let Some(value) = line.strip_prefix("event:") {
+                value.trim().clone_into(&mut name);
+            } else if let Some(value) = line.strip_prefix("data:") {
+                data += value.trim();
+            } else if line.is_empty() && !data.is_empty() {
+                let value = serde_json::from_str(&data)
+                    .map_err(|e| Error::new("invalid_answer", format!("{}: {e}", self.url)))?;
+                if !on_event(&name, value) {
+                    return Ok(());
+                }
+                name.clear();
+                data.clear();
+            }
+        }
+        Err(self.unreachable("the connection ended"))
+    }
+
+    fn unreachable(&self, reason: impl std::fmt::Display) -> Error {
+        let hint = "is the server running? start it with 'horai serve'";
+        let mut error = Error::new("unreachable", format!("{}: {reason}; {hint}", self.url));
+        error.0["retryable"] = true.into();
+        error
+    }
+
+    fn start(&self, method: &str, path: &str, body: Option<String>) -> Result<Response<Body>> {
         let mut request = ureq::http::Request::builder()
             .method(method)
             .uri(format!("{}/api/v1{path}", self.url));
@@ -80,13 +124,10 @@ impl Client {
             Some(body) => self.agent.run(request.body(body).map_err(invalid)?),
             None => self.agent.run(request.body(()).map_err(invalid)?),
         };
-        let unreachable = |e: ureq::Error| {
-            let hint = "is the server running? start it with 'horai serve'";
-            let mut error = Error::new("unreachable", format!("{}: {e}; {hint}", self.url));
-            error.0["retryable"] = true.into();
-            error
-        };
-        let mut reply = sent.map_err(unreachable)?;
+        sent.map_err(|e| self.unreachable(e))
+    }
+
+    fn finish(&self, mut reply: Response<Body>) -> Result<Value> {
         let is_json = reply
             .headers()
             .get("content-type")
@@ -97,7 +138,7 @@ impl Client {
             .with_config()
             .limit(u64::MAX)
             .read_to_string()
-            .map_err(unreachable)?;
+            .map_err(|e| self.unreachable(e))?;
         let status = reply.status();
         let value = if text.is_empty() {
             Value::Null

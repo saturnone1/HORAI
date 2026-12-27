@@ -27,7 +27,8 @@ pub struct Frame {
     /// Unknown for DDS, which routes by topic.
     pub src: Option<SocketAddr>,
     pub dst: Option<SocketAddr>,
-    /// The other side: an address, or the topic or writer for DDS.
+    /// The other side: an address, `*` for all clients of a TCP server, or the topic or writer
+    /// for DDS.
     pub peer: String,
     /// Local address the session is bound to.
     pub adapter: Option<SocketAddr>,
@@ -53,8 +54,9 @@ impl Frame {
                 target, framing, ..
             } => (
                 TransportKind::Tcp,
-                Some(*target),
-                target.to_string(),
+                *target,
+                // A server without a destination sends to every client.
+                target.map_or_else(|| "*".to_owned(), |target| target.to_string()),
                 Some(*framing),
             ),
             Profile::Udp { target, .. } => {

@@ -49,6 +49,10 @@ fn default_connect_timeout_ms() -> u64 {
     3000
 }
 
+/// A peer that takes nothing for this long is dropped. Otherwise one that stopped reading would
+/// hold up all others, and `close`, forever.
+const WRITE_TIMEOUT: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 5000 });
+
 type Peers = Arc<Mutex<HashMap<String, TcpStream>>>;
 
 pub struct TcpTransport {
@@ -177,6 +181,7 @@ fn resolve(addr: &str) -> Result<SocketAddr> {
 fn spawn_reader(sh: &Arc<Shared>, stream: TcpStream) -> Result<()> {
     let peer = stream.peer_addr()?.to_string();
     stream.set_read_timeout(Some(Duration::from_millis(50)))?;
+    stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
     stream.set_nodelay(true).ok();
     sh.peers
         .lock()
@@ -261,7 +266,7 @@ impl Transport for TcpTransport {
         }
         let wire = self.cfg.framing.encode(&self.cfg.codec.encode(payload)?)?;
         let mut peers = self.peers.lock().unwrap();
-        let mut targets: Vec<&mut TcpStream> = match to {
+        let targets: Vec<&mut TcpStream> = match to {
             Some(p) => vec![peers
                 .get_mut(p)
                 .ok_or_else(|| Error::Backend(format!("no such peer {p}")))?],
@@ -270,10 +275,23 @@ impl Transport for TcpTransport {
         if targets.is_empty() {
             return Err(Error::Backend("no connected peer".into()));
         }
-        for s in targets.iter_mut() {
-            s.write_all(&wire)?;
+        let mut sent = false;
+        let mut failure = None;
+        for stream in targets {
+            match stream.write_all(&wire) {
+                Ok(()) => sent = true,
+                Err(e) => {
+                    // Part of the message may be out, so the stream is of no use any more. The
+                    // reader notices and reports the peer as disconnected.
+                    let _ = stream.shutdown(Shutdown::Both);
+                    failure = Some(e);
+                }
+            }
         }
-        Ok(())
+        match failure {
+            Some(e) if !sent => Err(e.into()),
+            _ => Ok(()),
+        }
     }
 
     fn poll(&mut self, timeout: Duration) -> Result<Option<Event>> {
@@ -535,5 +553,31 @@ mod tests {
         .unwrap();
         assert_eq!(c.connect_timeout_ms, 3000);
         assert!(matches!(c.mode, TcpMode::Client { .. }));
+    }
+
+    #[test]
+    fn a_client_that_stops_reading_does_not_hold_up_the_others() {
+        let framing = Framing::newline_delimited();
+        let mut s = server(framing, Codec::Raw);
+        let addr = s.local_addr().unwrap();
+        let stuck = TcpStream::connect(addr).unwrap();
+        let mut good = TcpStream::connect(addr).unwrap();
+        while s.peers().len() < 2 {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let reader = thread::spawn(move || std::io::copy(&mut good, &mut std::io::sink()).unwrap());
+        let message = Payload::Bytes(vec![b'x'; 1 << 19]);
+        // More than the buffers of a connection hold.
+        for _ in 0..200 {
+            s.send("link", &message, None).unwrap();
+            if s.peers().len() == 1 {
+                break;
+            }
+        }
+        assert_eq!(s.peers().len(), 1);
+        s.send("link", &message, None).unwrap();
+        s.close().unwrap();
+        assert!(reader.join().unwrap() > 1 << 20);
+        drop(stuck);
     }
 }

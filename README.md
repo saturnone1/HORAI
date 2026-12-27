@@ -71,15 +71,29 @@ horai serve                             # browser UI and API on http://127.0.0.1
 ID=$(horai session create --transport udp --bind 127.0.0.1:0 --target 127.0.0.1:9001)
 horai send $ID --text PING              # or --hex "02 03", --json '{"id":7}', --blocks '[...]'
 horai frames $ID --filter 'rx && payload contains "PONG"' --wait-ms 2000
+horai watch $ID --filter rx             # prints messages as they come, until Ctrl+C
+horai send $ID --text PING --repeat 10 --interval-ms 200
 horai dissect $ID 1
 horai scenario run $ID test.json        # a file or a saved name; exit code 1 unless it passes
-horai record start $ID                  # ... traffic ...
+horai scenario runs                     # running and past runs
+horai record start $ID                  # ... traffic ...; --mode append continues the last one
 horai record stop $ID --save smoke
 horai export $ID --format csv -o log.csv
 horai session close $ID
 ```
 
-There are also `interfaces`, `session list|get`, `filter`, `packet build|checksum`, `dds schema`, `scenario list|get|save|delete` and `stats`; see `horai <command> --help`.
+Other sessions:
+
+```sh
+horai session create --transport tcp --role server --bind 0.0.0.0:9000        # accepts clients
+horai session create --transport udp --bind 0.0.0.0:5000 --target 239.1.2.3:5000 --multicast 239.1.2.3
+horai session create --transport dds --xml-file app.xml --qos Lib::Reliable \
+  --participant Lib::Node --writer Pub::W --reader ""
+```
+
+What a TCP server sends goes to all clients, or to one of the `peers` in `session get` with `--to`. `--qos` replaces the QoS of the writer and the reader with a profile of the XML.
+
+There are also `status`, `interfaces`, `session list|get`, `filter`, `packet build|checksum`, `dds schema`, `scenario list|get|save|delete` and `stats`; see `horai <command> --help`, which has examples for `--blocks` and scenario files.
 
 - `--url` (`HORAI_URL`) picks the server. `--token` (`HORAI_API_TOKEN`) is only needed when the server does not run as the same user on this machine; otherwise the saved token is used.
 - `--json` prints the server's answer as JSON. With `send` put it first, `horai --json send ...`, because there `--json` is the payload.

@@ -991,3 +991,149 @@ fn scenarios_are_stored_for_everyone_and_runs_can_be_controlled() {
     assert_eq!(other.error("GET", name, "").0, 404);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_tcp_server_session_and_a_multicast_session() {
+    let server = Server::start();
+    let info = server.post(
+        "/sessions",
+        json!({"transport":"tcp","role":"server","bind":"127.0.0.1:0"}),
+    );
+    assert_eq!(info["profile"]["role"], "server");
+    let id = info["id"].as_str().unwrap();
+    let mut events = server.events(&format!("/sessions/{id}/events"), None);
+    for _ in 0..2 {
+        let client = TcpStream::connect(info["local"].as_str().unwrap()).unwrap();
+        (&client).write_all(b"hi\n").unwrap();
+        let name = client.local_addr().unwrap().to_string();
+        loop {
+            let (kind, _, data) = events.next().unwrap();
+            if kind == "frame" {
+                assert_eq!((&data["text"], &data["peer"]), (&json!("hi"), &json!(name)));
+                break;
+            }
+        }
+        let peers = &server.get(&format!("/sessions/{id}"))["peers"];
+        assert_eq!(*peers, json!([name]));
+        drop(client);
+        loop {
+            let (kind, _, data) = events.next().unwrap();
+            if kind == "status" && data["status"]["state"] == "disconnected" {
+                break;
+            }
+        }
+    }
+    assert_eq!(server.get("/status")["active_sessions"], 1);
+
+    let info = server.post(
+        "/sessions",
+        json!({"transport":"udp","bind":"0.0.0.0:0","target":"127.0.0.1:9","multicast":["239.255.12.34"]}),
+    );
+    assert_eq!(info["profile"]["multicast"], json!(["239.255.12.34"]));
+    for (body, field) in [
+        (json!({"transport":"tcp","role":"server"}), "bind"),
+        (json!({"transport":"tcp","role":"x"}), "role"),
+        (
+            json!({"transport":"udp","bind":"0.0.0.0:0","target":"127.0.0.1:9","multicast":["x"]}),
+            "multicast",
+        ),
+        (
+            json!({"transport":"udp","bind":"0.0.0.0:0","target":"127.0.0.1:9","multicast":["1.2.3.4"]}),
+            "multicast",
+        ),
+        (
+            json!({"transport":"dds","participant":"P","writer":"W","reader":"R"}),
+            "xml",
+        ),
+    ] {
+        let (status, code, error) = server.error("POST", "/sessions", &body.to_string());
+        assert_eq!((status, code.as_str()), (400, "invalid_profile"), "{error}");
+        assert_eq!(error["field"], field, "{error}");
+    }
+}
+
+#[test]
+fn dds_with_the_xml_in_the_request_and_another_qos() {
+    let xml = r#"<dds><types><struct name="Ping"><member name="n" type="int32"/></struct></types>
+        <qos_library name="Q"><qos_profile name="Safe"><datawriter_qos><reliability><kind>RELIABLE_RELIABILITY_QOS</kind></reliability></datawriter_qos></qos_profile></qos_library>
+        <domain_library name="D"><domain name="D" domain_id="93"><register_type name="Ping" type_ref="Ping"/><topic name="Ping" register_type_ref="Ping"/></domain></domain_library>
+        <domain_participant_library name="L"><domain_participant name="A" domain_ref="D::D">
+        <publisher name="P"><data_writer name="W" topic_ref="Ping"/></publisher>
+        <subscriber name="S"><data_reader name="R" topic_ref="Ping"/></subscriber>
+        </domain_participant></domain_participant_library></dds>"#;
+    let server = Server::start();
+    let mut profile = json!({"transport":"dds","xml_content":xml,"participant":"L::A",
+        "writer":"P::W","reader":"","qos":"Q::Safe"});
+    let info = server.post("/sessions", profile.clone());
+    assert_eq!(info["profile"]["qos"], "Q::Safe");
+    assert!(info["profile"].get("xml_content").is_none());
+    let id = info["id"].as_str().unwrap();
+    server.post(&format!("/sessions/{id}/send"), json!({"json":{"n":5}}));
+    let mut reading = profile.clone();
+    reading["writer"] = "".into();
+    reading["reader"] = "S::R".into();
+    server.post("/sessions", reading);
+
+    profile["qos"] = "Q::Nope".into();
+    let (status, code, error) = server.error("POST", "/sessions", &profile.to_string());
+    assert_eq!((status, code.as_str()), (400, "invalid_config"));
+    assert!(error["message"].as_str().unwrap().contains("Q::Safe"));
+}
+
+#[test]
+fn status_run_history_and_continued_recordings() {
+    let server = Server::start();
+    let status = server.get("/status");
+    assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(status["active_sessions"], 0);
+    assert!(["rtps", "connext"].contains(&status["dds_backend"].as_str().unwrap()));
+    let capabilities = status["capabilities"].as_array().unwrap();
+    assert!(capabilities.contains(&json!("tcp.server")));
+
+    let (a, b) = (
+        server.udp_session(udp_echo()),
+        server.udp_session(udp_echo()),
+    );
+    let run = |id: &str, pattern: &str| {
+        let steps = json!([{"kind":"send","payload":"x"},
+            {"kind":"expect","pattern":pattern,"timeout":200}]);
+        let run = server.post(
+            &format!("/sessions/{id}/scenarios/run"),
+            json!({"name":pattern,"steps":steps}),
+        );
+        let run = run["run_id"].as_str().unwrap().to_owned();
+        server.get(&format!("/runs/{run}?wait_ms=5000"));
+        run
+    };
+    assert_eq!(server.get("/runs"), json!({"runs":[]}));
+    let (good, bad) = (run(&a, "x"), run(&b, "nope"));
+    let runs = server.get("/runs");
+    assert_eq!(runs["runs"][0]["run_id"], json!(bad));
+    assert_eq!(runs["runs"][0]["error"], "timed out");
+    assert_eq!(runs["runs"][1]["run_id"], json!(good));
+    assert_eq!(runs["runs"][1]["status"], "passed");
+    assert_eq!(runs["runs"][1]["steps"], 2);
+    let runs = server.get(&format!("/runs?session={a}"));
+    assert_eq!(runs["runs"].as_array().unwrap().len(), 1);
+
+    let record = |action: &str| {
+        let recording = server.post(&format!("/sessions/{a}/record/{action}"), json!({}));
+        let steps = recording["steps"].as_array().unwrap().iter();
+        let sent = steps.filter(|step| step["kind"] == "send");
+        sent.map(|step| step["payload"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let send = |text: &str| server.post(&format!("/sessions/{a}/send"), json!({"text":text}));
+    assert!(record("start?mode=append").is_empty());
+    send("1");
+    assert_eq!(record("stop"), ["1"]);
+    send("not recorded");
+    assert_eq!(record("start?mode=append"), ["1"]);
+    send("2");
+    assert_eq!(record("stop"), ["1", "2"]);
+    assert!(record("start").is_empty());
+    send("3");
+    assert_eq!(record("stop"), ["3"]);
+    let path = format!("/sessions/{a}/record/start?mode=x");
+    assert_eq!(server.error("POST", &path, "").0, 400);
+}

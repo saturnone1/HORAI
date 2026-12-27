@@ -61,16 +61,37 @@ fn udp_exchanges_messages_and_address_is_released_on_drop() {
     UdpSocket::bind(local).unwrap();
 }
 
-#[cfg(not(feature = "connext"))]
 #[test]
-fn dds_profile_requires_feature() {
-    let profile = serde_json::json!({"transport":"dds","xml":"app.xml","participant":"App::Node","writer":"P::W","reader":"S::R"});
-    let err = serde_json::from_value::<Profile>(profile)
+fn dds_profile_opens_builtin_rtps_and_validates_xml() {
+    let missing = serde_json::json!({"transport":"dds","xml":"missing-does-not-exist.xml","participant":"App::Node","writer":"P::W","reader":"S::R"});
+    assert!(serde_json::from_value::<Profile>(missing)
         .unwrap()
         .open()
-        .err()
-        .unwrap();
-    assert!(err.to_string().contains("connext"));
+        .is_err());
+
+    let dir = std::env::temp_dir().join(format!("horai-app-dds-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let xml_path = dir.join("session_dds.xml");
+    std::fs::write(
+        &xml_path,
+        r#"<dds><types><struct name="Ping"><member name="seq" type="uint32"/></struct></types></dds>"#,
+    )
+    .unwrap();
+
+    let profile = serde_json::json!({
+        "transport": "dds",
+        "xml": xml_path.to_string_lossy(),
+        "participant": "App::Node",
+        "writer": "P::W",
+        "reader": "S::R"
+    });
+    let mut session = serde_json::from_value::<Profile>(profile)
+        .unwrap()
+        .open()
+        .expect("default RTPS DDS session should open without Connext SDK");
+    assert_eq!(session.send(r#"{"seq":1}"#).unwrap(), 1);
+    drop(session);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

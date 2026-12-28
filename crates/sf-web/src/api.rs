@@ -303,13 +303,16 @@ async fn open_session(
     Body(request): Body<Value>,
 ) -> ApiResult<(StatusCode, Json<SessionInfo>)> {
     // Written out because `Profile::deserialize` is the helper for only a part of the forms.
-    let profile = <Profile as Deserialize>::deserialize(&request).map_err(|e| {
+    let mut profile = <Profile as Deserialize>::deserialize(&request).map_err(|e| {
         let error = ApiError::bad("invalid_profile", e.to_string());
         match profile_field(&request, &e.to_string()) {
             Some(field) => error.field(field),
             None => error,
         }
     })?;
+    if let Ok(env_state) = api.0.environment.load() {
+        apply_env_session_defaults(&mut profile, &env_state);
+    }
     profile
         .check()
         .map_err(|e| ApiError::bad("invalid_profile", e.message).field(e.field))?;
@@ -366,6 +369,73 @@ async fn save_environment(
         .await?
         .map(Json)
         .map_err(Into::into)
+}
+
+/// Applies environment-level data-plane defaults (overlay MTU, data-NIC bind) without
+/// overriding explicit session settings or breaking loopback connections.
+fn apply_env_session_defaults(profile: &mut Profile, env_state: &EnvironmentState) {
+    let env_mtu = env_state.profile.network.mtu.or_else(|| {
+        (env_state.effective_mtu != sf_app::env_profile::DEFAULT_MTU)
+            .then_some(env_state.effective_mtu)
+    });
+    let data_ip = env_state
+        .resolved_interface_ip
+        .as_deref()
+        .and_then(|s| s.parse::<Ipv4Addr>().ok())
+        .filter(|ip| !ip.is_unspecified() && !ip.is_loopback());
+
+    match profile {
+        Profile::Tcp {
+            role: sf_app::TcpRole::Client,
+            target: Some(target),
+            bind,
+            ..
+        } => {
+            if bind.is_none() && !is_loopback_host(target) {
+                if let Some(ip) = data_ip {
+                    *bind = Some(format!("{ip}:0"));
+                }
+            }
+        }
+        Profile::Udp {
+            bind,
+            target,
+            interface,
+            ..
+        } => {
+            if interface.is_none() && !is_loopback_host(target) && !is_loopback_host(bind) {
+                if let Some(ip) = data_ip {
+                    *interface = Some(ip);
+                }
+            }
+        }
+        Profile::Dds {
+            network: Some(net), ..
+        } => {
+            if net.mtu.is_none() {
+                net.mtu = env_mtu;
+            }
+        }
+        Profile::DdsTopics(topics) if !topics.local_only => {
+            if let Some(net) = topics.network.as_mut() {
+                if net.mtu.is_none() {
+                    net.mtu = env_mtu;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_loopback_host(endpoint: &str) -> bool {
+    let host = endpoint
+        .rsplit_once(':')
+        .map_or(endpoint, |(h, _)| h)
+        .trim()
+        .trim_matches(|c| c == '[' || c == ']');
+    host.eq_ignore_ascii_case("localhost")
+        || host == "::1"
+        || host.parse::<Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 /// Tagged enums report no path, so the usual suspects are looked at one by one.

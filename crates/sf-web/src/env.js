@@ -39,6 +39,7 @@ window.HORAI_ENV = (function () {
     };
 
     let state = null;
+    let knownInterfaces = [];
     let modalOpen = false;
     let previouslyFocused = null;
     let toastTimer = 0;
@@ -56,11 +57,50 @@ window.HORAI_ENV = (function () {
     }
 
     function dockerNetShort(mode) {
-        return mode === "host" ? t("envDockerHostShort") : t("envDockerBridgeShort");
+        if (mode === "host") return t("envDockerHostShort");
+        if (mode === "ovs") return t("envDockerOvsShort");
+        if (mode === "macvlan") return t("envDockerMacvlanShort");
+        return t("envDockerBridgeShort");
     }
 
     function isDesktopEnv(env) {
         return env === "linux" || env === "windows" || env === "macos";
+    }
+
+    function resolveInterfaceIp(nameOrIp) {
+        const val = (nameOrIp || "").trim();
+        if (!val) return state?.resolved_interface_ip || null;
+        const found = knownInterfaces.find(
+            i => !i.is_ipv6 && (i.ip === val || (i.name && i.name.toLowerCase() === val.toLowerCase()))
+        );
+        if (found) return found.ip;
+        if (/^\d{1,3}(\.\d{1,3}){3}$/.test(val)) return val;
+        return state?.resolved_interface_ip || null;
+    }
+
+    /** Computes effective MTU, safe UDP payload (MTU - 28), and safe RTPS fragment (MTU - 156). */
+    function effectiveMtu(adapterIp) {
+        const cfgMtu = state?.profile?.network?.mtu;
+        let mtu = 1500;
+        if (Number.isFinite(cfgMtu) && cfgMtu >= 576 && cfgMtu <= 9000) {
+            mtu = cfgMtu;
+        } else {
+            const targetIp = adapterIp || resolveInterfaceIp(state?.profile?.network?.interface);
+            const iface = targetIp
+                ? knownInterfaces.find(i => !i.is_ipv6 && (i.ip === targetIp || i.name?.toLowerCase() === targetIp.toLowerCase()))
+                : null;
+            if (iface && Number.isFinite(iface.mtu) && iface.mtu >= 576 && iface.mtu <= 9000) {
+                mtu = iface.mtu;
+            } else if (Number.isFinite(state?.effective_mtu) && state.effective_mtu >= 576 && state.effective_mtu <= 9000) {
+                mtu = state.effective_mtu;
+            }
+        }
+        return {
+            mtu,
+            safeUdp: Math.max(548, mtu - 28),
+            safeDdsFrag: Math.max(256, mtu - 156),
+            isOverlay: mtu < 1500,
+        };
     }
 
     function loadDismissed() {
@@ -77,12 +117,13 @@ window.HORAI_ENV = (function () {
         const mode = profile.mode || "local";
         const net = profile.network || {};
         if (mode === "docker" || profile.environment === "docker") {
-            return net.docker_network_mode === "host"
-                ? t("envBadgeDockerHost")
-                : t("envBadgeDockerBridge");
+            if (net.docker_network_mode === "host") return t("envBadgeDockerHost");
+            if (net.docker_network_mode === "ovs") return t("envBadgeDockerOvs");
+            if (net.docker_network_mode === "macvlan") return t("envBadgeDockerMacvlan");
+            return t("envBadgeDockerBridge");
         }
         if (mode === "kubernetes" || profile.environment === "kubernetes") {
-            return t("envBadgeK8s");
+            return net.k8s_multus_network ? t("envBadgeK8sMultus") : t("envBadgeK8s");
         }
         if (mode === "lan") return t("envBadgeLan");
         if (mode === "custom") return t("envBadgeCustom");
@@ -134,21 +175,33 @@ window.HORAI_ENV = (function () {
 
         const summary = activeProtocolSummary(p);
         const mcast = net.multicast_enabled ? t("envMulticastOn") : t("envMulticastOff");
+        const mtuInfo = effectiveMtu();
+        const mtuPart = mtuInfo.isOverlay || net.mtu
+            ? `MTU ${mtuInfo.mtu} (UDP ≤${mtuInfo.safeUdp}B · DDS ${mtuInfo.safeDdsFrag}B)`
+            : "";
         const envPart = (p.mode === "docker" && p.environment === "docker")
             || (p.mode === "kubernetes" && p.environment === "kubernetes")
             ? modeLabel(p.mode)
             : `${modeLabel(p.mode)} (${envLabel(p.environment)})`;
 
-        badge.title = [
+        const titleLines = [
             t("envBadgeTitle"),
             `${t("envModeLabel")}: ${envPart}`,
             `${t("envBindHost")}: ${net.bind_host}:${net.bind_port}`,
             `${t("envDdsDiscovery")}: ${discLabel(net.dds_discovery)}`,
             mcast,
-        ].join("\n");
+        ];
+        if (net.interface) {
+            const resolved = resolveInterfaceIp(net.interface);
+            titleLines.push(`${t("envInterface")}: ${net.interface}${resolved && resolved !== net.interface ? ` (${resolved})` : ""}`);
+        }
+        if (mtuPart) titleLines.push(mtuPart);
+        badge.title = titleLines.join("\n");
 
         if (drawerSummary) {
-            drawerSummary.textContent = `${envPart} · ${summary} · ${mcast}`;
+            const parts = [envPart, summary, mcast];
+            if (mtuPart) parts.push(mtuPart);
+            drawerSummary.textContent = parts.join(" · ");
         }
 
         const tutSummary = byId("tut-env-summary");
@@ -161,6 +214,7 @@ window.HORAI_ENV = (function () {
     }
 
     function populateInterfaceList(interfaces) {
+        if (Array.isArray(interfaces)) knownInterfaces = interfaces;
         const dl = byId("env-interface-list");
         if (!dl || !Array.isArray(interfaces)) return;
         dl.replaceChildren();
@@ -168,9 +222,11 @@ window.HORAI_ENV = (function () {
             if (iface.is_ipv6) continue;
             const opt = document.createElement("option");
             opt.value = iface.ip;
-            opt.label = `${iface.ip} (${iface.name})`;
+            const mtuTag = iface.mtu && iface.mtu <= 9000 ? `, MTU ${iface.mtu}` : "";
+            opt.label = `${iface.ip} (${iface.name}${mtuTag})`;
             dl.append(opt);
         }
+        if (state?.profile) applyToWorkbench(state.profile);
     }
 
     function updateConditionalSections() {
@@ -198,7 +254,9 @@ window.HORAI_ENV = (function () {
         if (!el) return;
         const bindHost = byId("env-bind-host")?.value?.trim() || "127.0.0.1";
         const disc = byId("env-dds-discovery")?.value || "local_only";
-        el.textContent = `${bindHost} · ${discLabel(disc)}`;
+        const rawMtu = byId("env-mtu")?.value?.trim();
+        const mtuSuffix = rawMtu ? ` · MTU ${rawMtu}` : "";
+        el.textContent = `${bindHost} · ${discLabel(disc)}${mtuSuffix}`;
     }
 
     function presetForMode(mode) {
@@ -257,11 +315,13 @@ window.HORAI_ENV = (function () {
         setVal("env-multicast-group", n.multicast_group || "");
         setVal("env-dds-discovery", n.dds_discovery || "local_only");
         setVal("env-dds-data-port", n.dds_data_port ? String(n.dds_data_port) : "");
+        setVal("env-mtu", n.mtu ? String(n.mtu) : "");
         setVal("env-unicast-peers", Array.isArray(n.unicast_peers) ? n.unicast_peers.join(", ") : "");
         setVal("env-docker-network", n.docker_network_mode || "bridge");
         setVal("env-k8s-namespace", n.k8s_namespace || "");
         setVal("env-k8s-service-dns", n.k8s_service_dns || "");
         setVal("env-k8s-pod-ip", n.k8s_pod_ip || "");
+        setVal("env-k8s-multus-network", n.k8s_multus_network || "");
         updateConditionalSections();
         applyLockedFields();
     }
@@ -283,6 +343,12 @@ window.HORAI_ENV = (function () {
             if (!raw) return null;
             const n = Number(raw);
             return Number.isFinite(n) && n > 0 && n <= 65535 ? Math.trunc(n) : null;
+        };
+        const optMtu = id => {
+            const raw = val(id);
+            if (!raw) return null;
+            const n = Number(raw);
+            return Number.isFinite(n) ? Math.trunc(n) : null;
         };
 
         // Preserve session-scoped defaults (transport, target_host/port, dds_domain) from server state
@@ -316,6 +382,8 @@ window.HORAI_ENV = (function () {
                 k8s_namespace: (env === "kubernetes" || mode === "kubernetes") ? opt("env-k8s-namespace") : null,
                 k8s_service_dns: (env === "kubernetes" || mode === "kubernetes") ? opt("env-k8s-service-dns") : null,
                 k8s_pod_ip: (env === "kubernetes" || mode === "kubernetes") ? opt("env-k8s-pod-ip") : null,
+                k8s_multus_network: (env === "kubernetes" || mode === "kubernetes") ? opt("env-k8s-multus-network") : null,
+                mtu: optMtu("env-mtu"),
             },
         };
     }
@@ -332,6 +400,8 @@ window.HORAI_ENV = (function () {
         if (field === "network.unicast_peers" || msg.includes("unicast peer")) return t("envErrUnicastPeer");
         if (field === "network.dds_discovery" || msg.includes("multicast_enabled = true")) return t("envErrDdsMulticast");
         if (field === "network.k8s_pod_ip" || msg.includes("not a valid IP address")) return t("envErrK8sPodIp");
+        if (field === "network.k8s_multus_network" || msg.includes("k8s_multus_network")) return t("envErrK8sMultus");
+        if (field === "network.mtu" || msg.includes("mtu must be between")) return t("envErrMtu");
         return msg;
     }
 
@@ -445,12 +515,14 @@ window.HORAI_ENV = (function () {
         const session = H()?.getSession?.();
 
         const adapterSel = byId("adapter-select");
-        if (adapterSel && !session?.live && net.interface
-            && [...adapterSel.options].some(o => o.value === net.interface)) {
-            adapterSel.value = net.interface;
+        const resolvedIp = resolveInterfaceIp(net.interface);
+        if (adapterSel && !session?.live && resolvedIp
+            && [...adapterSel.options].some(o => o.value === resolvedIp)) {
+            adapterSel.value = resolvedIp;
         }
 
         syncDdsLocalOnly(profile);
+        H()?.updateByteAndMtu?.();
     }
 
     /** Returns optional `network` object for DDS sessions when non-loopback discovery is active. */
@@ -473,6 +545,12 @@ window.HORAI_ENV = (function () {
         }
         if (Number.isFinite(net.dds_data_port) && net.dds_data_port > 0) {
             out.data_port = net.dds_data_port;
+        }
+        const mtuInfo = effectiveMtu();
+        if (Number.isFinite(net.mtu) && net.mtu >= 576 && net.mtu <= 9000) {
+            out.mtu = net.mtu;
+        } else if (mtuInfo.isOverlay) {
+            out.mtu = mtuInfo.mtu;
         }
         return Object.keys(out).length > 0 ? out : null;
     }
@@ -539,14 +617,47 @@ window.HORAI_ENV = (function () {
         const dockerNetSel = byId("env-docker-network");
         if (dockerNetSel) {
             dockerNetSel.onchange = () => {
-                const isHost = dockerNetSel.value === "host";
+                const mode = dockerNetSel.value;
+                const l2Multicast = mode === "host" || mode === "ovs" || mode === "macvlan";
                 const mcastChk = byId("env-multicast-enabled");
                 const discSel = byId("env-dds-discovery");
-                if (mcastChk && !mcastChk.disabled) mcastChk.checked = isHost;
-                if (discSel && !discSel.disabled) discSel.value = isHost ? "multicast" : "unicast";
+                const ifaceInput = byId("env-interface");
+                const mtuInput = byId("env-mtu");
+                if (mcastChk && !mcastChk.disabled) mcastChk.checked = l2Multicast;
+                if (discSel && !discSel.disabled) discSel.value = l2Multicast ? "multicast" : "unicast";
+                if ((mode === "ovs" || mode === "macvlan") && ifaceInput && !ifaceInput.disabled
+                    && (!ifaceInput.value.trim() || ifaceInput.value.trim() === "0.0.0.0")) {
+                    ifaceInput.value = "eth1";
+                }
+                if (mode === "ovs" && mtuInput && !mtuInput.disabled && !mtuInput.value.trim()) {
+                    mtuInput.value = "1450";
+                }
                 updateAdvSummary();
             };
         }
+
+        const multusInput = byId("env-k8s-multus-network");
+        if (multusInput) {
+            multusInput.onchange = () => {
+                if (!multusInput.value.trim()) return;
+                const ifaceInput = byId("env-interface");
+                const mcastChk = byId("env-multicast-enabled");
+                const discSel = byId("env-dds-discovery");
+                if (ifaceInput && !ifaceInput.disabled
+                    && (!ifaceInput.value.trim() || ifaceInput.value.trim() === "0.0.0.0")) {
+                    ifaceInput.value = "net1";
+                }
+                if (mcastChk && !mcastChk.disabled && !mcastChk.checked) {
+                    mcastChk.checked = true;
+                    if (discSel && !discSel.disabled && discSel.value === "unicast") {
+                        discSel.value = "multicast";
+                    }
+                }
+                updateAdvSummary();
+            };
+        }
+
+        byId("env-mtu")?.addEventListener("input", updateAdvSummary);
 
         const mcastChk = byId("env-multicast-enabled");
         const discSel = byId("env-dds-discovery");
@@ -614,6 +725,8 @@ window.HORAI_ENV = (function () {
         getState: () => state,
         populateInterfaceList,
         ddsNetworkSettings,
+        effectiveMtu,
+        resolveInterfaceIp,
         applyToWorkbench,
         onDdsLocalOnlyChanged,
         renderBadge,

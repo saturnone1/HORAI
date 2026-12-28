@@ -1797,3 +1797,75 @@ fn container_allowed_hosts_accepts_kubernetes_service_host() {
     );
     assert_eq!(denied.status, 403);
 }
+
+#[test]
+fn environment_api_supports_ovs_multus_and_overlay_mtu() {
+    let server = Server::start();
+
+    // Presets include OVS, Macvlan, and K8s Multus+OVS
+    let env = server.get("/environment");
+    let presets = env["presets"].as_array().unwrap();
+    for id in ["docker-ovs", "docker-macvlan", "kubernetes-multus-ovs"] {
+        assert!(presets.iter().any(|p| p["id"] == id), "missing preset {id}");
+    }
+
+    // Invalid MTU is rejected with field path
+    let (status, code, body) = server.error(
+        "PUT",
+        "/environment",
+        &json!({
+            "mode": "docker",
+            "environment": "docker",
+            "transport": "dds",
+            "network": {
+                "bind_host": "0.0.0.0",
+                "bind_port": 9000,
+                "target_host": "192.168.100.12",
+                "target_port": 9000,
+                "docker_network_mode": "ovs",
+                "mtu": 300
+            }
+        })
+        .to_string(),
+    );
+    assert_eq!((status, code.as_str()), (400, "invalid_environment"));
+    assert_eq!(body["field"].as_str(), Some("network.mtu"));
+
+    // Valid Kubernetes Multus + OVS + 1450 overlay MTU
+    let reply = server.call(
+        "PUT",
+        "/environment",
+        &json!({
+            "mode": "kubernetes",
+            "environment": "kubernetes",
+            "transport": "dds",
+            "network": {
+                "bind_host": "0.0.0.0",
+                "bind_port": 9000,
+                "target_host": "horai-headless.default.svc.cluster.local",
+                "target_port": 9000,
+                "interface": "net1",
+                "multicast_enabled": true,
+                "multicast_group": "239.255.0.1",
+                "dds_domain": 0,
+                "dds_discovery": "multicast",
+                "dds_data_port": 7401,
+                "k8s_namespace": "default",
+                "k8s_service_dns": "horai-headless.default.svc.cluster.local",
+                "k8s_multus_network": "horai-ovs-data",
+                "mtu": 1450
+            }
+        })
+        .to_string(),
+    );
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let saved = reply.json();
+    assert_eq!(
+        saved["profile"]["network"]["k8s_multus_network"],
+        "horai-ovs-data"
+    );
+    assert_eq!(saved["profile"]["network"]["interface"], "net1");
+    assert_eq!(saved["profile"]["network"]["mtu"], 1450);
+    assert_eq!(saved["effective_mtu"], 1450);
+    assert_eq!(saved["safe_udp_payload"], 1422);
+}

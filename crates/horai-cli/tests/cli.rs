@@ -610,4 +610,44 @@ fn env_get_and_set_cli_subcommands_work() {
     let line = server.ok(&["env", "get"]);
     assert!(line.contains("mode=docker"), "{line}");
     assert!(line.contains("env=docker"), "{line}");
+
+    // OVS + overlay MTU via CLI
+    let ovs = server.json(&[
+        "env",
+        "set",
+        "--preset",
+        "docker-ovs",
+        "--docker-network",
+        "ovs",
+        "--interface",
+        "eth1",
+        "--mtu",
+        "1450",
+    ]);
+    assert_eq!(ovs["profile"]["network"]["docker_network_mode"], "ovs");
+    assert_eq!(ovs["profile"]["network"]["mtu"], 1450);
+    assert_eq!(ovs["effective_mtu"], 1450);
+
+    // K8s Multus + net1 via CLI
+    let multus = server.json(&[
+        "env",
+        "set",
+        "--preset",
+        "kubernetes-multus-ovs",
+        "--k8s-multus-network",
+        "horai-ovs-data",
+        "--interface",
+        "net1",
+    ]);
+    assert_eq!(
+        multus["profile"]["network"]["k8s_multus_network"],
+        "horai-ovs-data"
+    );
+    assert_eq!(multus["profile"]["network"]["interface"], "net1");
+    let multus_line = server.ok(&["env", "get"]);
+    assert!(
+        multus_line.contains("multus=horai-ovs-data"),
+        "{multus_line}"
+    );
+    assert!(multus_line.contains("mtu=1450"), "{multus_line}");
 }

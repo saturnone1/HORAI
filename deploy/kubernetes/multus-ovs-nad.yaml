@@ -1,0 +1,33 @@
+# Multus + Open vSwitch (OVS) CNI NetworkAttachmentDefinition for HORAI data plane.
+#
+# Separates management traffic (eth0, Web UI :3210, K8s probes) from the L2 data plane
+# (net1 attached to OVS bridge `br-horai`), enabling native UDP/RTPS multicast discovery
+# and explicit VXLAN/Geneve/OVS overlay MTU (1450) sizing.
+#
+# Prerequisites on cluster nodes:
+#   1. Multus CNI + ovs-cni installed
+#   2. OVS bridge `br-horai` created on each worker node (`ovs-vsctl add-br br-horai`)
+#   3. Whereabouts IPAM (or replace `type: whereabouts` with `host-local` / static IPAM)
+apiVersion: k8s.cni.cncf.io/v1
+kind: NetworkAttachmentDefinition
+metadata:
+  name: horai-ovs-data
+  labels:
+    app.kubernetes.io/name: horai
+spec:
+  config: |
+    {
+      "cniVersion": "0.3.1",
+      "name": "horai-ovs-data",
+      "type": "ovs",
+      "bridge": "br-horai",
+      "vlan": 100,
+      "mtu": 1450,
+      "ipam": {
+        "type": "whereabouts",
+        "range": "192.168.100.0/24",
+        "exclude": [
+          "192.168.100.1/32"
+        ]
+      }
+    }

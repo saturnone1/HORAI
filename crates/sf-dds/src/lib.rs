@@ -60,6 +60,10 @@ pub struct DdsNetworkConfig {
     /// Optional explicit UDP port for user data (`None` or `0` binds an ephemeral port).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data_port: Option<u16>,
+    /// Optional path/overlay MTU in bytes (e.g. `1450` for VXLAN/Geneve/OVS, `1500` standard).
+    /// Used to size RTPS DATA_FRAG chunks so datagrams avoid IP fragmentation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mtu: Option<u16>,
 }
 
 impl Default for DdsNetworkConfig {
@@ -73,6 +77,7 @@ impl Default for DdsNetworkConfig {
             local_only: false,
             discovery_port: None,
             data_port: None,
+            mtu: None,
         }
     }
 }
@@ -89,6 +94,23 @@ impl DdsNetworkConfig {
             local_only: true,
             discovery_port: None,
             data_port: None,
+            mtu: None,
+        }
+    }
+
+    /// Safe RTPS fragment payload size derived from the configured or overlay MTU.
+    ///
+    /// Reserves 156 bytes for IPv4 (20) + UDP (8) + RTPS header/DATA_FRAG overhead (128),
+    /// yielding 1344 B at standard 1500 MTU and 1294 B at 1450 OVS/VXLAN overlay MTU.
+    pub fn rtps_fragment_size(&self) -> usize {
+        const DEFAULT_FRAGMENT: usize = 1344;
+        const RTPS_OVERHEAD: usize = 156;
+        const MIN_FRAGMENT: usize = 256;
+        match self.mtu {
+            Some(mtu) if mtu > 0 => usize::from(mtu)
+                .saturating_sub(RTPS_OVERHEAD)
+                .max(MIN_FRAGMENT),
+            _ => DEFAULT_FRAGMENT,
         }
     }
 }
@@ -672,6 +694,7 @@ mod tests {
                 local_only: false,
                 discovery_port: Some(p1),
                 data_port: None,
+                mtu: None,
             }),
         })
         .expect("open unicast-only writer");
@@ -690,6 +713,7 @@ mod tests {
                 local_only: false,
                 discovery_port: Some(p2),
                 data_port: None,
+                mtu: None,
             }),
         })
         .expect("open unicast-only reader");

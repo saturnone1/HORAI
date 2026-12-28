@@ -50,7 +50,6 @@ use socket2::{Domain, Protocol, SockRef, Socket, Type};
 use crate::DdsNetworkConfig;
 
 const MAX_DATAGRAM: usize = 65_507;
-const FRAGMENT: usize = 1344;
 const RECEIVE_BUFFER: usize = 1 << 20;
 /// Between two looks at the sockets, while there is traffic and while there is none.
 const BUSY: Duration = Duration::from_millis(1);
@@ -351,6 +350,7 @@ impl TransportParticipantFactory for Loopback {
         let (add, added) = channel();
         let stop = Arc::new(AtomicBool::new(false));
         let local_only = cfg.local_only;
+        let fragment_size = cfg.rtps_fragment_size();
         let participant = LoopbackParticipant {
             guid: Guid::new(guid_prefix, ENTITYID_PARTICIPANT),
             data: vec![make_locator(&sockets.data)],
@@ -359,6 +359,7 @@ impl TransportParticipantFactory for Loopback {
             writer: writer.clone(),
             add,
             stop: stop.clone(),
+            fragment_size,
         };
         std::thread::Builder::new()
             .name(if local_only {
@@ -516,6 +517,7 @@ pub(crate) struct LoopbackParticipant {
     writer: Writer,
     add: Sender<Entity>,
     stop: Arc<AtomicBool>,
+    fragment_size: usize,
 }
 
 impl Drop for LoopbackParticipant {
@@ -598,7 +600,10 @@ impl TransportParticipant for LoopbackParticipant {
         _reliability: ReliabilityKind,
     ) -> StatefulWriter {
         let guid = self.entity(id);
-        let rtps = Arc::new(Mutex::new(RtpsStatefulWriter::new(guid, FRAGMENT)));
+        let rtps = Arc::new(Mutex::new(RtpsStatefulWriter::new(
+            guid,
+            self.fragment_size,
+        )));
         let _ = self.add.send(Entity::Writer(rtps.clone()));
         StatefulWriter {
             guid,
@@ -773,5 +778,66 @@ mod tests {
         };
         let sockets = Sockets::open(0, &cfg).expect("open RTPS sockets with fixed data_port");
         assert_eq!(sockets.data.local_addr().unwrap().port(), port);
+    }
+
+    #[test]
+    fn selected_data_interface_ip_takes_priority_over_management_fallback() {
+        // Multi-NIC scenario: eth0 management (10.244.0.15), net1 OVS data (192.168.100.11).
+        let mgmt_ip = Ipv4Addr::new(10, 244, 0, 15);
+        let ovs_data_ip = Ipv4Addr::new(192, 168, 100, 11);
+        let explicit_adv = Ipv4Addr::new(203, 0, 113, 7);
+
+        // 1) Explicit advertised_ip always wins.
+        let cfg_explicit = DdsNetworkConfig {
+            bind_ip: ovs_data_ip,
+            advertised_ip: Some(explicit_adv),
+            local_only: false,
+            ..DdsNetworkConfig::default()
+        };
+        assert_eq!(
+            resolve_advertised_ip_with(&cfg_explicit, || Some(mgmt_ip)),
+            explicit_adv
+        );
+
+        // 2) Without explicit advertised_ip, selected data interface (net1) wins over management fallback.
+        let cfg_data_nic = DdsNetworkConfig {
+            bind_ip: ovs_data_ip,
+            advertised_ip: None,
+            local_only: false,
+            ..DdsNetworkConfig::default()
+        };
+        assert_eq!(
+            resolve_advertised_ip_with(&cfg_data_nic, || Some(mgmt_ip)),
+            ovs_data_ip
+        );
+
+        // 3) Wildcard bind falls back to detected non-loopback IPv4.
+        let cfg_wildcard = DdsNetworkConfig {
+            bind_ip: Ipv4Addr::UNSPECIFIED,
+            advertised_ip: None,
+            local_only: false,
+            ..DdsNetworkConfig::default()
+        };
+        assert_eq!(
+            resolve_advertised_ip_with(&cfg_wildcard, || Some(mgmt_ip)),
+            mgmt_ip
+        );
+    }
+
+    #[test]
+    fn rtps_fragment_size_adapts_to_overlay_mtu() {
+        let mut cfg = DdsNetworkConfig::default();
+        assert_eq!(cfg.rtps_fragment_size(), 1344);
+        cfg.mtu = Some(1500);
+        assert_eq!(cfg.rtps_fragment_size(), 1344);
+        // VXLAN / OVS overlay (1450 MTU -> 1294 B fragment to avoid IP fragmentation)
+        cfg.mtu = Some(1450);
+        assert_eq!(cfg.rtps_fragment_size(), 1294);
+        // WireGuard / tunnel (1280 MTU -> 1124 B fragment)
+        cfg.mtu = Some(1280);
+        assert_eq!(cfg.rtps_fragment_size(), 1124);
+        // Jumbo frame (9000 MTU -> 8844 B fragment)
+        cfg.mtu = Some(9000);
+        assert_eq!(cfg.rtps_fragment_size(), 8844);
     }
 }

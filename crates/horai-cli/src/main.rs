@@ -185,7 +185,7 @@ enum EnvCmd {
         dds_discovery: Option<String>,
         #[arg(long)]
         dds_data_port: Option<u16>,
-        #[arg(long, value_parser = ["bridge", "host"])]
+        #[arg(long, value_parser = ["bridge", "host", "ovs", "macvlan"])]
         docker_network: Option<String>,
         #[arg(long)]
         k8s_namespace: Option<String>,
@@ -193,6 +193,12 @@ enum EnvCmd {
         k8s_service_dns: Option<String>,
         #[arg(long)]
         k8s_pod_ip: Option<String>,
+        /// Kubernetes Multus NetworkAttachmentDefinition name (e.g. horai-ovs-data)
+        #[arg(long)]
+        k8s_multus_network: Option<String>,
+        /// Path/overlay MTU in bytes (576..=9000, e.g. 1450 for VXLAN/Geneve/OVS)
+        #[arg(long)]
+        mtu: Option<u16>,
     },
 }
 
@@ -539,6 +545,8 @@ fn request(command: Cmd) -> Result<(&'static str, Value)> {
             k8s_namespace,
             k8s_service_dns,
             k8s_pod_ip,
+            k8s_multus_network,
+            mtu,
         }) => (
             "set_environment",
             json!({
@@ -562,6 +570,8 @@ fn request(command: Cmd) -> Result<(&'static str, Value)> {
                 "k8s_namespace": k8s_namespace,
                 "k8s_service_dns": k8s_service_dns,
                 "k8s_pod_ip": k8s_pod_ip,
+                "k8s_multus_network": k8s_multus_network,
+                "mtu": mtu,
             }),
         ),
         Cmd::Session(SessionCmd::Create {
@@ -967,17 +977,28 @@ fn describe(tool: &str, answer: &Value) -> String {
         "get_environment" | "set_environment" => {
             let p = &answer["profile"];
             let n = &p["network"];
-            format!(
-                "mode={}\tenv={}\tbind={}:{}\ttarget={}:{}\tdds_discovery={}\tmulticast={}",
-                show(&p["mode"]),
-                show(&p["environment"]),
-                show(&n["bind_host"]),
-                show(&n["bind_port"]),
-                show(&n["target_host"]),
-                show(&n["target_port"]),
-                show(&n["dds_discovery"]),
-                show(&n["multicast_enabled"]),
-            )
+            let mut parts = vec![
+                format!("mode={}", show(&p["mode"])),
+                format!("env={}", show(&p["environment"])),
+                format!("bind={}:{}", show(&n["bind_host"]), show(&n["bind_port"])),
+                format!(
+                    "target={}:{}",
+                    show(&n["target_host"]),
+                    show(&n["target_port"])
+                ),
+                format!("dds_discovery={}", show(&n["dds_discovery"])),
+                format!("multicast={}", show(&n["multicast_enabled"])),
+            ];
+            if !n["interface"].is_null() {
+                parts.push(format!("iface={}", show(&n["interface"])));
+            }
+            if !n["k8s_multus_network"].is_null() {
+                parts.push(format!("multus={}", show(&n["k8s_multus_network"])));
+            }
+            if !answer["effective_mtu"].is_null() {
+                parts.push(format!("mtu={}", show(&answer["effective_mtu"])));
+            }
+            parts.join("\t")
         }
         "list_samples" => lines(&answer["samples"], &|s| {
             let state = if s["running"].is_null() {

@@ -185,3 +185,29 @@ fn a_waiting_call_does_not_hold_up_others() {
     let page = answers[0]["result"]["content"][0]["text"].as_str().unwrap();
     assert!(page.contains("now"), "{page}");
 }
+
+#[test]
+fn mcp_environment_tools_get_and_set_profile() {
+    let server = Server::start("mcp-env");
+    let mut agent = Agent::start(&server);
+
+    let initial = agent.ok("get_environment", json!({}));
+    assert!(initial["profile"].is_object());
+    assert!(initial["locked_fields"].is_array());
+
+    let saved = agent.ok(
+        "set_environment",
+        json!({
+            "preset": "kubernetes-headless",
+            "k8s_namespace": "robotics",
+            "dds_data_port": 7401
+        }),
+    );
+    assert_eq!(saved["configured"], true);
+    assert_eq!(saved["profile"]["mode"], "kubernetes");
+    assert_eq!(saved["profile"]["network"]["k8s_namespace"], "robotics");
+    assert_eq!(saved["profile"]["network"]["dds_data_port"], 7401);
+
+    agent.input = None;
+    assert!(agent.process.wait().unwrap().success());
+}

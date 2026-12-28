@@ -38,7 +38,7 @@ use sf_app::{
 use std::{
     collections::{HashMap, VecDeque},
     convert::Infallible,
-    net::{Ipv4Addr, SocketAddr},
+    net::Ipv4Addr,
     path::PathBuf,
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -397,7 +397,11 @@ fn profile_field(request: &Value, message: &str) -> Option<String> {
         .into_iter()
         .find(|name| {
             let value = request.get(name);
-            value.is_some_and(|v| SocketAddr::deserialize(v).is_err())
+            value.is_some_and(|v| {
+                v.as_str()
+                    .map(|s| !sf_app::is_valid_endpoint(s, *name == "bind"))
+                    .unwrap_or(true)
+            })
         })
         .map(str::to_owned)
 }

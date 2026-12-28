@@ -200,9 +200,15 @@ impl TcpTransport {
 }
 
 fn resolve(addr: &str) -> Result<SocketAddr> {
-    addr.to_socket_addrs()
+    let addrs: Vec<SocketAddr> = addr
+        .to_socket_addrs()
         .map_err(|e| Error::Config(format!("cannot resolve '{addr}': {e}")))?
-        .next()
+        .collect();
+    addrs
+        .iter()
+        .copied()
+        .find(SocketAddr::is_ipv4)
+        .or_else(|| addrs.first().copied())
         .ok_or_else(|| Error::Config(format!("'{addr}' resolved to no address")))
 }
 

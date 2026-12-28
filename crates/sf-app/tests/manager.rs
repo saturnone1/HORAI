@@ -22,8 +22,8 @@ fn peer() -> UdpSocket {
 
 fn udp(peer: &UdpSocket) -> Profile {
     Profile::Udp {
-        bind: "127.0.0.1:0".parse().unwrap(),
-        target: peer.local_addr().unwrap(),
+        bind: "127.0.0.1:0".into(),
+        target: peer.local_addr().unwrap().to_string(),
         multicast: vec![],
         interface: None,
         broadcast: false,
@@ -168,7 +168,7 @@ fn a_session_that_ends_by_itself_stays_readable_until_closed() {
     let session = manager
         .open(Profile::Tcp {
             role: Default::default(),
-            target: Some(listener.local_addr().unwrap()),
+            target: Some(listener.local_addr().unwrap().to_string()),
             framing: Default::default(),
             bind: None,
         })
@@ -272,7 +272,7 @@ fn a_tcp_server_talks_to_all_or_one_of_its_clients_and_outlives_them() {
             role: TcpRole::Server,
             target: None,
             framing: Default::default(),
-            bind: Some("127.0.0.1:0".parse().unwrap()),
+            bind: Some("127.0.0.1:0".into()),
         })
         .unwrap();
     let refused = session.try_submit(SendRequest::text("nobody")).unwrap();

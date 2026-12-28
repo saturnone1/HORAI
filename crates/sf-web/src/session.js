@@ -187,6 +187,8 @@ function syncUdpModeDefaults(changedMode = false) {
     } else if (mode === "multicast") {
         const grp = byId("udp-mcast-group").value.trim() || "239.255.77.1";
         byId("udp-mcast-group").value = grp;
+        const inlineMcast = byId("udp-mcast-inline");
+        if (inlineMcast) inlineMcast.value = grp;
         targetInput.value = `${grp}:${port}`;
         const adapter = selectedAdapterObj();
         const bindIp = adapter.ip === "0.0.0.0" ? "127.0.0.1" : adapter.ip;
@@ -262,13 +264,23 @@ byId("udp-bc-loopback").onclick = () => {
     updateUdpBroadcastWarning();
 };
 
-byId("udp-mcast-group").oninput = () => {
+function syncUdpMulticastGroup(grp, sourceId) {
+    const drawerInput = byId("udp-mcast-group");
+    const inlineInput = byId("udp-mcast-inline");
+    if (sourceId !== "udp-mcast-group" && drawerInput) drawerInput.value = grp;
+    if (sourceId !== "udp-mcast-inline" && inlineInput) inlineInput.value = grp;
     if (transportName() === "udp" && udpMode() === "multicast") {
-        const grp = byId("udp-mcast-group").value.trim();
         const port = portOf(byId("target-input").value) || 9001;
         if (grp) byId("target-input").value = `${grp}:${port}`;
     }
+}
+
+byId("udp-mcast-group").oninput = () => {
+    syncUdpMulticastGroup(byId("udp-mcast-group").value.trim(), "udp-mcast-group");
 };
+byId("udp-mcast-inline")?.addEventListener("input", () => {
+    syncUdpMulticastGroup(byId("udp-mcast-inline").value.trim(), "udp-mcast-inline");
+});
 
 byId("target-input").oninput = () => updateUdpBroadcastWarning();
 
@@ -764,8 +776,13 @@ function render(state, local) {
 
     // UDP sub-mode fields
     const uMode = udpMode();
+    const isUdpMcast = udp && uMode === "multicast";
     byId("udp-bc-bar").hidden = !(udp && uMode === "broadcast");
-    byId("udp-mcast-bar").hidden = !(udp && uMode === "multicast");
+    byId("udp-mcast-bar").hidden = !isUdpMcast;
+    const inlineMcastWrap = byId("udp-mcast-inline-wrap");
+    if (inlineMcastWrap) inlineMcastWrap.hidden = !isUdpMcast;
+    const inlineMcast = byId("udp-mcast-inline");
+    if (inlineMcast) inlineMcast.disabled = locked;
     byId("mtu-pill").hidden = !udp;
 
     // TCP target placeholder / label
@@ -1160,7 +1177,11 @@ function fillProfile(p) {
         if (mr) mr.checked = true;
         if (p.bind) setup.elements.bind.value = p.bind;
         if (p.target) byId("target-input").value = p.target;
-        if (p.multicast?.length) byId("udp-mcast-group").value = p.multicast[0];
+        if (p.multicast?.length) {
+            byId("udp-mcast-group").value = p.multicast[0];
+            const inlineMcast = byId("udp-mcast-inline");
+            if (inlineMcast) inlineMcast.value = p.multicast[0];
+        }
     }
 }
 function remember(p) {
@@ -1297,6 +1318,7 @@ setup.onchange = e => {
         if (transportName() === "udp") syncUdpModeDefaults(false);
         if (transportName() === "dds") window.HORAI_DDS?.renderPublisher();
         render(live ? "active" : "idle", live ? localAddress : null);
+        window.HORAI_ENV?.renderBadge?.();
         window.HORAI_TUTORIAL?.updateProtocolPrompt();
     } else if (n === "framing") {
         showError(""); idleOrActive();
@@ -2146,6 +2168,7 @@ window.HORAI = {
             if (proto === "udp") syncUdpModeDefaults(false);
             if (proto === "dds") window.HORAI_DDS?.renderPublisher();
             render("idle");
+            window.HORAI_ENV?.renderBadge?.();
             window.HORAI_TUTORIAL?.updateProtocolPrompt();
         }
     },

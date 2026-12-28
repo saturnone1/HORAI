@@ -16,6 +16,7 @@ services:
       - "9000:9000/tcp"
       - "9000:9000/udp"
       - "7400:7400/udp"
+      - "7401:7401/udp"
     environment:
       HORAI_ENV: docker
       HORAI_CONNECTION_MODE: docker
@@ -30,6 +31,7 @@ services:
       HORAI_ADVERTISED_ADDR: ${HORAI_ADVERTISED_ADDR:-127.0.0.1}
       HORAI_MULTICAST_ENABLED: "false"
       HORAI_DDS_DISCOVERY: unicast
+      HORAI_DDS_DATA_PORT: "7401"
       HORAI_UNICAST_PEERS: ${HORAI_UNICAST_PEERS:-host.docker.internal:7400}
       HORAI_DATA_DIR: /data
     extra_hosts:

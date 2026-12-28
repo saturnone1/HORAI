@@ -26,3 +26,7 @@ spec:
       port: 7400
       targetPort: 7400
       protocol: UDP
+    - name: dds-data
+      port: 7401
+      targetPort: 7401
+      protocol: UDP

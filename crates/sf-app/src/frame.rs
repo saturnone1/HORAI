@@ -58,14 +58,17 @@ impl Frame {
                 target, framing, ..
             } => (
                 TransportKind::Tcp,
-                *target,
+                target.as_deref().and_then(|s| s.parse::<SocketAddr>().ok()),
                 // A server without a destination sends to every client.
-                target.map_or_else(|| "*".to_owned(), |target| target.to_string()),
+                target.clone().unwrap_or_else(|| "*".to_owned()),
                 Some(*framing),
             ),
-            Profile::Udp { target, .. } => {
-                (TransportKind::Udp, Some(*target), target.to_string(), None)
-            }
+            Profile::Udp { target, .. } => (
+                TransportKind::Udp,
+                target.parse::<SocketAddr>().ok(),
+                target.clone(),
+                None,
+            ),
             Profile::Dds { writer, .. } => (TransportKind::Dds, None, writer.clone(), None),
             Profile::DdsTopics(profile) => {
                 // Without a destination there is only one topic to publish.

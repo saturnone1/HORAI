@@ -80,6 +80,7 @@ window.HORAI_TUTORIAL = (function () {
             const done = byId(`tut-done-${p}`);
             if (done) done.hidden = !prefs.seen[p];
         }
+        window.HORAI_ENV?.renderBadge?.();
         setModalTab(tab);
         modal.hidden = false;
     }
@@ -277,6 +278,10 @@ window.HORAI_TUTORIAL = (function () {
         byId("tut-tab-ref")?.addEventListener("click", () => setModalTab("ref"));
         byId("tut-welcome-skip").onclick = () => closeWelcome(true);
         byId("tut-welcome-close").onclick = () => closeWelcome(true);
+        byId("tut-env-change")?.addEventListener("click", () => {
+            closeWelcome(true);
+            window.HORAI_ENV?.openModal?.();
+        });
         for (const btn of document.querySelectorAll("[data-tut-pick]")) {
             btn.onclick = () => startTrack(btn.dataset.tutPick);
         }

@@ -41,8 +41,8 @@ fn udp_exchanges_messages_and_address_is_released_on_drop() {
     let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
     peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     let mut session = Profile::Udp {
-        bind: "127.0.0.1:0".parse().unwrap(),
-        target: peer.local_addr().unwrap(),
+        bind: "127.0.0.1:0".into(),
+        target: peer.local_addr().unwrap().to_string(),
         multicast: vec![],
         interface: None,
         broadcast: false,
@@ -111,8 +111,8 @@ fn udp_binary_payload_round_trips_with_size_and_hex() {
     let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
     peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     let mut session = Profile::Udp {
-        bind: "127.0.0.1:0".parse().unwrap(),
-        target: peer.local_addr().unwrap(),
+        bind: "127.0.0.1:0".into(),
+        target: peer.local_addr().unwrap().to_string(),
         multicast: vec![],
         interface: None,
         broadcast: false,
@@ -175,8 +175,8 @@ fn udp_per_message_target_override() {
         .set_read_timeout(Some(Duration::from_secs(3)))
         .unwrap();
     let mut session = Profile::Udp {
-        bind: "127.0.0.1:0".parse().unwrap(),
-        target: default_peer.local_addr().unwrap(),
+        bind: "127.0.0.1:0".into(),
+        target: default_peer.local_addr().unwrap().to_string(),
         multicast: vec![],
         interface: None,
         broadcast: false,

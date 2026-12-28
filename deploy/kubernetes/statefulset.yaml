@@ -56,6 +56,9 @@ spec:
             - name: dds-spdp
               containerPort: 7400
               protocol: UDP
+            - name: dds-data
+              containerPort: 7401
+              protocol: UDP
           readinessProbe:
             httpGet:
               path: /healthz

@@ -172,6 +172,9 @@ pub struct NetworkProfile {
     /// DDS domain ID (0..=232).
     pub dds_domain: u16,
     pub dds_discovery: DdsDiscoveryMode,
+    /// Optional fixed UDP port for DDS user data (useful in Docker bridge / Kubernetes).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dds_data_port: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub docker_network_mode: Option<DockerNetworkMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -196,6 +199,7 @@ impl Default for NetworkProfile {
             unicast_peers: Vec::new(),
             dds_domain: 0,
             dds_discovery: DdsDiscoveryMode::LocalOnly,
+            dds_data_port: None,
             docker_network_mode: None,
             k8s_namespace: None,
             k8s_service_dns: None,
@@ -245,6 +249,9 @@ pub struct EnvironmentState {
     pub profile: EnvironmentProfile,
     /// Names of `HORAI_*` environment variables currently overriding fields.
     pub env_overrides: Vec<String>,
+    /// Canonical profile field paths locked by active `HORAI_*` / `POD_*` environment overrides.
+    #[serde(default)]
+    pub locked_fields: Vec<String>,
     pub presets: Vec<EnvironmentPreset>,
 }
 
@@ -278,6 +285,7 @@ impl EnvironmentProfile {
                 network.multicast_group = Some("239.255.0.1".into());
                 network.unicast_peers = vec!["host.docker.internal:7400".into()];
                 network.dds_discovery = DdsDiscoveryMode::Unicast;
+                network.dds_data_port = Some(7401);
                 network.docker_network_mode = Some(DockerNetworkMode::Bridge);
                 Self {
                     mode: ConnectionMode::Docker,
@@ -303,6 +311,7 @@ impl EnvironmentProfile {
                 network.multicast_group = None;
                 network.unicast_peers = vec![format!("{svc_dns}:7400")];
                 network.dds_discovery = DdsDiscoveryMode::Unicast;
+                network.dds_data_port = Some(7401);
                 network.k8s_namespace = Some(ns);
                 network.k8s_service_dns = Some(svc_dns);
                 network.k8s_pod_ip = pod_ip;
@@ -558,6 +567,10 @@ impl EnvironmentProfile {
             self.network.dds_discovery = v;
             applied.push("HORAI_DDS_DISCOVERY".into());
         }
+        if let Some(v) = get("HORAI_DDS_DATA_PORT").and_then(|v| v.parse::<u16>().ok()) {
+            self.network.dds_data_port = (v > 0).then_some(v);
+            applied.push("HORAI_DDS_DATA_PORT".into());
+        }
         if let Some(v) = get("HORAI_DOCKER_NETWORK").and_then(|v| DockerNetworkMode::parse(&v)) {
             self.network.docker_network_mode = Some(v);
             if v == DockerNetworkMode::Host
@@ -615,6 +628,46 @@ impl EnvironmentProfile {
             multicast_enabled: self.network.multicast_enabled,
         }
     }
+}
+
+/// Maps active `HORAI_*` / `POD_*` environment variable names to canonical profile field paths.
+pub fn locked_fields_for_overrides(env_overrides: &[String]) -> Vec<String> {
+    let mut locked = Vec::new();
+    let mut push = |field: &str| {
+        if !locked.iter().any(|existing: &String| existing == field) {
+            locked.push(field.to_owned());
+        }
+    };
+    for var in env_overrides {
+        match var.as_str() {
+            "HORAI_ENV" => push("environment"),
+            "HORAI_CONNECTION_MODE" => push("mode"),
+            "HORAI_TRANSPORT" => push("transport"),
+            "HORAI_BIND_HOST" => push("network.bind_host"),
+            "HORAI_BIND_PORT" => push("network.bind_port"),
+            "HORAI_TARGET_HOST" => push("network.target_host"),
+            "HORAI_TARGET_PORT" => push("network.target_port"),
+            "HORAI_INTERFACE" => push("network.interface"),
+            "HORAI_ADVERTISED_ADDR" => push("network.advertised_address"),
+            "HORAI_MULTICAST_ENABLED" => push("network.multicast_enabled"),
+            "HORAI_MULTICAST_GROUP" => push("network.multicast_group"),
+            "HORAI_UNICAST_PEERS" => push("network.unicast_peers"),
+            "HORAI_DDS_DOMAIN" => push("network.dds_domain"),
+            "HORAI_DDS_DISCOVERY" => push("network.dds_discovery"),
+            "HORAI_DDS_DATA_PORT" => push("network.dds_data_port"),
+            "HORAI_DOCKER_NETWORK" => push("network.docker_network_mode"),
+            "HORAI_K8S_NAMESPACE" | "POD_NAMESPACE" => push("network.k8s_namespace"),
+            "HORAI_K8S_SERVICE_DNS" => push("network.k8s_service_dns"),
+            "HORAI_K8S_POD_IP" | "POD_IP" => {
+                push("network.k8s_pod_ip");
+                if !env_overrides.iter().any(|v| v == "HORAI_ADVERTISED_ADDR") {
+                    push("network.advertised_address");
+                }
+            }
+            _ => {}
+        }
+    }
+    locked
 }
 
 /// Resolves an interface string (either an IPv4 address or OS interface name such as `eth0`/`en0`)
@@ -834,6 +887,12 @@ impl EnvironmentStore {
 
     /// Loads the effective state (persisted profile or detected default, with `HORAI_*` overrides).
     pub fn load(&self) -> Result<EnvironmentState> {
+        let vars: BTreeMap<String, String> = env::vars().collect();
+        self.load_with_vars(&vars)
+    }
+
+    /// Testable variant of [`load`](Self::load) using an explicit environment variable map.
+    pub fn load_with_vars(&self, vars: &BTreeMap<String, String>) -> Result<EnvironmentState> {
         let guard = self.lock();
         let stored = self.read_stored(&guard)?;
         let detected_os = detect_os();
@@ -854,7 +913,8 @@ impl EnvironmentStore {
             }
         };
 
-        let env_overrides = profile.apply_env_overrides();
+        let env_overrides = profile.apply_overrides_from(vars);
+        let locked_fields = locked_fields_for_overrides(&env_overrides);
         if env_overrides
             .iter()
             .any(|k| k == "HORAI_ENV" || k == "HORAI_CONNECTION_MODE")
@@ -868,6 +928,7 @@ impl EnvironmentStore {
             detected_env,
             profile,
             env_overrides,
+            locked_fields,
             presets: builtin_presets(),
         })
     }
@@ -1015,5 +1076,36 @@ mod tests {
             resolve_interface_ipv4("0.0.0.0"),
             Some(Ipv4Addr::UNSPECIFIED)
         );
+    }
+
+    #[test]
+    fn locked_fields_reflect_active_horai_env_overrides() {
+        let store = EnvironmentStore::new(None);
+        let mut vars = BTreeMap::new();
+        vars.insert("HORAI_ENV".into(), "docker".into());
+        vars.insert("HORAI_CONNECTION_MODE".into(), "docker".into());
+        vars.insert("HORAI_BIND_HOST".into(), "0.0.0.0".into());
+        vars.insert("HORAI_DDS_DATA_PORT".into(), "7401".into());
+        vars.insert("HORAI_MULTICAST_ENABLED".into(), "false".into());
+        vars.insert("POD_IP".into(), "10.42.0.21".into());
+
+        let state = store.load_with_vars(&vars).unwrap();
+        assert!(state.configured);
+        assert_eq!(state.profile.network.dds_data_port, Some(7401));
+        for expected in [
+            "environment",
+            "mode",
+            "network.bind_host",
+            "network.dds_data_port",
+            "network.multicast_enabled",
+            "network.k8s_pod_ip",
+            "network.advertised_address",
+        ] {
+            assert!(
+                state.locked_fields.iter().any(|f| f == expected),
+                "missing locked_field '{expected}' in {:?}",
+                state.locked_fields
+            );
+        }
     }
 }

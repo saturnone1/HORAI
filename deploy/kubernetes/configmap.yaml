@@ -18,6 +18,7 @@ data:
   HORAI_MULTICAST_ENABLED: "false"
   HORAI_DDS_DOMAIN: "0"
   HORAI_DDS_DISCOVERY: "unicast"
+  HORAI_DDS_DATA_PORT: "7401"
   HORAI_K8S_SERVICE_DNS: "horai-headless.default.svc.cluster.local"
   # Unicast initial peers using Headless Service DNS (works where multicast is blocked by CNI)
   HORAI_UNICAST_PEERS: "horai-0.horai-headless.default.svc.cluster.local:7400,horai-1.horai-headless.default.svc.cluster.local:7400"

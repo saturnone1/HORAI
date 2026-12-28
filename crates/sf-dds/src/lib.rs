@@ -57,6 +57,9 @@ pub struct DdsNetworkConfig {
     /// Optional explicit discovery port (`None` uses standard `7400 + 250 * domain` with fallback).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub discovery_port: Option<u16>,
+    /// Optional explicit UDP port for user data (`None` or `0` binds an ephemeral port).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_port: Option<u16>,
 }
 
 impl Default for DdsNetworkConfig {
@@ -69,6 +72,7 @@ impl Default for DdsNetworkConfig {
             unicast_peers: Vec::new(),
             local_only: false,
             discovery_port: None,
+            data_port: None,
         }
     }
 }
@@ -84,6 +88,7 @@ impl DdsNetworkConfig {
             unicast_peers: Vec::new(),
             local_only: true,
             discovery_port: None,
+            data_port: None,
         }
     }
 }
@@ -666,6 +671,7 @@ mod tests {
                 unicast_peers: vec![format!("127.0.0.1:{p2}")],
                 local_only: false,
                 discovery_port: Some(p1),
+                data_port: None,
             }),
         })
         .expect("open unicast-only writer");
@@ -683,6 +689,7 @@ mod tests {
                 unicast_peers: vec![format!("127.0.0.1:{p1}")],
                 local_only: false,
                 discovery_port: Some(p2),
+                data_port: None,
             }),
         })
         .expect("open unicast-only reader");

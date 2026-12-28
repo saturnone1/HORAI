@@ -116,43 +116,104 @@ svg { width: 1.05em; height: 1.05em; fill: none; stroke: currentColor; stroke-wi
 .brand-mark svg { width: 20px; height: 20px }
 .brand strong { font-size: 13.5px; font-weight: 700; letter-spacing: -0.02em }
 
-/* Always-visible Connection Mode & Environment Header Badge */
+/* Always-visible Connection Mode & Environment Header Badge (Compact Chip) */
 .env-badge {
-    display: inline-flex; align-items: center; gap: 6px;
-    padding: 4px 10px; border-radius: 999px; max-width: 310px;
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 4px 9px; border-radius: 999px; max-width: 145px; flex: none;
     background: var(--bg-2); color: var(--ink-2);
+    border: 1px solid var(--divider);
     font: 600 11px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     transition: background-color 150ms var(--ease), color 150ms var(--ease), transform 120ms var(--ease);
 }
 .env-badge:hover { background: var(--bg-3); color: var(--ink) }
 .env-badge:active { transform: scale(0.98) }
-.env-badge[data-configured="false"] { background: var(--warn-tint); color: var(--warn) }
 .env-badge span { overflow: hidden; text-overflow: ellipsis }
-.env-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--warn) }
+.env-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--rx) }
 .env-dot[data-state="configured"] { background: var(--rx); box-shadow: 0 0 6px var(--rx) }
+.env-dot[data-state="unconfigured"] { background: var(--ink-3) }
 
-/* Connection Mode & Environment Modal */
-.env-modal-card { max-width: 680px; width: min(680px, 95vw); max-height: 90vh; overflow-y: auto }
+/* Inline UDP Multicast Group input inside top command bar */
+.udp-mcast-inline {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 0 8px; height: 30px; border-radius: 7px;
+    background: var(--bg-2); border: 1px solid var(--divider);
+    font: 500 11.5px var(--mono); color: var(--ink-2);
+}
+.udp-mcast-inline span { font-size: 11px; color: var(--ink-3); font-family: var(--sans) }
+.udp-mcast-inline input {
+    width: 108px; background: transparent; border: 0; outline: none;
+    font: 12px var(--mono); color: var(--ink);
+}
+
+/* Connection Mode & Environment Modal (2-tier cards + collapsible advanced) */
+.env-modal-card { max-width: 640px; width: min(640px, 95vw); max-height: 90vh; overflow-y: auto }
 .env-overrides {
     padding: 7px 10px; border-radius: 7px; font: 500 11.5px var(--mono);
-    background: var(--tx-tint); color: var(--tx); margin-bottom: 10px; overflow-wrap: anywhere;
+    background: var(--tx-tint); color: var(--tx); margin-bottom: 4px; overflow-wrap: anywhere;
 }
-.env-top-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px }
-.env-preset-row { display: flex; gap: 6px; align-items: center }
-.env-preset-row .sel { flex: 1; max-width: none }
-.env-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px }
-.env-subsec { padding-top: 8px; border-top: 1px solid var(--divider) }
+.env-mode-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px }
+.env-mode-card {
+    display: flex; flex-direction: column; gap: 5px; text-align: left;
+    padding: 11px 13px; border-radius: 9px;
+    background: var(--bg-1); border: 1.5px solid var(--divider);
+    transition: border-color 140ms var(--ease), background-color 140ms var(--ease), transform 100ms var(--ease);
+}
+.env-mode-card:hover:not(:disabled) { border-color: var(--ink-3); background: var(--bg-3); transform: translateY(-1px) }
+.env-mode-card.active { border-color: var(--tx); background: var(--tx-tint) }
+.env-mode-card:disabled { opacity: 0.6; cursor: not-allowed }
+.env-card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px }
+.env-card-top strong { font-size: 13px; font-weight: 700; color: var(--ink) }
+.env-mode-card.active .env-card-top strong { color: var(--tx) }
+.env-card-tag {
+    font: 600 10.5px var(--mono); color: var(--ink-3);
+    background: var(--bg-2); padding: 2px 6px; border-radius: 5px;
+}
+.env-card-desc { font-size: 11.5px; color: var(--ink-2); line-height: 1.45 }
+
+.env-adv-fold { margin-top: 2px; background: var(--bg-1); border-style: solid }
+.env-adv-fold[open] { padding: 10px 12px }
+.env-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 8px }
+.env-subsec { padding-top: 10px; border-top: 1px solid var(--divider) }
 .env-field { display: flex; flex-direction: column; gap: 4px; min-width: 0 }
-.env-field span { font-size: 11px; font-weight: 600; color: var(--ink-3) }
-.env-field input, .env-field .sel {
-    width: 100%; max-width: none; background: var(--bg-2); border: 0; border-radius: 6px;
-    padding: 6px 9px; font: 12px var(--mono); color: var(--ink);
+.env-field-lbl { display: inline-flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; font-weight: 600; color: var(--ink-3) }
+.env-lock-badge {
+    font: 600 10px var(--mono); padding: 1px 6px; border-radius: 4px;
+    background: var(--warn-tint); color: var(--warn); white-space: nowrap;
 }
-.env-field input:focus, .env-field .sel:focus { background: var(--bg-3); outline: none }
+.env-field input, .env-field .sel {
+    width: 100%; max-width: none;
+    background: var(--bg-1); border: 1px solid var(--divider); border-radius: 6px;
+    padding: 6px 9px; font: 12px var(--mono); color: var(--ink);
+    transition: border-color 140ms var(--ease), background-color 140ms var(--ease);
+}
+.env-adv-fold .env-field input, .env-adv-fold .env-field .sel {
+    background: var(--bg-0); border: 1px solid var(--divider);
+}
+.env-field input:focus, .env-field .sel:focus {
+    border-color: var(--accent); background: var(--bg-0); outline: none;
+}
+.env-field input:disabled, .env-field .sel:disabled { opacity: 0.6; cursor: not-allowed }
 .env-span-2 { grid-column: span 2 }
 .env-check { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ink-2); cursor: pointer }
+.env-check input:disabled { cursor: not-allowed }
+
+.env-toast {
+    position: fixed; right: 16px; bottom: 38px; z-index: 140;
+    padding: 9px 14px; border-radius: 8px;
+    background: var(--bg-2); color: var(--rx);
+    border: 1px solid var(--rx); box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+    font: 600 12px var(--sans); animation: popIn 160ms var(--ease);
+}
+
+.tut-env-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 7px 11px; border-radius: 8px;
+    background: var(--bg-1); border: 1px solid var(--divider);
+    font-size: 12px; color: var(--ink-2); margin-bottom: 4px;
+}
+
 @media (max-width: 640px) {
-    .env-top-row, .env-grid { grid-template-columns: 1fr }
+    .env-mode-cards, .env-grid { grid-template-columns: 1fr }
     .env-span-2 { grid-column: span 1 }
 }
 
@@ -765,7 +826,15 @@ svg { width: 1.05em; height: 1.05em; fill: none; stroke: currentColor; stroke-wi
 .statusbar .right { margin-left: auto }
 .sb-field { color: var(--tx); font-weight: 500 }
 
-/* Responsive Narrow */
+/* Responsive Medium & Narrow Header Compression */
+@media (max-width: 1340px) {
+    .bezel { gap: 7px; padding: 6px 10px }
+    .bezel-telemetry { gap: 8px }
+    .bezel-telemetry .spark { display: none }
+}
+@media (max-width: 1140px) {
+    .bezel-telemetry { display: none }
+}
 @media (max-width: 960px) {
     html, body { height: auto; overflow: auto }
     .app { height: auto; min-height: 100dvh; grid-template-rows: auto auto auto }
@@ -773,9 +842,12 @@ svg { width: 1.05em; height: 1.05em; fill: none; stroke: currentColor; stroke-wi
     .pane-stream { min-width: 0; height: 52vh; min-height: 300px }
     .pane-right { width: 100%; min-width: 0; max-width: none }
     .split-v, .split-h, .spark, .statusbar .right { display: none }
-    .bezel-controls { flex-wrap: wrap; width: 100% }
-    .endpoint-group { flex: 1 1 100%; min-width: 0 }
-    .bezel-telemetry, .statusbar, .sc-controls { flex-wrap: wrap; white-space: normal }
+    .bezel { gap: 6px; padding: 6px 10px }
+    .bezel-controls { flex-wrap: wrap; gap: 6px; flex: 1 1 100% }
+    .endpoint-group { flex: 1 1 160px; min-width: 0 }
+    #samples-open > span:last-child, #opts-toggle > span:last-child { display: none }
+    .bezel-telemetry { display: none }
+    .statusbar, .sc-controls { flex-wrap: wrap; white-space: normal }
     .sc-controls { flex-basis: 100% }
     .statusbar { padding-block: 5px }
     .saved-chips, .chip, .chip span, .session-item, .transport-drawer, .tf, .sel, .sc-step-row input {
@@ -785,7 +857,6 @@ svg { width: 1.05em; height: 1.05em; fill: none; stroke: currentColor; stroke-wi
     .entry.selected .peer { display: block; grid-area: peer; white-space: normal; overflow-wrap: anywhere }
     .endpoint-bar { flex: 1; min-width: 0 }
     .endpoint-bar input { width: 100% }
-    .bezel-telemetry { margin-left: 0; width: 100%; padding-top: 4px }
     .stream-head { display: none }
     .entry-head {
         grid-template-columns: 3px 46px 1fr auto;

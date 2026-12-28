@@ -95,6 +95,10 @@ pub fn page() -> String {
                             <fieldset id="network" class="endpoint-bar">
                                 <input id="target-input" name="target" value="127.0.0.1:9000" aria-label=t("target") autocomplete="off" spellcheck="false"/>
                             </fieldset>
+                            <label id="udp-mcast-inline-wrap" class="udp-mcast-inline" hidden>
+                                <span data-i18n="udpMcastInlineLabel">{t("udpMcastInlineLabel")}</span>
+                                <input id="udp-mcast-inline" value="239.255.77.1" data-i18n-placeholder="udpMulticastPlaceholder" placeholder=t("udpMulticastPlaceholder") data-i18n-aria="udpMulticastGroup" aria-label=t("udpMulticastGroup") autocomplete="off" spellcheck="false"/>
+                            </label>
                         </div>
                     </fieldset>
 
@@ -286,6 +290,7 @@ pub fn page() -> String {
                         <input type="checkbox" id="dds-local-only" checked/>
                         <span data-i18n="ddsLocalOnlyLabel">{t("ddsLocalOnlyLabel")}</span>
                     </label>
+                    <p id="dds-local-only-hint" class="drawer-note" hidden></p>
                     <div class="dds-doc-bar">
                         <label class="btn-soft compact file-btn">
                             <span data-i18n="ddsDocQosBtn">{t("ddsDocQosBtn")}</span>
@@ -667,7 +672,7 @@ pub fn page() -> String {
             </div>
         </div>
 
-        <!-- Connection Mode & Multi-Environment Network Setup Modal -->
+        <!-- Connection Mode & Multi-Environment Network Setup Modal (2-Tier: Cards + Collapsible Advanced) -->
         <div id="env-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="env-modal-title" hidden>
             <form id="env-form" class="modal-card modal-wide env-modal-card" novalidate>
                 <div class="modal-head">
@@ -678,121 +683,124 @@ pub fn page() -> String {
                 <p class="modal-desc" data-i18n="envModalDesc">{t("envModalDesc")}</p>
                 <div id="env-overrides-banner" class="env-overrides" hidden></div>
 
-                <div class="env-top-row">
-                    <label class="env-field">
-                        <span data-i18n="envModeLabel">{t("envModeLabel")}</span>
-                        <select id="env-mode-select" class="sel">
-                            <option value="local" data-i18n="envModeLocal">{t("envModeLocal")}</option>
-                            <option value="lan" data-i18n="envModeLan">{t("envModeLan")}</option>
-                            <option value="docker" data-i18n="envModeDocker">{t("envModeDocker")}</option>
-                            <option value="kubernetes" data-i18n="envModeKubernetes">{t("envModeKubernetes")}</option>
-                            <option value="custom" data-i18n="envModeCustom">{t("envModeCustom")}</option>
-                        </select>
-                    </label>
-                    <label class="env-field">
-                        <span data-i18n="envTargetLabel">{t("envTargetLabel")}</span>
-                        <select id="env-target-select" class="sel">
-                            <option value="linux">"Linux"</option>
-                            <option value="windows">"Windows"</option>
-                            <option value="macos">"macOS"</option>
-                            <option value="docker">"Docker"</option>
-                            <option value="kubernetes">"Kubernetes"</option>
-                        </select>
-                    </label>
-                    <label class="env-field env-preset-field">
-                        <span data-i18n="envPresetLabel">{t("envPresetLabel")}</span>
-                        <div class="env-preset-row">
-                            <select id="env-preset-select" class="sel"></select>
-                            <button type="button" id="env-preset-apply" class="btn-soft compact" data-i18n="envPresetApply">{t("envPresetApply")}</button>
+                <input type="hidden" id="env-mode-select" value="local"/>
+                <div class="env-mode-cards" id="env-mode-cards" role="radiogroup" data-i18n-aria="envModeLabel" aria-label=t("envModeLabel")>
+                    <button type="button" class="env-mode-card active" data-env-mode="local" role="radio" aria-checked="true">
+                        <div class="env-card-top">
+                            <strong data-i18n="envCardLocalTitle">{t("envCardLocalTitle")}</strong>
+                            <span class="env-card-tag">"127.0.0.1"</span>
                         </div>
-                    </label>
+                        <span class="env-card-desc" data-i18n="envCardLocalDesc">{t("envCardLocalDesc")}</span>
+                    </button>
+                    <button type="button" class="env-mode-card" data-env-mode="lan" role="radio" aria-checked="false">
+                        <div class="env-card-top">
+                            <strong data-i18n="envCardLanTitle">{t("envCardLanTitle")}</strong>
+                            <span class="env-card-tag">"LAN · Multicast"</span>
+                        </div>
+                        <span class="env-card-desc" data-i18n="envCardLanDesc">{t("envCardLanDesc")}</span>
+                    </button>
+                    <button type="button" class="env-mode-card" data-env-mode="docker" role="radio" aria-checked="false">
+                        <div class="env-card-top">
+                            <strong data-i18n="envCardDockerTitle">{t("envCardDockerTitle")}</strong>
+                            <span class="env-card-tag">"Bridge / Host"</span>
+                        </div>
+                        <span class="env-card-desc" data-i18n="envCardDockerDesc">{t("envCardDockerDesc")}</span>
+                    </button>
+                    <button type="button" class="env-mode-card" data-env-mode="kubernetes" role="radio" aria-checked="false">
+                        <div class="env-card-top">
+                            <strong data-i18n="envCardK8sTitle">{t("envCardK8sTitle")}</strong>
+                            <span class="env-card-tag">"Pod · Headless DNS"</span>
+                        </div>
+                        <span class="env-card-desc" data-i18n="envCardK8sDesc">{t("envCardK8sDesc")}</span>
+                    </button>
                 </div>
 
-                <div class="env-grid">
-                    <label class="env-field">
-                        <span data-i18n="envDefaultTransport">{t("envDefaultTransport")}</span>
-                        <select id="env-transport-select" class="sel">
-                            <option value="tcp">"TCP"</option>
-                            <option value="udp">"UDP"</option>
-                            <option value="dds">"DDS"</option>
-                        </select>
-                    </label>
-                    <label class="env-field">
-                        <span data-i18n="envInterface">{t("envInterface")}</span>
-                        <input id="env-interface" list="env-interface-list" placeholder="127.0.0.1 / 0.0.0.0 / eth0" autocomplete="off" spellcheck="false"/>
-                        <datalist id="env-interface-list"></datalist>
-                    </label>
-                    <label class="env-field">
-                        <span data-i18n="envBindHost">{t("envBindHost")}</span>
-                        <input id="env-bind-host" value="127.0.0.1" autocomplete="off" spellcheck="false"/>
-                    </label>
-                    <label class="env-field">
-                        <span data-i18n="envBindPort">{t("envBindPort")}</span>
-                        <input id="env-bind-port" type="number" min="0" max="65535" value="0"/>
-                    </label>
-                    <label class="env-field">
-                        <span data-i18n="envTargetHost">{t("envTargetHost")}</span>
-                        <input id="env-target-host" value="127.0.0.1" autocomplete="off" spellcheck="false"/>
-                    </label>
-                    <label class="env-field">
-                        <span data-i18n="envTargetPort">{t("envTargetPort")}</span>
-                        <input id="env-target-port" type="number" min="1" max="65535" value="9000"/>
-                    </label>
-                    <label class="env-field">
-                        <span data-i18n="envAdvertisedAddr">{t("envAdvertisedAddr")}</span>
-                        <input id="env-advertised-addr" placeholder="e.g. 192.168.1.10 / pod IP" autocomplete="off" spellcheck="false"/>
-                    </label>
-                    <label class="env-field">
-                        <span data-i18n="envMulticastGroup">{t("envMulticastGroup")}</span>
-                        <input id="env-multicast-group" value="239.255.0.1" placeholder="239.255.0.1" autocomplete="off" spellcheck="false"/>
-                    </label>
-                    <label class="env-field">
-                        <span data-i18n="envDdsDiscovery">{t("envDdsDiscovery")}</span>
-                        <select id="env-dds-discovery" class="sel">
-                            <option value="local_only" data-i18n="envDdsDiscLocal">{t("envDdsDiscLocal")}</option>
-                            <option value="auto" data-i18n="envDdsDiscAuto">{t("envDdsDiscAuto")}</option>
-                            <option value="multicast" data-i18n="envDdsDiscMulticast">{t("envDdsDiscMulticast")}</option>
-                            <option value="unicast" data-i18n="envDdsDiscUnicast">{t("envDdsDiscUnicast")}</option>
-                        </select>
-                    </label>
-                    <label class="env-field">
-                        <span data-i18n="envDdsDomain">{t("envDdsDomain")}</span>
-                        <input id="env-dds-domain" type="number" min="0" max="232" value="0"/>
-                    </label>
-                    <label class="env-field env-span-2">
-                        <span data-i18n="envUnicastPeers">{t("envUnicastPeers")}</span>
-                        <input id="env-unicast-peers" placeholder="e.g. 10.42.0.12:7400, horai-0.horai-headless.default.svc.cluster.local:7400" autocomplete="off" spellcheck="false"/>
-                    </label>
-                    <label class="env-check env-span-2">
-                        <input type="checkbox" id="env-multicast-enabled" checked/>
-                        <span data-i18n="envMulticastEnabled">{t("envMulticastEnabled")}</span>
-                    </label>
-                </div>
+                <details id="env-adv-fold" class="adv-fold env-adv-fold">
+                    <summary>
+                        <span data-i18n="envAdvToggle">{t("envAdvToggle")}</span>
+                        <span id="env-adv-summary" class="adv-sum"></span>
+                    </summary>
 
-                <div id="env-docker-sec" class="env-grid env-subsec" hidden>
-                    <label class="env-field env-span-2">
-                        <span data-i18n="envDockerNetMode">{t("envDockerNetMode")}</span>
-                        <select id="env-docker-network" class="sel">
-                            <option value="bridge" data-i18n="envDockerBridge">{t("envDockerBridge")}</option>
-                            <option value="host" data-i18n="envDockerHost">{t("envDockerHost")}</option>
-                        </select>
-                    </label>
-                </div>
+                    <div class="env-grid">
+                        <label class="env-field" data-env-field="environment">
+                            <span class="env-field-lbl"><span data-i18n="envTargetLabel">{t("envTargetLabel")}</span></span>
+                            <select id="env-target-select" class="sel">
+                                <option value="linux">"Linux"</option>
+                                <option value="windows">"Windows"</option>
+                                <option value="macos">"macOS"</option>
+                                <option value="docker">"Docker"</option>
+                                <option value="kubernetes">"Kubernetes"</option>
+                            </select>
+                        </label>
+                        <label class="env-field" data-env-field="network.interface">
+                            <span class="env-field-lbl"><span data-i18n="envInterface">{t("envInterface")}</span></span>
+                            <input id="env-interface" list="env-interface-list" data-i18n-placeholder="envInterfacePlaceholder" placeholder=t("envInterfacePlaceholder") autocomplete="off" spellcheck="false"/>
+                            <datalist id="env-interface-list"></datalist>
+                        </label>
+                        <label class="env-field" data-env-field="network.bind_host">
+                            <span class="env-field-lbl"><span data-i18n="envBindHost">{t("envBindHost")}</span></span>
+                            <input id="env-bind-host" value="127.0.0.1" autocomplete="off" spellcheck="false"/>
+                        </label>
+                        <label class="env-field" data-env-field="network.bind_port">
+                            <span class="env-field-lbl"><span data-i18n="envBindPort">{t("envBindPort")}</span></span>
+                            <input id="env-bind-port" type="number" min="0" max="65535" value="0"/>
+                        </label>
+                        <label class="env-field" data-env-field="network.advertised_address">
+                            <span class="env-field-lbl"><span data-i18n="envAdvertisedAddr">{t("envAdvertisedAddr")}</span></span>
+                            <input id="env-advertised-addr" data-i18n-placeholder="envAdvertisedPlaceholder" placeholder=t("envAdvertisedPlaceholder") autocomplete="off" spellcheck="false"/>
+                        </label>
+                        <label class="env-field" data-env-field="network.multicast_group">
+                            <span class="env-field-lbl"><span data-i18n="envMulticastGroup">{t("envMulticastGroup")}</span></span>
+                            <input id="env-multicast-group" value="239.255.0.1" data-i18n-placeholder="envMulticastGroupPlaceholder" placeholder=t("envMulticastGroupPlaceholder") autocomplete="off" spellcheck="false"/>
+                        </label>
+                        <label class="env-field" data-env-field="network.dds_discovery">
+                            <span class="env-field-lbl"><span data-i18n="envDdsDiscovery">{t("envDdsDiscovery")}</span></span>
+                            <select id="env-dds-discovery" class="sel">
+                                <option value="local_only" data-i18n="envDdsDiscLocal">{t("envDdsDiscLocal")}</option>
+                                <option value="auto" data-i18n="envDdsDiscAuto">{t("envDdsDiscAuto")}</option>
+                                <option value="multicast" data-i18n="envDdsDiscMulticast">{t("envDdsDiscMulticast")}</option>
+                                <option value="unicast" data-i18n="envDdsDiscUnicast">{t("envDdsDiscUnicast")}</option>
+                            </select>
+                        </label>
+                        <label class="env-field" data-env-field="network.dds_data_port">
+                            <span class="env-field-lbl"><span data-i18n="envDdsDataPort">{t("envDdsDataPort")}</span></span>
+                            <input id="env-dds-data-port" type="number" min="0" max="65535" data-i18n-placeholder="envDdsDataPortPlaceholder" placeholder=t("envDdsDataPortPlaceholder")/>
+                        </label>
+                        <label class="env-field env-span-2" data-env-field="network.unicast_peers">
+                            <span class="env-field-lbl"><span data-i18n="envUnicastPeers">{t("envUnicastPeers")}</span></span>
+                            <input id="env-unicast-peers" data-i18n-placeholder="envUnicastPeersPlaceholder" placeholder=t("envUnicastPeersPlaceholder") autocomplete="off" spellcheck="false"/>
+                        </label>
+                        <label class="env-check env-span-2" data-env-field="network.multicast_enabled">
+                            <input type="checkbox" id="env-multicast-enabled" checked/>
+                            <span class="env-field-lbl"><span data-i18n="envMulticastEnabled">{t("envMulticastEnabled")}</span></span>
+                        </label>
+                    </div>
 
-                <div id="env-k8s-sec" class="env-grid env-subsec" hidden>
-                    <label class="env-field">
-                        <span data-i18n="envK8sNamespace">{t("envK8sNamespace")}</span>
-                        <input id="env-k8s-namespace" placeholder="default" autocomplete="off" spellcheck="false"/>
-                    </label>
-                    <label class="env-field">
-                        <span data-i18n="envK8sPodIp">{t("envK8sPodIp")}</span>
-                        <input id="env-k8s-pod-ip" placeholder="10.42.0.10" autocomplete="off" spellcheck="false"/>
-                    </label>
-                    <label class="env-field env-span-2">
-                        <span data-i18n="envK8sServiceDns">{t("envK8sServiceDns")}</span>
-                        <input id="env-k8s-service-dns" placeholder="horai-headless.default.svc.cluster.local" autocomplete="off" spellcheck="false"/>
-                    </label>
-                </div>
+                    <div id="env-docker-sec" class="env-grid env-subsec" hidden>
+                        <label class="env-field env-span-2" data-env-field="network.docker_network_mode">
+                            <span class="env-field-lbl"><span data-i18n="envDockerNetMode">{t("envDockerNetMode")}</span></span>
+                            <select id="env-docker-network" class="sel">
+                                <option value="bridge" data-i18n="envDockerBridge">{t("envDockerBridge")}</option>
+                                <option value="host" data-i18n="envDockerHost">{t("envDockerHost")}</option>
+                            </select>
+                        </label>
+                    </div>
+
+                    <div id="env-k8s-sec" class="env-grid env-subsec" hidden>
+                        <label class="env-field" data-env-field="network.k8s_namespace">
+                            <span class="env-field-lbl"><span data-i18n="envK8sNamespace">{t("envK8sNamespace")}</span></span>
+                            <input id="env-k8s-namespace" data-i18n-placeholder="envK8sNamespacePlaceholder" placeholder=t("envK8sNamespacePlaceholder") autocomplete="off" spellcheck="false"/>
+                        </label>
+                        <label class="env-field" data-env-field="network.k8s_pod_ip">
+                            <span class="env-field-lbl"><span data-i18n="envK8sPodIp">{t("envK8sPodIp")}</span></span>
+                            <input id="env-k8s-pod-ip" data-i18n-placeholder="envK8sPodIpPlaceholder" placeholder=t("envK8sPodIpPlaceholder") autocomplete="off" spellcheck="false"/>
+                        </label>
+                        <label class="env-field env-span-2" data-env-field="network.k8s_service_dns">
+                            <span class="env-field-lbl"><span data-i18n="envK8sServiceDns">{t("envK8sServiceDns")}</span></span>
+                            <input id="env-k8s-service-dns" data-i18n-placeholder="envK8sServiceDnsPlaceholder" placeholder=t("envK8sServiceDnsPlaceholder") autocomplete="off" spellcheck="false"/>
+                        </label>
+                    </div>
+                </details>
 
                 <p id="env-modal-error" class="field-error" hidden></p>
 
@@ -802,6 +810,8 @@ pub fn page() -> String {
                 </div>
             </form>
         </div>
+
+        <div id="env-toast" class="env-toast" role="status" aria-live="polite" hidden></div>
 
         <!-- Unified Tutorial & Help Modal (First-Visit & Help Button) -->
         <div id="tut-welcome-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="tut-welcome-title" hidden>
@@ -815,6 +825,10 @@ pub fn page() -> String {
                     <button type="button" id="tut-welcome-close" class="tour-x" data-i18n-aria="dismiss" aria-label=t("dismiss") inner_html=CLOSE></button>
                 </div>
                 <div id="tut-pane-tour" class="tut-pane">
+                    <div id="tut-env-bar" class="tut-env-bar">
+                        <span id="tut-env-summary"></span>
+                        <button type="button" id="tut-env-change" class="btn-soft compact" data-i18n="tutEnvChangeBtn">{t("tutEnvChangeBtn")}</button>
+                    </div>
                     <p class="modal-desc" data-i18n="tutWelcomeDesc">{t("tutWelcomeDesc")}</p>
                     <div class="tut-pick-grid">
                         <button type="button" class="tut-pick-card" data-tut-pick="tcp">

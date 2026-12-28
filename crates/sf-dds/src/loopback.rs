@@ -221,7 +221,10 @@ impl Sockets {
             None => UdpSocket::bind((bind_ip, 0))?,
         };
 
-        let data = UdpSocket::bind((bind_ip, 0))?;
+        let data = match cfg.data_port {
+            Some(port) if port > 0 => open_reusable_udp(SocketAddr::from((bind_ip, port)))?,
+            _ => UdpSocket::bind((bind_ip, 0))?,
+        };
 
         for socket in group.iter().chain([&discovery, &data]) {
             socket.set_nonblocking(true)?;
@@ -269,6 +272,43 @@ fn resolve_unicast_peers(peers: &[String]) -> Vec<Locator> {
     locators
 }
 
+/// Queries the OS routing table for a non-loopback IPv4 address without sending packets.
+pub(crate) fn detect_non_loopback_ipv4() -> Option<Ipv4Addr> {
+    let probe = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    for target in [
+        SocketAddr::from((Ipv4Addr::new(8, 8, 8, 8), 80)),
+        SocketAddr::from((Ipv4Addr::new(192, 0, 2, 1), 80)),
+        SocketAddr::from((Ipv4Addr::new(10, 255, 255, 1), 80)),
+    ] {
+        if probe.connect(target).is_ok() {
+            if let Ok(SocketAddr::V4(local)) = probe.local_addr() {
+                let ip = *local.ip();
+                if !ip.is_loopback() && !ip.is_unspecified() {
+                    return Some(ip);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn resolve_advertised_ip_with<F: FnOnce() -> Option<Ipv4Addr>>(
+    cfg: &DdsNetworkConfig,
+    detect_lan_ip: F,
+) -> Ipv4Addr {
+    if cfg.local_only {
+        Ipv4Addr::LOCALHOST
+    } else if let Some(ip) = cfg.advertised_ip {
+        ip
+    } else if !cfg.bind_ip.is_unspecified() {
+        cfg.bind_ip
+    } else {
+        detect_lan_ip()
+            .filter(|ip| !ip.is_loopback() && !ip.is_unspecified())
+            .unwrap_or(Ipv4Addr::LOCALHOST)
+    }
+}
+
 pub(crate) struct Loopback;
 
 impl TransportParticipantFactory for Loopback {
@@ -286,17 +326,7 @@ impl TransportParticipantFactory for Loopback {
             .unwrap_or_else(DdsNetworkConfig::loopback);
 
         let sockets = Sockets::open(domain_id, &cfg).expect("rtps sockets");
-        let advertised_ip = if cfg.local_only {
-            Ipv4Addr::LOCALHOST
-        } else {
-            cfg.advertised_ip.unwrap_or_else(|| {
-                if cfg.bind_ip.is_unspecified() {
-                    Ipv4Addr::LOCALHOST
-                } else {
-                    cfg.bind_ip
-                }
-            })
-        };
+        let advertised_ip = resolve_advertised_ip_with(&cfg, detect_non_loopback_ipv4);
 
         let make_locator = |socket: &UdpSocket| {
             let port = socket.local_addr().map_or(0, |a| a.port());
@@ -682,5 +712,66 @@ impl TransportStatefulReader for StatefulReader {
     }
     async fn remove_matched_writer(&mut self, writer: Guid) {
         self.rtps.lock().await.delete_matched_writer(writer);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lan_mode_advertised_ip_prefers_detected_non_loopback_ipv4() {
+        let lan_cfg = DdsNetworkConfig {
+            bind_ip: Ipv4Addr::UNSPECIFIED,
+            advertised_ip: None,
+            local_only: false,
+            ..DdsNetworkConfig::default()
+        };
+        let detected = Ipv4Addr::new(192, 168, 10, 42);
+        assert_eq!(
+            resolve_advertised_ip_with(&lan_cfg, || Some(detected)),
+            detected
+        );
+        // Falls back to localhost only when no non-loopback interface can be detected.
+        assert_eq!(
+            resolve_advertised_ip_with(&lan_cfg, || None),
+            Ipv4Addr::LOCALHOST
+        );
+        // Local-only always advertises 127.0.0.1 even if a LAN IP is detected.
+        let local_cfg = DdsNetworkConfig::loopback();
+        assert_eq!(
+            resolve_advertised_ip_with(&local_cfg, || Some(detected)),
+            Ipv4Addr::LOCALHOST
+        );
+        // Explicit advertised_ip wins over auto-detection.
+        let explicit = DdsNetworkConfig {
+            bind_ip: Ipv4Addr::UNSPECIFIED,
+            advertised_ip: Some(Ipv4Addr::new(10, 42, 0, 9)),
+            local_only: false,
+            ..DdsNetworkConfig::default()
+        };
+        assert_eq!(
+            resolve_advertised_ip_with(&explicit, || Some(detected)),
+            Ipv4Addr::new(10, 42, 0, 9)
+        );
+    }
+
+    #[test]
+    fn explicit_data_port_binds_requested_udp_port() {
+        // Probe a free port first, then release and bind via Sockets::open.
+        let free = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+
+        let cfg = DdsNetworkConfig {
+            bind_ip: Ipv4Addr::LOCALHOST,
+            multicast_enabled: false,
+            local_only: false,
+            discovery_port: Some(0),
+            data_port: Some(port),
+            ..DdsNetworkConfig::default()
+        };
+        let sockets = Sockets::open(0, &cfg).expect("open RTPS sockets with fixed data_port");
+        assert_eq!(sockets.data.local_addr().unwrap().port(), port);
     }
 }

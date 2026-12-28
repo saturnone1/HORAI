@@ -1662,12 +1662,15 @@ fn environment_profile_api_healthz_and_ui_badge_work() {
         .iter()
         .any(|c| c == "environment.profile"));
 
-    // SSR page includes always-visible header badge, setup modal, and /env.js
+    // SSR page includes always-visible header badge, 2-tier setup modal, and /env.js
     let page = server.with_headers("GET", "/", &format!("Host: {}\r\n", server.address), "");
     assert_eq!(page.status, 200);
     assert!(page.body.contains("id=\"env-badge\""));
     assert!(page.body.contains("id=\"env-modal\""));
+    assert!(page.body.contains("id=\"env-mode-cards\""));
+    assert!(page.body.contains("id=\"env-adv-fold\""));
     assert!(page.body.contains("id=\"opts-open-env\""));
+    assert!(!page.body.contains("id=\"env-preset-select\""));
     assert!(page.body.contains("/env.js"));
 
     let env_js = server.with_headers(
@@ -1678,6 +1681,85 @@ fn environment_profile_api_healthz_and_ui_badge_work() {
     );
     assert_eq!(env_js.status, 200);
     assert!(env_js.body.contains("window.HORAI_ENV"));
+    assert!(sjson["locked_fields"].is_array());
+}
+
+#[test]
+fn tcp_and_udp_sessions_accept_dns_hostnames_and_resolve_ipv4_first() {
+    let server = Server::start();
+
+    // Start a real TCP server on 127.0.0.1:0, then connect via DNS hostname `localhost:<port>`.
+    let tcp_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let tcp_port = tcp_listener.local_addr().unwrap().port();
+    let (accepted_tx, accepted_rx) = std::sync::mpsc::channel();
+    let accept_thread = std::thread::spawn(move || {
+        if let Ok((stream, _)) = tcp_listener.accept() {
+            let _ = accepted_tx.send(stream);
+        }
+    });
+
+    let tcp_res = server.call(
+        "POST",
+        "/sessions",
+        &json!({
+            "transport": "tcp",
+            "role": "client",
+            "target": format!("localhost:{tcp_port}"),
+            "framing": "lf"
+        })
+        .to_string(),
+    );
+    assert_eq!(tcp_res.status, 201, "{}", tcp_res.body);
+    let tcp_id = tcp_res.json()["id"].as_str().unwrap().to_owned();
+    let _kept_alive = accepted_rx.recv_timeout(std::time::Duration::from_secs(2));
+    let _ = accept_thread.join();
+    server.call("DELETE", &format!("/sessions/{tcp_id}"), "");
+
+    // UDP session using DNS hostname `localhost:<port>`.
+    let udp_peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let udp_port = udp_peer.local_addr().unwrap().port();
+    let udp_res = server.call(
+        "POST",
+        "/sessions",
+        &json!({
+            "transport": "udp",
+            "bind": "localhost:0",
+            "target": format!("localhost:{udp_port}")
+        })
+        .to_string(),
+    );
+    assert_eq!(udp_res.status, 201, "{}", udp_res.body);
+    let udp_id = udp_res.json()["id"].as_str().unwrap().to_owned();
+    server.call("DELETE", &format!("/sessions/{udp_id}"), "");
+
+    // Docker / K8s DNS hostnames pass syntax validation (never rejected as invalid socket address syntax)
+    // and fail cleanly during DNS resolution if unreachable.
+    let k8s_dns = server.call(
+        "POST",
+        "/sessions",
+        &json!({
+            "transport": "tcp",
+            "role": "client",
+            "target": "horai-headless.nonexistent.invalid:9000",
+            "framing": "lf"
+        })
+        .to_string(),
+    );
+    assert_ne!(k8s_dns.status, 201);
+    assert!(
+        !k8s_dns.body.contains("invalid socket address syntax"),
+        "DNS hostname should not fail syntax validation: {}",
+        k8s_dns.body
+    );
+
+    // Invalid endpoint without port is still rejected as 400 invalid_profile on field `target`.
+    let (code, err_code, err_json) = server.error(
+        "POST",
+        "/sessions",
+        &json!({"transport": "tcp", "role": "client", "target": "not a host"}).to_string(),
+    );
+    assert_eq!((code, err_code.as_str()), (400, "invalid_profile"));
+    assert_eq!(err_json["field"].as_str(), Some("target"));
 }
 
 #[test]

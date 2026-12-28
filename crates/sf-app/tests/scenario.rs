@@ -17,8 +17,8 @@ const WAIT: Duration = Duration::from_secs(20);
 fn open(manager: &SessionManager, peer: &UdpSocket) -> SessionHandle {
     manager
         .open(Profile::Udp {
-            bind: "127.0.0.1:0".parse().unwrap(),
-            target: peer.local_addr().unwrap(),
+            bind: "127.0.0.1:0".into(),
+            target: peer.local_addr().unwrap().to_string(),
             multicast: vec![],
             interface: None,
             broadcast: false,

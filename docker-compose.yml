@@ -1,0 +1,70 @@
+# HORAI Docker Compose templates:
+#   Bridge mode (default, works on Linux / Windows / macOS Docker Desktop):
+#     docker compose up --build horai-bridge
+#   Host network mode (Linux, native UDP/RTPS multicast discovery):
+#     docker compose --profile host up --build horai-host
+
+services:
+  horai-bridge:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: horai:local
+    container_name: horai-bridge
+    ports:
+      - "3210:3210/tcp"
+      - "9000:9000/tcp"
+      - "9000:9000/udp"
+      - "7400:7400/udp"
+    environment:
+      HORAI_ENV: docker
+      HORAI_CONNECTION_MODE: docker
+      HORAI_ADDR: 0.0.0.0:3210
+      HORAI_ALLOW_REMOTE: "1"
+      HORAI_ALLOWED_HOSTS: "*"
+      HORAI_DOCKER_NETWORK: bridge
+      HORAI_BIND_HOST: 0.0.0.0
+      HORAI_BIND_PORT: "9000"
+      HORAI_TARGET_HOST: host.docker.internal
+      HORAI_TARGET_PORT: "9000"
+      HORAI_ADVERTISED_ADDR: ${HORAI_ADVERTISED_ADDR:-127.0.0.1}
+      HORAI_MULTICAST_ENABLED: "false"
+      HORAI_DDS_DISCOVERY: unicast
+      HORAI_UNICAST_PEERS: ${HORAI_UNICAST_PEERS:-host.docker.internal:7400}
+      HORAI_DATA_DIR: /data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - horai-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3210/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+
+  horai-host:
+    profiles: ["host"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: horai:local
+    container_name: horai-host
+    network_mode: host
+    environment:
+      HORAI_ENV: docker
+      HORAI_CONNECTION_MODE: docker
+      HORAI_ADDR: 0.0.0.0:3210
+      HORAI_ALLOW_REMOTE: "1"
+      HORAI_ALLOWED_HOSTS: "*"
+      HORAI_DOCKER_NETWORK: host
+      HORAI_BIND_HOST: 0.0.0.0
+      HORAI_BIND_PORT: "9000"
+      HORAI_MULTICAST_ENABLED: "true"
+      HORAI_MULTICAST_GROUP: 239.255.0.1
+      HORAI_DDS_DISCOVERY: multicast
+      HORAI_DATA_DIR: /data
+    volumes:
+      - horai-data:/data
+
+volumes:
+  horai-data:

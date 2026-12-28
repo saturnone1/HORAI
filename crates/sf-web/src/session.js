@@ -138,6 +138,7 @@ async function loadInterfaces() {
     try {
         interfaces = (await api("GET", "/interfaces")).filter(i => !i.is_ipv6);
         renderAdapterSelect();
+        window.HORAI_ENV?.populateInterfaceList?.(interfaces);
     } catch {}
 }
 
@@ -2054,6 +2055,7 @@ document.addEventListener("keydown", e => {
         }
     }
     if (e.key === "Escape") {
+        if (!byId("env-modal").hidden) { window.HORAI_ENV?.closeModal(true); return; }
         if (!byId("broadcast-modal").hidden) { closeBroadcastConfirm(); return; }
         if (!byId("opts-drawer").hidden) { setOptsOpen(false); byId("opts-toggle").focus(); return; }
         if (!byId("samples-drawer").hidden) { window.HORAI_SAMPLES.closeDrawer(); byId("samples-open").focus(); return; }
@@ -2202,6 +2204,7 @@ async function init() {
         window.HORAI_SAMPLES.refresh(),
         moveLocalScenarios().catch(() => {}).then(() => loadScenarios()).catch(() => {}),
     ]);
+    await window.HORAI_ENV.init(interfaces);
     await resumeSession();
     window.HORAI_TUTORIAL.init();
     requestAnimationFrame(updateAllSegThumbs);

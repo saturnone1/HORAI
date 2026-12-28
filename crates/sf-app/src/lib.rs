@@ -2,6 +2,7 @@
 pub mod dds_schema;
 mod dds_xml;
 pub mod dissect;
+pub mod env_profile;
 pub mod export;
 pub mod filter;
 pub mod firewall;
@@ -13,7 +14,9 @@ pub mod scenario;
 pub mod store;
 mod topics;
 
-pub use topics::{Direction, DocumentRef, TopicChoice, TopicsProfile, TopicsView};
+pub use topics::{
+    DdsNetworkSettings, Direction, DocumentRef, TopicChoice, TopicsProfile, TopicsView,
+};
 
 use serde::{ser::SerializeStruct, Deserialize, Deserializer, Serialize, Serializer};
 use sf_core::{
@@ -117,6 +120,9 @@ pub enum Profile {
         /// `Library::Profile` for the writer and the reader instead of the QoS in the XML.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         qos: Option<String>,
+        /// Optional environment-specific RTPS network transport settings.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        network: Option<DdsNetworkSettings>,
     },
     /// DDS by topic: `"transport": "dds"` with `topics`. The session creates the participant,
     /// writers and readers it needs.
@@ -210,9 +216,18 @@ impl Profile {
                 Ok(())
             }
             Self::Dds {
-                xml, xml_content, ..
-            } if xml.is_some() == xml_content.is_some() => {
-                error("xml", "give either xml or xml_content".into())
+                xml,
+                xml_content,
+                network,
+                ..
+            } => {
+                if xml.is_some() == xml_content.is_some() {
+                    return error("xml", "give either xml or xml_content".into());
+                }
+                if let Some(network) = network {
+                    network.check()?;
+                }
+                Ok(())
             }
             Self::DdsTopics(profile) => profile.check(),
             _ => Ok(()),
@@ -283,6 +298,7 @@ impl Profile {
                 writer,
                 reader,
                 qos,
+                network,
             } => {
                 let source = dds_xml::Source::prepare(
                     xml.as_deref(),
@@ -294,6 +310,10 @@ impl Profile {
                         reader: reader.trim(),
                     },
                 )?;
+                let network = network
+                    .as_ref()
+                    .map(|n| n.to_dds_config(false))
+                    .transpose()?;
                 let config = DdsConfig {
                     xml_path: source.path().into(),
                     participant: source.participant(participant),
@@ -307,6 +327,7 @@ impl Profile {
                     } else {
                         vec![reader]
                     },
+                    network,
                 };
                 Box::new(DdsTransport::open(config)?)
             }

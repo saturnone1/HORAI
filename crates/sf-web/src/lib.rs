@@ -15,10 +15,11 @@ use axum::{
     middleware,
     response::Html,
     routing::get,
-    Router,
+    Json, Router,
 };
 use config::Config;
 use error::ApiError;
+use serde_json::json;
 use std::{io, net::SocketAddr, sync::OnceLock};
 
 const CSP: &str = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'";
@@ -36,17 +37,32 @@ pub async fn serve(config: Config) -> io::Result<()> {
     let address = listener.local_addr()?;
     println!("HORAI http://{address}");
     println!("API token: {}", config.token_note);
-    let api = Api::new(config.scenarios);
-    axum::serve(listener, app(address, config.token, api)).await
+    let api = Api::with_paths(config.scenarios, config.environment);
+    axum::serve(
+        listener,
+        app_with_hosts(address, config.token, config.allowed_hosts, api),
+    )
+    .await
 }
 
 /// `address` is the one clients connect to; `token` is asked from callers without a browser.
 pub fn app(address: SocketAddr, token: Option<String>, api: Api) -> Router {
-    let access = Access::new(address, token);
+    app_with_hosts(address, token, Vec::new(), api)
+}
+
+/// Same as [`app`], with optional extra allowed `Host` headers (e.g. Docker / Kubernetes).
+pub fn app_with_hosts(
+    address: SocketAddr,
+    token: Option<String>,
+    allowed_hosts: Vec<String>,
+    api: Api,
+) -> Router {
+    let access = Access::with_hosts(address, token, allowed_hosts);
+    let health_api = api.clone();
     let file = |kind: &'static str, content: &'static str| {
         get(move || async move { ([(header::CONTENT_TYPE, kind)], content) })
     };
-    Router::new()
+    let protected = Router::new()
         .route(
             "/",
             get(|| async { ([(header::CONTENT_SECURITY_POLICY, CSP)], Html(view::page())) }),
@@ -62,6 +78,7 @@ pub fn app(address: SocketAddr, token: Option<String>, api: Api) -> Router {
         )
         .route("/i18n-data.js", file("text/javascript", i18n_data_js()))
         .route("/i18n.js", file("text/javascript", include_str!("i18n.js")))
+        .route("/env.js", file("text/javascript", include_str!("env.js")))
         .route("/dds.js", file("text/javascript", include_str!("dds.js")))
         .route(
             "/samples.js",
@@ -84,5 +101,22 @@ pub fn app(address: SocketAddr, token: Option<String>, api: Api) -> Router {
         )
         .fallback(|uri: Uri| async move { ApiError::not_found("page", uri.path()) })
         .layer(middleware::from_fn_with_state(access, access::local_host))
-        .layer(middleware::from_fn(body::read_rest))
+        .layer(middleware::from_fn(body::read_rest));
+
+    // Unauthenticated health probe for Docker HEALTHCHECK and Kubernetes liveness/readiness.
+    Router::new()
+        .route(
+            "/healthz",
+            get(move || {
+                let health_api = health_api.clone();
+                async move {
+                    Json(json!({
+                        "status": "ok",
+                        "version": env!("CARGO_PKG_VERSION"),
+                        "environment": health_api.environment_summary(),
+                    }))
+                }
+            }),
+        )
+        .merge(protected)
 }

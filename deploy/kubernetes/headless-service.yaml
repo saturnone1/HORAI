@@ -1,0 +1,28 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: horai-headless
+  labels:
+    app.kubernetes.io/name: horai
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/name: horai
+  ports:
+    - name: http
+      port: 3210
+      targetPort: 3210
+      protocol: TCP
+    - name: tcp-bench
+      port: 9000
+      targetPort: 9000
+      protocol: TCP
+    - name: udp-bench
+      port: 9000
+      targetPort: 9000
+      protocol: UDP
+    - name: dds-spdp
+      port: 7400
+      targetPort: 7400
+      protocol: UDP

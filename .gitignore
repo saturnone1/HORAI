@@ -31,9 +31,12 @@ README.md
 !.git/packed-refs
 !.git/refs/heads/**
 
-# A repo should track its own README/LICENSE (VS template wrongly ignores them)
+# A repo should track its own README/LICENSE/Docker templates (VS template wrongly ignores them)
 !/README.md
 !/LICENSE
+!/Dockerfile
+!/.dockerignore
+!/docker-compose.yml
 
 # RTI Connext (상용) — 패키지와 라이선스는 추적하지 않음.
 [Rr][Tt][Ii].*.nupkg

@@ -55,7 +55,7 @@ use crate::qos::EndpointQos;
 use crate::xml_schema::{
     DdsXmlSchema, DurabilityKind, EndpointBinding, HistoryKind, QosSpec, ReliabilityKind,
 };
-use crate::{capabilities, DdsConfig};
+use crate::{capabilities, DdsConfig, DdsNetworkConfig};
 
 /// Dynamic no-key CDR payload carrying raw CDR bytes (without the 4-byte RTPS encapsulation header).
 #[derive(Debug, Clone)]
@@ -203,6 +203,8 @@ pub struct TopicsConfig {
     pub domain: u16,
     /// Use the loopback adapter only, so that nothing leaves this computer.
     pub local_only: bool,
+    /// Optional environment-specific RTPS network transport settings.
+    pub network: Option<DdsNetworkConfig>,
     pub topics: Vec<TopicPlan>,
 }
 
@@ -272,7 +274,7 @@ pub struct RtpsTransport {
     readers: Vec<ReaderEntry>,
     /// Notices of the listeners; `None` for a session by writer and reader name.
     statuses: Option<mpsc::Receiver<Status>>,
-    local_only: bool,
+    custom_transport: bool,
     /// When the matched readers and writers were last counted.
     counted: Instant,
     closed: bool,
@@ -294,15 +296,20 @@ impl RtpsTransport {
         let writer_bindings = bind(&cfg.writers, &|n| schema.writer_in(&cfg.participant, n))?;
         let reader_bindings = bind(&cfg.readers, &|n| schema.reader_in(&cfg.participant, n))?;
 
-        let factory = DomainParticipantFactory::get_instance();
-        let participant = factory
-            .create_participant(
-                i32::from(domain_id),
-                QosKind::Default,
-                NO_LISTENER,
-                NO_STATUS,
-            )
-            .map_err(|e| Error::Backend(format!("RTPS create_participant failed: {e:?}")))?;
+        let (participant, custom_transport) = if let Some(network) = cfg.network {
+            (loopback::create_participant(domain_id, network)?, true)
+        } else {
+            let factory = DomainParticipantFactory::get_instance();
+            let participant = factory
+                .create_participant(
+                    i32::from(domain_id),
+                    QosKind::Default,
+                    NO_LISTENER,
+                    NO_STATUS,
+                )
+                .map_err(|e| Error::Backend(format!("RTPS create_participant failed: {e:?}")))?;
+            (participant, false)
+        };
 
         let mut topics: HashMap<String, (String, TopicDescription<StdRuntime>)> = HashMap::new();
 
@@ -376,7 +383,7 @@ impl RtpsTransport {
             writers,
             readers,
             statuses: None,
-            local_only: false,
+            custom_transport,
             counted: Instant::now(),
             closed: false,
         })
@@ -400,18 +407,22 @@ impl RtpsTransport {
             }
         }
         let domain = i32::from(cfg.domain);
-        let created = if cfg.local_only {
-            loopback::check(cfg.domain)?;
-            loopback::factory().create_participant(domain, QosKind::Default, NO_LISTENER, NO_STATUS)
+        let (participant, custom_transport) = if let Some(network) = cfg.network {
+            (loopback::create_participant(cfg.domain, network)?, true)
+        } else if cfg.local_only {
+            (
+                loopback::create_participant(cfg.domain, DdsNetworkConfig::loopback())?,
+                true,
+            )
         } else {
-            DomainParticipantFactory::get_instance().create_participant(
+            let created = DomainParticipantFactory::get_instance().create_participant(
                 domain,
                 QosKind::Default,
                 NO_LISTENER,
                 NO_STATUS,
-            )
+            );
+            (created.map_err(|e| failed("participant", e))?, false)
         };
-        let participant = created.map_err(|e| failed("participant", e))?;
         let (events, statuses) = mpsc::channel();
         // From here on dropping it deletes what was created.
         let mut transport = Self {
@@ -421,7 +432,7 @@ impl RtpsTransport {
             writers: HashMap::new(),
             readers: Vec::new(),
             statuses: Some(statuses),
-            local_only: cfg.local_only,
+            custom_transport,
             counted: Instant::now(),
             closed: false,
         };
@@ -557,7 +568,7 @@ impl RtpsTransport {
         self.readers.clear();
         if let Some(participant) = self.participant.take() {
             let _ = participant.delete_contained_entities();
-            let _ = if self.local_only {
+            let _ = if self.custom_transport {
                 loopback::factory().delete_participant(&participant)
             } else {
                 DomainParticipantFactory::get_instance().delete_participant(&participant)

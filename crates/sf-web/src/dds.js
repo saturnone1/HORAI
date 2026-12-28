@@ -758,13 +758,16 @@ window.HORAI_DDS = (function () {
             throw new Error(t("errSelectTopic"));
         }
         const domain = Math.max(0, Math.min(232, Math.round(Number(state.domainId)) || 0));
-        return {
+        const profile = {
             transport: "dds",
             documents: state.documents.map(d => d.content !== null ? { name: d.name, content: d.content } : { name: d.name }),
             domain,
             local_only: state.localOnly,
             topics,
         };
+        const net = !state.localOnly ? window.HORAI_ENV?.ddsNetworkSettings?.() : null;
+        if (net) profile.network = net;
+        return profile;
     }
 
     function canConnect() {

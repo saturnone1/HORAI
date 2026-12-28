@@ -1,0 +1,24 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: horai-network-config
+  labels:
+    app.kubernetes.io/name: horai
+data:
+  HORAI_ENV: "kubernetes"
+  HORAI_CONNECTION_MODE: "kubernetes"
+  HORAI_TRANSPORT: "dds"
+  HORAI_ADDR: "0.0.0.0:3210"
+  HORAI_ALLOW_REMOTE: "1"
+  HORAI_ALLOWED_HOSTS: "*"
+  HORAI_BIND_HOST: "0.0.0.0"
+  HORAI_BIND_PORT: "9000"
+  HORAI_TARGET_HOST: "horai-headless.default.svc.cluster.local"
+  HORAI_TARGET_PORT: "9000"
+  HORAI_MULTICAST_ENABLED: "false"
+  HORAI_DDS_DOMAIN: "0"
+  HORAI_DDS_DISCOVERY: "unicast"
+  HORAI_K8S_SERVICE_DNS: "horai-headless.default.svc.cluster.local"
+  # Unicast initial peers using Headless Service DNS (works where multicast is blocked by CNI)
+  HORAI_UNICAST_PEERS: "horai-0.horai-headless.default.svc.cluster.local:7400,horai-1.horai-headless.default.svc.cluster.local:7400"
+  HORAI_DATA_DIR: "/data"

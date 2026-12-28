@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 use sf_app::{
     dds_schema::{self, CatalogInfo, SchemaInfo},
     dissect::{dissect, Dissection},
+    env_profile::{EnvironmentProfile, EnvironmentState, EnvironmentStore, EnvironmentSummary},
     export::{csv_row, CSV_HEADER},
     filter::Filter,
     firewall::{self, Firewall},
@@ -56,7 +57,7 @@ const MAX_RUN_WAIT: Duration = Duration::from_secs(30);
 /// Runs kept, finished ones first to go.
 const MAX_RUNS: usize = 100;
 /// What a client may rely on, for those that have to work with several versions.
-const CAPABILITIES: [&str; 18] = [
+const CAPABILITIES: [&str; 19] = [
     "tcp.client",
     "tcp.server",
     "udp.unicast",
@@ -75,6 +76,7 @@ const CAPABILITIES: [&str; 18] = [
     "scenarios.run",
     "recording.append",
     "samples.run",
+    "environment.profile",
 ];
 
 /// The state behind the API. Cheap to clone.
@@ -84,6 +86,7 @@ pub struct Api(Arc<Inner>);
 struct Inner {
     manager: SessionManager,
     scenarios: ScenarioStore,
+    environment: EnvironmentStore,
     samples: Samples,
     /// By session. Every client of a session shares its recording.
     recorders: Mutex<HashMap<String, Recorder>>,
@@ -115,10 +118,23 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
 impl Api {
     /// Keeps scenarios in the given file, or in memory without one.
     pub fn new(scenarios: Option<PathBuf>) -> Self {
-        Self::with_manager(scenarios, SessionManager::default())
+        Self::with_paths(scenarios, None)
+    }
+
+    /// Keeps scenarios and the environment profile in the given files, or in memory without them.
+    pub fn with_paths(scenarios: Option<PathBuf>, environment: Option<PathBuf>) -> Self {
+        Self::with_manager_and_env(scenarios, environment, SessionManager::default())
     }
 
     pub fn with_manager(scenarios: Option<PathBuf>, manager: SessionManager) -> Self {
+        Self::with_manager_and_env(scenarios, None, manager)
+    }
+
+    fn with_manager_and_env(
+        scenarios: Option<PathBuf>,
+        environment: Option<PathBuf>,
+        manager: SessionManager,
+    ) -> Self {
         let started = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -126,6 +142,7 @@ impl Api {
         Self(Arc::new(Inner {
             manager,
             scenarios: ScenarioStore::new(scenarios),
+            environment: EnvironmentStore::new(environment),
             samples: Samples::default(),
             recorders: Mutex::default(),
             recorded: Mutex::default(),
@@ -134,6 +151,15 @@ impl Api {
             run_prefix: format!("r{started:x}"),
             started_runs: AtomicU64::new(0),
         }))
+    }
+
+    /// Compact summary of the active environment & connection mode, for `/healthz` and `/status`.
+    pub fn environment_summary(&self) -> Option<EnvironmentSummary> {
+        self.0
+            .environment
+            .load()
+            .ok()
+            .map(|state| state.profile.summary(state.configured))
     }
 
     fn session(&self, id: &str) -> ApiResult<SessionHandle> {
@@ -201,6 +227,12 @@ impl Api {
 pub fn router(api: Api) -> Router {
     Router::new()
         .route("/status", get(status))
+        .route(
+            "/environment",
+            get(get_environment)
+                .put(save_environment)
+                .post(save_environment),
+        )
         .route("/interfaces", get(interfaces))
         .route("/firewall", get(firewall))
         .route("/samples", get(list_samples))
@@ -309,7 +341,31 @@ async fn status(State(api): State<Api>) -> Json<Value> {
         "active_sessions": active,
         "transports": ["tcp", "udp", "dds"],
         "capabilities": CAPABILITIES,
+        "environment": api.environment_summary(),
     }))
+}
+
+/// Active connection mode, environment profile, detected host OS/runtime, and presets.
+async fn get_environment(State(api): State<Api>) -> ApiResult<Json<EnvironmentState>> {
+    blocking(move || api.0.environment.load())
+        .await?
+        .map(Json)
+        .map_err(Into::into)
+}
+
+/// Validates and persists the operator's connection mode and environment network profile.
+async fn save_environment(
+    State(api): State<Api>,
+    Body(mut profile): Body<EnvironmentProfile>,
+) -> ApiResult<Json<EnvironmentState>> {
+    profile.normalize();
+    profile
+        .validate()
+        .map_err(|e| ApiError::bad("invalid_environment", e.message).field(e.field))?;
+    blocking(move || api.0.environment.save(profile))
+        .await?
+        .map(Json)
+        .map_err(Into::into)
 }
 
 /// Tagged enums report no path, so the usual suspects are looked at one by one.

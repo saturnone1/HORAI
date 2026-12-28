@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: horai
+  labels:
+    app.kubernetes.io/name: horai
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: horai
+  ports:
+    - name: http
+      port: 3210
+      targetPort: http
+      protocol: TCP

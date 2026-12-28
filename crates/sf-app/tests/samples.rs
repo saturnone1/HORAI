@@ -306,6 +306,7 @@ fn dds_scenario_loop_and_repeat_work_on_isolated_domain() {
             .collect(),
         domain: Some(97),
         local_only: true,
+        network: None,
         topics: vec![TopicChoice {
             topic: "RobotOrder".into(),
             direction: Direction::Both,

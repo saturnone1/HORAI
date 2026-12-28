@@ -496,6 +496,7 @@ fn dds(documents: [&str; 2], topics: &[(&str, Direction)]) -> Profile {
             .collect(),
         domain: None,
         local_only: true,
+        network: None,
         topics: topics
             .iter()
             .map(|(topic, direction)| TopicChoice {

@@ -395,6 +395,9 @@ pub struct EnvironmentState {
     /// Canonical profile field paths locked by active `HORAI_*` / `POD_*` environment overrides.
     #[serde(default)]
     pub locked_fields: Vec<String>,
+    /// Requested fields that were ignored/overridden by active `HORAI_*` locks during a write.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignored_locked_fields: Vec<String>,
     /// IPv4 address resolved from `profile.network.interface` (when bound to a specific data NIC).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_interface_ip: Option<String>,
@@ -1262,6 +1265,7 @@ impl EnvironmentStore {
             profile,
             env_overrides,
             locked_fields,
+            ignored_locked_fields: Vec::new(),
             resolved_interface_ip,
             detected_mtu,
             effective_mtu,
@@ -1286,6 +1290,545 @@ impl EnvironmentStore {
         }
         self.load()
     }
+
+    /// Atomically patches the stored environment profile (supporting flat or nested `network`
+    /// fields, `preset`, explicit JSON `null`, and `clear_fields`) and reports any fields ignored
+    /// due to active `HORAI_*` / `POD_*` locks.
+    pub fn patch(
+        &self,
+        patch: &serde_json::Value,
+    ) -> std::result::Result<EnvironmentState, PatchError> {
+        let vars: BTreeMap<String, String> = env::vars().collect();
+        self.patch_with_vars(patch, &vars)
+    }
+
+    /// Testable variant of [`patch`](Self::patch) using an explicit environment variable map.
+    pub fn patch_with_vars(
+        &self,
+        patch: &serde_json::Value,
+        vars: &BTreeMap<String, String>,
+    ) -> std::result::Result<EnvironmentState, PatchError> {
+        let Some(obj) = patch.as_object() else {
+            return Err(PatchError::Validation(ValidationError {
+                field: "body",
+                message: "environment patch must be a JSON object".into(),
+            }));
+        };
+
+        reject_unknown_fields(obj)?;
+
+        let mut guard = self.lock();
+        let stored = self
+            .read_stored(&guard)
+            .map_err(|e| PatchError::Storage(e.to_string()))?;
+        let detected_os = detect_os();
+        let detected_env = detect_environment();
+
+        let mut profile = if let Some(preset_val) = obj.get("preset").filter(|v| !v.is_null()) {
+            let Some(preset_id) = preset_val.as_str() else {
+                return Err(PatchError::Validation(ValidationError {
+                    field: "preset",
+                    message: "preset must be a string".into(),
+                }));
+            };
+            builtin_presets()
+                .into_iter()
+                .find(|p| p.id == preset_id)
+                .map(|p| p.profile)
+                .ok_or_else(|| {
+                    PatchError::Validation(ValidationError {
+                        field: "preset",
+                        message: format!("unknown environment preset '{preset_id}'"),
+                    })
+                })?
+        } else if let Some(s) = stored {
+            s.profile
+        } else {
+            let default_mode = match detected_env {
+                TargetEnvironment::Docker => ConnectionMode::Docker,
+                TargetEnvironment::Kubernetes => ConnectionMode::Kubernetes,
+                _ => ConnectionMode::Local,
+            };
+            EnvironmentProfile::for_environment(detected_env, default_mode)
+        };
+
+        let mut touched: Vec<String> = Vec::new();
+        let mut mark = |canonical: &str| {
+            if !touched.iter().any(|f| f == canonical) {
+                touched.push(canonical.to_owned());
+            }
+        };
+
+        if let Some(v) = obj.get("mode").filter(|v| !v.is_null()) {
+            let parsed = v.as_str().and_then(ConnectionMode::parse).ok_or_else(|| {
+                PatchError::Validation(ValidationError {
+                    field: "mode",
+                    message: "invalid connection mode".into(),
+                })
+            })?;
+            profile.mode = parsed;
+            mark("mode");
+        }
+        if let Some(v) = obj.get("environment").filter(|v| !v.is_null()) {
+            let parsed = v
+                .as_str()
+                .and_then(TargetEnvironment::parse)
+                .ok_or_else(|| {
+                    PatchError::Validation(ValidationError {
+                        field: "environment",
+                        message: "invalid target environment".into(),
+                    })
+                })?;
+            profile.environment = parsed;
+            mark("environment");
+        }
+        if let Some(v) = obj.get("transport").filter(|v| !v.is_null()) {
+            let parsed = v
+                .as_str()
+                .and_then(DefaultTransport::parse)
+                .ok_or_else(|| {
+                    PatchError::Validation(ValidationError {
+                        field: "transport",
+                        message: "invalid default transport".into(),
+                    })
+                })?;
+            profile.transport = parsed;
+            mark("transport");
+        }
+
+        // Support both nested `network: { ... }` and flat network fields at top level.
+        if let Some(net_val) = obj.get("network").filter(|v| !v.is_null()) {
+            let Some(net_obj) = net_val.as_object() else {
+                return Err(PatchError::Validation(ValidationError {
+                    field: "network",
+                    message: "network must be a JSON object".into(),
+                }));
+            };
+            apply_network_patch(&mut profile.network, net_obj, &mut mark)?;
+        }
+        apply_network_patch(&mut profile.network, obj, &mut mark)?;
+
+        if let Some(clear_val) = obj.get("clear_fields").filter(|v| !v.is_null()) {
+            let Some(arr) = clear_val.as_array() else {
+                return Err(PatchError::Validation(ValidationError {
+                    field: "clear_fields",
+                    message: "clear_fields must be an array of field names".into(),
+                }));
+            };
+            for item in arr {
+                let Some(name) = item.as_str() else {
+                    return Err(PatchError::Validation(ValidationError {
+                        field: "clear_fields",
+                        message: "clear_fields entries must be strings".into(),
+                    }));
+                };
+                clear_optional_field(&mut profile.network, name, &mut mark)?;
+            }
+        }
+
+        profile.normalize();
+        profile.validate().map_err(PatchError::Validation)?;
+
+        self.write_stored(
+            &mut guard,
+            StoredEnvironment {
+                configured: true,
+                profile: profile.clone(),
+            },
+        )
+        .map_err(|e| PatchError::Storage(e.to_string()))?;
+
+        let requested = profile.clone();
+        let mut effective = profile;
+        let env_overrides = effective.apply_overrides_from(vars);
+        let locked_fields = locked_fields_for_overrides(&env_overrides);
+        // A preset asks for all of its fields, but only a different value is worth a warning.
+        let from_preset = if obj.get("preset").is_some_and(|v| !v.is_null()) {
+            differing_fields(&requested, &effective)
+        } else {
+            Vec::new()
+        };
+        let ignored_locked_fields: Vec<String> = locked_fields
+            .iter()
+            .filter(|f| touched.contains(f) || from_preset.contains(f))
+            .cloned()
+            .collect();
+
+        let interfaces = packet::list_interfaces();
+        let resolved_interface_ip = effective
+            .network
+            .resolve_data_ipv4_from(&interfaces)
+            .map(|ip| ip.to_string());
+        let detected_mtu = effective.network.detected_mtu_from(&interfaces);
+        let effective_mtu = effective.network.effective_mtu_from(&interfaces);
+        let safe_udp_payload = effective.network.safe_udp_payload_from(&interfaces);
+
+        Ok(EnvironmentState {
+            configured: true,
+            detected_os,
+            detected_env,
+            profile: effective,
+            env_overrides,
+            locked_fields,
+            ignored_locked_fields,
+            resolved_interface_ip,
+            detected_mtu,
+            effective_mtu,
+            safe_udp_payload,
+            presets: builtin_presets(),
+        })
+    }
+
+    /// Resets the stored environment profile to a named preset or back to the detected default.
+    pub fn reset(
+        &self,
+        preset_id: Option<&str>,
+    ) -> std::result::Result<EnvironmentState, PatchError> {
+        let vars: BTreeMap<String, String> = env::vars().collect();
+        self.reset_with_vars(preset_id, &vars)
+    }
+
+    /// Testable variant of [`reset`](Self::reset).
+    pub fn reset_with_vars(
+        &self,
+        preset_id: Option<&str>,
+        vars: &BTreeMap<String, String>,
+    ) -> std::result::Result<EnvironmentState, PatchError> {
+        {
+            let mut guard = self.lock();
+            if let Some(id) = preset_id.map(str::trim).filter(|s| !s.is_empty()) {
+                let profile = builtin_presets()
+                    .into_iter()
+                    .find(|p| p.id == id)
+                    .map(|p| p.profile)
+                    .ok_or_else(|| {
+                        PatchError::Validation(ValidationError {
+                            field: "preset",
+                            message: format!("unknown environment preset '{id}'"),
+                        })
+                    })?;
+                self.write_stored(
+                    &mut guard,
+                    StoredEnvironment {
+                        configured: true,
+                        profile,
+                    },
+                )
+                .map_err(|e| PatchError::Storage(e.to_string()))?;
+            } else {
+                *guard = None;
+                if let Some(path) = &self.path {
+                    match std::fs::remove_file(path) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == ErrorKind::NotFound => {}
+                        Err(e) => return Err(PatchError::Storage(e.to_string())),
+                    }
+                }
+            }
+        }
+        self.load_with_vars(vars)
+            .map_err(|e| PatchError::Storage(e.to_string()))
+    }
+}
+
+const PROFILE_FIELDS: [&str; 3] = ["mode", "environment", "transport"];
+const NETWORK_FIELDS: [&str; 18] = [
+    "bind_host",
+    "bind_port",
+    "target_host",
+    "target_port",
+    "interface",
+    "advertised_address",
+    "multicast_enabled",
+    "multicast_group",
+    "unicast_peers",
+    "dds_domain",
+    "dds_discovery",
+    "dds_data_port",
+    "docker_network_mode",
+    "k8s_namespace",
+    "k8s_service_dns",
+    "k8s_pod_ip",
+    "k8s_multus_network",
+    "mtu",
+];
+
+/// A misspelled field would otherwise look like a successful change.
+fn reject_unknown_fields(
+    patch: &serde_json::Map<String, serde_json::Value>,
+) -> std::result::Result<(), PatchError> {
+    let top = |name: &str| {
+        ["preset", "network", "clear_fields"].contains(&name)
+            || PROFILE_FIELDS.contains(&name)
+            || NETWORK_FIELDS.contains(&name)
+    };
+    let nested = patch.get("network").and_then(|v| v.as_object());
+    let unknown = patch.keys().find(|name| !top(name)).or_else(|| {
+        nested.and_then(|net| {
+            net.keys()
+                .find(|name| !NETWORK_FIELDS.contains(&name.as_str()))
+        })
+    });
+    match unknown {
+        Some(name) => Err(PatchError::Validation(ValidationError {
+            field: "body",
+            message: format!("unknown environment field '{name}'"),
+        })),
+        None => Ok(()),
+    }
+}
+
+/// Canonical paths of the fields whose values are not the same in both profiles.
+fn differing_fields(a: &EnvironmentProfile, b: &EnvironmentProfile) -> Vec<String> {
+    let value = |p: &EnvironmentProfile| serde_json::to_value(p).unwrap_or_default();
+    let (a, b) = (value(a), value(b));
+    let top = PROFILE_FIELDS.iter().filter(|f| a[**f] != b[**f]);
+    let net = NETWORK_FIELDS
+        .iter()
+        .filter(|f| a["network"][**f] != b["network"][**f]);
+    top.map(|f| (*f).to_owned())
+        .chain(net.map(|f| format!("network.{f}")))
+        .collect()
+}
+
+/// Error returned by [`EnvironmentStore::patch`] or [`EnvironmentStore::reset`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PatchError {
+    Validation(ValidationError),
+    Storage(String),
+}
+
+fn opt_string_field(
+    val: &serde_json::Value,
+    field: &'static str,
+) -> std::result::Result<Option<String>, PatchError> {
+    if val.is_null() {
+        return Ok(None);
+    }
+    let Some(s) = val.as_str() else {
+        return Err(PatchError::Validation(ValidationError {
+            field,
+            message: format!("{field} must be a string or null"),
+        }));
+    };
+    let trimmed = s.trim();
+    Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
+}
+
+fn opt_u16_field(
+    val: &serde_json::Value,
+    field: &'static str,
+) -> std::result::Result<Option<u16>, PatchError> {
+    if val.is_null() {
+        return Ok(None);
+    }
+    let Some(n) = val.as_u64().and_then(|n| u16::try_from(n).ok()) else {
+        return Err(PatchError::Validation(ValidationError {
+            field,
+            message: format!("{field} must be an integer between 0 and 65535, or null"),
+        }));
+    };
+    Ok(Some(n))
+}
+
+fn apply_network_patch(
+    net: &mut NetworkProfile,
+    map: &serde_json::Map<String, serde_json::Value>,
+    mark: &mut impl FnMut(&str),
+) -> std::result::Result<(), PatchError> {
+    if let Some(v) = map.get("bind_host").filter(|v| !v.is_null()) {
+        let Some(s) = v.as_str() else {
+            return Err(PatchError::Validation(ValidationError {
+                field: "network.bind_host",
+                message: "bind_host must be a string".into(),
+            }));
+        };
+        net.bind_host = s.to_owned();
+        mark("network.bind_host");
+    }
+    if let Some(v) = map.get("bind_port").filter(|v| !v.is_null()) {
+        net.bind_port = opt_u16_field(v, "network.bind_port")?.unwrap_or(0);
+        mark("network.bind_port");
+    }
+    if let Some(v) = map.get("target_host").filter(|v| !v.is_null()) {
+        let Some(s) = v.as_str() else {
+            return Err(PatchError::Validation(ValidationError {
+                field: "network.target_host",
+                message: "target_host must be a string".into(),
+            }));
+        };
+        net.target_host = s.to_owned();
+        mark("network.target_host");
+    }
+    if let Some(v) = map.get("target_port").filter(|v| !v.is_null()) {
+        net.target_port = opt_u16_field(v, "network.target_port")?.unwrap_or(0);
+        mark("network.target_port");
+    }
+    if let Some(v) = map.get("interface") {
+        net.interface = opt_string_field(v, "network.interface")?;
+        mark("network.interface");
+    }
+    if let Some(v) = map.get("advertised_address") {
+        net.advertised_address = opt_string_field(v, "network.advertised_address")?;
+        mark("network.advertised_address");
+    }
+    if let Some(v) = map.get("multicast_enabled").filter(|v| !v.is_null()) {
+        let Some(b) = v.as_bool() else {
+            return Err(PatchError::Validation(ValidationError {
+                field: "network.multicast_enabled",
+                message: "multicast_enabled must be a boolean".into(),
+            }));
+        };
+        net.multicast_enabled = b;
+        mark("network.multicast_enabled");
+    }
+    if let Some(v) = map.get("multicast_group") {
+        net.multicast_group = opt_string_field(v, "network.multicast_group")?;
+        mark("network.multicast_group");
+    }
+    if let Some(v) = map.get("unicast_peers") {
+        if v.is_null() {
+            net.unicast_peers.clear();
+        } else if let Some(arr) = v.as_array() {
+            let mut peers = Vec::with_capacity(arr.len());
+            for item in arr {
+                let Some(s) = item.as_str() else {
+                    return Err(PatchError::Validation(ValidationError {
+                        field: "network.unicast_peers",
+                        message: "unicast_peers entries must be strings".into(),
+                    }));
+                };
+                peers.push(s.to_owned());
+            }
+            net.unicast_peers = peers;
+        } else {
+            return Err(PatchError::Validation(ValidationError {
+                field: "network.unicast_peers",
+                message: "unicast_peers must be an array of host:port strings or null".into(),
+            }));
+        }
+        mark("network.unicast_peers");
+    }
+    if let Some(v) = map.get("dds_domain").filter(|v| !v.is_null()) {
+        net.dds_domain = opt_u16_field(v, "network.dds_domain")?.unwrap_or(0);
+        mark("network.dds_domain");
+    }
+    if let Some(v) = map.get("dds_discovery").filter(|v| !v.is_null()) {
+        let parsed = v
+            .as_str()
+            .and_then(DdsDiscoveryMode::parse)
+            .ok_or_else(|| {
+                PatchError::Validation(ValidationError {
+                    field: "network.dds_discovery",
+                    message: "invalid dds_discovery mode".into(),
+                })
+            })?;
+        net.dds_discovery = parsed;
+        mark("network.dds_discovery");
+    }
+    if let Some(v) = map.get("dds_data_port") {
+        net.dds_data_port = opt_u16_field(v, "network.dds_data_port")?.filter(|p| *p > 0);
+        mark("network.dds_data_port");
+    }
+    if let Some(v) = map.get("docker_network_mode") {
+        if v.is_null() {
+            net.docker_network_mode = None;
+        } else {
+            let parsed = v
+                .as_str()
+                .and_then(DockerNetworkMode::parse)
+                .ok_or_else(|| {
+                    PatchError::Validation(ValidationError {
+                        field: "network.docker_network_mode",
+                        message: "invalid docker_network_mode".into(),
+                    })
+                })?;
+            net.docker_network_mode = Some(parsed);
+        }
+        mark("network.docker_network_mode");
+    }
+    if let Some(v) = map.get("k8s_namespace") {
+        net.k8s_namespace = opt_string_field(v, "network.k8s_namespace")?;
+        mark("network.k8s_namespace");
+    }
+    if let Some(v) = map.get("k8s_service_dns") {
+        net.k8s_service_dns = opt_string_field(v, "network.k8s_service_dns")?;
+        mark("network.k8s_service_dns");
+    }
+    if let Some(v) = map.get("k8s_pod_ip") {
+        net.k8s_pod_ip = opt_string_field(v, "network.k8s_pod_ip")?;
+        mark("network.k8s_pod_ip");
+    }
+    if let Some(v) = map.get("k8s_multus_network") {
+        net.k8s_multus_network = opt_string_field(v, "network.k8s_multus_network")?;
+        mark("network.k8s_multus_network");
+    }
+    if let Some(v) = map.get("mtu") {
+        net.mtu = opt_u16_field(v, "network.mtu")?;
+        mark("network.mtu");
+    }
+    Ok(())
+}
+
+fn clear_optional_field(
+    net: &mut NetworkProfile,
+    name: &str,
+    mark: &mut impl FnMut(&str),
+) -> std::result::Result<(), PatchError> {
+    let key = name.trim().strip_prefix("network.").unwrap_or(name.trim());
+    match key {
+        "interface" => {
+            net.interface = None;
+            mark("network.interface");
+        }
+        "advertised_address" => {
+            net.advertised_address = None;
+            mark("network.advertised_address");
+        }
+        "multicast_group" => {
+            net.multicast_group = None;
+            mark("network.multicast_group");
+        }
+        "unicast_peers" => {
+            net.unicast_peers.clear();
+            mark("network.unicast_peers");
+        }
+        "dds_data_port" => {
+            net.dds_data_port = None;
+            mark("network.dds_data_port");
+        }
+        "docker_network_mode" => {
+            net.docker_network_mode = None;
+            mark("network.docker_network_mode");
+        }
+        "k8s_namespace" => {
+            net.k8s_namespace = None;
+            mark("network.k8s_namespace");
+        }
+        "k8s_service_dns" => {
+            net.k8s_service_dns = None;
+            mark("network.k8s_service_dns");
+        }
+        "k8s_pod_ip" => {
+            net.k8s_pod_ip = None;
+            mark("network.k8s_pod_ip");
+        }
+        "k8s_multus_network" => {
+            net.k8s_multus_network = None;
+            mark("network.k8s_multus_network");
+        }
+        "mtu" => {
+            net.mtu = None;
+            mark("network.mtu");
+        }
+        other => {
+            return Err(PatchError::Validation(ValidationError {
+                field: "clear_fields",
+                message: format!("field '{other}' cannot be cleared"),
+            }));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1588,5 +2131,63 @@ mod tests {
         );
         assert!(DockerNetworkMode::Macvlan.supports_l2_multicast());
         assert!(!DockerNetworkMode::Bridge.supports_l2_multicast());
+    }
+
+    #[test]
+    fn patches_merge_clear_and_report_locked_fields() {
+        let store = EnvironmentStore::new(None);
+        let none = BTreeMap::new();
+        let patch = |value: serde_json::Value, vars: &BTreeMap<String, String>| {
+            store.patch_with_vars(&value, vars)
+        };
+        let first = patch(
+            serde_json::json!({"mode": "lan", "network": {"interface": "eth9", "mtu": 1450},
+                "k8s_namespace": "robots"}),
+            &none,
+        )
+        .unwrap();
+        assert_eq!(first.profile.network.interface.as_deref(), Some("eth9"));
+        assert!(first.ignored_locked_fields.is_empty());
+
+        // Null and clear_fields reset, everything else stays.
+        let cleared = patch(
+            serde_json::json!({"interface": null, "clear_fields": ["network.mtu"]}),
+            &none,
+        )
+        .unwrap();
+        let network = &cleared.profile.network;
+        assert_eq!((&network.interface, network.mtu), (&None, None));
+        assert_eq!(network.k8s_namespace.as_deref(), Some("robots"));
+        assert_eq!(cleared.profile.mode, ConnectionMode::Lan);
+
+        // A refused patch changes nothing, not even its valid part.
+        for bad in [
+            serde_json::json!({"mode": "docker", "mtu": 1}),
+            serde_json::json!({"mode": "docker", "interfaec": "eth0"}),
+            serde_json::json!({"mode": "docker", "network": {"nic": "eth0"}}),
+            serde_json::json!({"mode": "docker", "clear_fields": ["bind_host"]}),
+        ] {
+            assert!(
+                matches!(patch(bad.clone(), &none), Err(PatchError::Validation(_))),
+                "{bad}"
+            );
+        }
+        let state = store.load_with_vars(&none).unwrap();
+        assert_eq!(state.profile.mode, ConnectionMode::Lan);
+
+        let vars = BTreeMap::from([("HORAI_MTU".to_owned(), "1400".to_owned())]);
+        let locked = patch(serde_json::json!({"mtu": 1300, "bind_port": 7}), &vars).unwrap();
+        assert_eq!(locked.ignored_locked_fields, ["network.mtu"]);
+        assert_eq!(locked.profile.network.mtu, Some(1400));
+        // What was asked for is kept for when the lock goes away.
+        let later = store.load_with_vars(&none).unwrap();
+        assert_eq!(later.profile.network.mtu, Some(1300));
+        let preset = patch(serde_json::json!({"preset": "docker-ovs"}), &vars).unwrap();
+        assert_eq!(preset.ignored_locked_fields, ["network.mtu"]);
+
+        let reset = store.reset_with_vars(None, &none).unwrap();
+        assert!(!reset.configured);
+        assert_eq!(reset.profile.network.mtu, None);
+        assert!(store.reset_with_vars(Some("nope"), &none).is_err());
     }
 }

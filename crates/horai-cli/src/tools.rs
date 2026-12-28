@@ -8,6 +8,23 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// How often a waiting call looks whether it is still wanted.
+const TICK: Duration = Duration::from_millis(50);
+
+/// Who waits for a call: hears how far it is and can give up on it.
+pub trait Caller {
+    fn cancelled(&self) -> bool {
+        false
+    }
+    /// `done` grows with every report.
+    fn progress(&self, _done: u64, _total: u64, _message: &str) {}
+}
+
+/// Waits for the answer, however long it takes.
+pub struct Patient;
+
+impl Caller for Patient {}
+
 pub struct Tool {
     pub name: &'static str,
     pub description: &'static str,
@@ -16,12 +33,38 @@ pub struct Tool {
     required: &'static [&'static str],
     /// Whether a call with these arguments may take long.
     pub waits: fn(&Value) -> bool,
-    run: fn(&Client, &Args) -> Result<Value>,
+    run: fn(&Client, &Args<'_>) -> Result<Value>,
 }
 
-pub struct Args(Map<String, Value>);
+pub struct Args<'a>(Map<String, Value>, &'a dyn Caller);
 
-impl Args {
+impl Args<'_> {
+    fn still_wanted(&self) -> Result<()> {
+        if self.1.cancelled() {
+            return Err(Error::new("cancelled", "the caller cancelled this request"));
+        }
+        Ok(())
+    }
+
+    /// Sleeps, but not longer than the caller waits.
+    fn pause(&self, time: Duration) -> Result<()> {
+        let end = Instant::now() + time;
+        loop {
+            self.still_wanted()?;
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(());
+            }
+            thread::sleep(left.min(TICK));
+        }
+    }
+
+    fn waited(&self, started: Instant, wait: Duration, message: &str) {
+        let total = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+        let done = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.1.progress(done.min(total), total, message);
+    }
+
     /// A value for a path or query; the server checks its type.
     fn text(&self, name: &str) -> String {
         match &self.0[name] {
@@ -87,10 +130,17 @@ impl Tool {
     }
 }
 
-/// Runs a tool. Arguments that are null count as absent, unknown ones are refused: ignoring a
-/// misspelled filter would silently give a wrong answer.
-pub fn call(client: &Client, tool: &Tool, mut args: Map<String, Value>) -> Result<Value> {
-    args.retain(|_, value| !value.is_null());
+/// Runs a tool. Arguments that are null count as absent, except where null is a value, and
+/// unknown ones are refused: ignoring a misspelled filter would silently give a wrong answer.
+pub fn call(
+    client: &Client,
+    tool: &Tool,
+    mut args: Map<String, Value>,
+    caller: &dyn Caller,
+) -> Result<Value> {
+    if tool.name != "set_environment" {
+        args.retain(|_, value| !value.is_null());
+    }
     if let Some(name) = args.keys().find(|name| tool.properties.get(name).is_none()) {
         return Err(Error::argument(
             name,
@@ -103,7 +153,7 @@ pub fn call(client: &Client, tool: &Tool, mut args: Map<String, Value>) -> Resul
             format!("{} needs '{name}'", tool.name),
         ));
     }
-    (tool.run)(client, &Args(args))
+    (tool.run)(client, &Args(args, caller))
 }
 
 /// A wrong number must not send for days.
@@ -161,25 +211,119 @@ fn after_property() -> Value {
     json!({"type": "integer", "minimum": 0, "description": "Only what follows this sequence number"})
 }
 
+fn proto_property() -> Value {
+    json!({"type": "string", "enum": ["tcp", "udp", "dds"], "description": "Protocol the steps are for; the browser UI lists the scenario there"})
+}
+
+fn documents_property(description: &str) -> Value {
+    json!({
+        "type": "array",
+        "items": {"type": "object", "properties": {
+            "name": {"type": "string", "description": "File name; its extension tells the format"},
+            "content": {"type": "string", "description": "Text of the document; without it a file on the server is used"}
+        }, "required": ["name"], "additionalProperties": false},
+        "description": description,
+    })
+}
+
+fn topics_property() -> Value {
+    json!({
+        "type": "array",
+        "items": {"type": "object", "properties": {
+            "topic": {"type": "string"},
+            "direction": {"type": "string", "enum": ["publish", "subscribe", "both"], "default": "both"},
+            "type": {"type": "string", "description": "Only for a topic the documents do not define"},
+            "qos": {"type": "string", "description": "Library::Profile for both directions. Without it the documents decide, else the DDS default; empty means the DDS default"},
+            "publish_qos": {"type": "string", "description": "Instead of qos, for publishing"},
+            "subscribe_qos": {"type": "string", "description": "Instead of qos, for subscribing"}
+        }, "required": ["topic"], "additionalProperties": false},
+        "description": "dds: the topics to use, instead of participant, writer and reader",
+    })
+}
+
+fn network_property() -> Value {
+    json!({
+        "type": "object",
+        "description": "dds: network settings. What is left out comes from the environment profile (get_environment); null means the DDS default instead",
+        "properties": {
+            "interface": {"type": ["string", "null"], "description": "Name or IPv4 address of the adapter"},
+            "advertised_address": {"type": ["string", "null"], "description": "IPv4 address or host name told to peers"},
+            "multicast_enabled": {"type": ["boolean", "null"], "description": "Discovery by multicast"},
+            "multicast_group": {"type": ["string", "null"]},
+            "unicast_peers": {"type": "array", "items": {"type": "string"}, "description": "host:port of peers to look for"},
+            "discovery_port": {"type": ["integer", "null"], "minimum": 0, "maximum": 65535, "description": "0 picks a free one"},
+            "data_port": {"type": ["integer", "null"], "minimum": 0, "maximum": 65535, "description": "0 picks a free one"},
+            "mtu": {"type": ["integer", "null"], "minimum": 576, "maximum": 9000}
+        },
+        "additionalProperties": false,
+    })
+}
+
+/// `{"type": ..}` for a setting that null resets.
+fn optional(kind: &str, more: Value) -> Value {
+    with(json!({"type": [kind, "null"]}), more)
+}
+
 fn name_property(what: &str) -> Value {
     json!({"name": {"type": "string", "description": what}})
 }
 
-const STEPS: &str = "Steps in order: {\"kind\":\"send\",\"mode\":\"text|json|hex\",\"payload\":\"..\",\"to\":\"\",\"checksum\":\"crc16m\"}, {\"kind\":\"delay\",\"ms\":200}, {\"kind\":\"expect\",\"match\":\"text|hex\",\"pattern\":\"..\",\"timeout\":1500} or {\"kind\":\"loop\",\"count\":3}. A send passes once the session confirmed it, an expect reads from the preceding send, a loop repeats everything above it";
-
 fn steps_property() -> Value {
-    json!({"type": "array", "items": {"type": "object"}, "description": STEPS})
+    json!({
+        "type": "array",
+        "description": "Ordered scenario steps. A send is confirmed before continuing; expect consumes through its match; loop repeats preceding steps.",
+        "items": {"oneOf": [
+            {"type": "object", "properties": {
+                "kind": {"const": "send"}, "mode": {"type": "string", "enum": ["text", "json", "hex"], "default": "text"},
+                "payload": {"type": "string"}, "to": {"type": "string", "default": ""},
+                "checksum": {"type": "string", "enum": ["sum8", "sum16", "xor", "crc16m", "crc16c"]},
+                "repeat": {"type": "integer", "minimum": 0}, "interval_ms": {"type": "integer", "minimum": 0}
+            }, "required": ["kind", "payload"], "additionalProperties": false},
+            {"type": "object", "properties": {"kind": {"const": "delay"}, "ms": {"type": "integer", "minimum": 0}}, "required": ["kind", "ms"], "additionalProperties": false},
+            {"type": "object", "properties": {
+                "kind": {"const": "expect"}, "match": {"type": "string", "enum": ["text", "hex"], "default": "text"},
+                "pattern": {"type": "string"}, "timeout": {"type": "integer", "minimum": 0, "default": 1500},
+                "from": {"type": "string"}, "topic": {"type": "string"}
+            }, "required": ["kind"], "additionalProperties": false},
+            {"type": "object", "properties": {
+                "kind": {"const": "loop"}, "count": {"type": "integer", "minimum": 0},
+                "steps": {"type": "integer", "minimum": 0}, "interval_ms": {"type": "integer", "minimum": 0}
+            }, "required": ["kind", "count"], "additionalProperties": false}
+        ]}
+    })
 }
 
 pub fn all() -> Vec<Tool> {
     vec![
         Tool {
             name: "get_status",
-            description: "Shows the version of the server, its DDS backend (rtps or connext), its capabilities and the number of active sessions.",
+            description: "Shows the version of the server and of this client, its DDS backend (rtps or connext), its capabilities and the number of active sessions. When same_version is false, look at capabilities before relying on a newer function.",
             properties: json!({}),
             required: &[],
             waits: |_| false,
-            run: |client, _| client.get("/status"),
+            run: |client, _| {
+                let mut status = client.get("/status")?;
+                let own = env!("CARGO_PKG_VERSION");
+                status["client_version"] = own.into();
+                status["same_version"] = (status["version"] == own).into();
+                Ok(status)
+            },
+        },
+        Tool {
+            name: "get_health",
+            description: "Checks the server liveness endpoint and returns its version and environment summary.",
+            properties: json!({}),
+            required: &[],
+            waits: |_| false,
+            run: |client, _| client.get_root("/healthz"),
+        },
+        Tool {
+            name: "get_firewall",
+            description: "Shows whether the host firewall allows inbound TCP and UDP traffic.",
+            properties: json!({}),
+            required: &[],
+            waits: |_| false,
+            run: |client, _| client.get("/firewall"),
         },
         Tool {
             name: "list_interfaces",
@@ -199,7 +343,7 @@ pub fn all() -> Vec<Tool> {
         },
         Tool {
             name: "set_environment",
-            description: "Updates the connection mode and environment network profile, merging provided fields onto the active profile or a named preset.",
+            description: "Changes the given fields of the connection mode and environment network profile, or of a named preset, in one step: all or, on an error, none. New sessions use it. null resets an optional field. Fields that HORAI_* variables of the server lock keep their value; ignored_locked_fields and warnings name them.",
             properties: json!({
                 "preset": {"type": "string", "description": "Optional built-in preset ID to start from (e.g. linux-local, windows-lan, docker-bridge, docker-host, docker-ovs, docker-macvlan, kubernetes-headless, kubernetes-multus-ovs)"},
                 "mode": {"type": "string", "enum": ["local", "lan", "docker", "kubernetes", "custom"]},
@@ -209,24 +353,33 @@ pub fn all() -> Vec<Tool> {
                 "bind_port": {"type": "integer", "minimum": 0, "maximum": 65535},
                 "target_host": {"type": "string"},
                 "target_port": {"type": "integer", "minimum": 1, "maximum": 65535},
-                "interface": {"type": "string"},
-                "advertised_address": {"type": "string"},
+                "interface": optional("string", json!({})),
+                "advertised_address": optional("string", json!({})),
                 "multicast_enabled": {"type": "boolean"},
-                "multicast_group": {"type": "string"},
-                "unicast_peers": {"type": "array", "items": {"type": "string"}},
+                "multicast_group": optional("string", json!({})),
+                "unicast_peers": optional("array", json!({"items": {"type": "string"}})),
                 "dds_domain": {"type": "integer", "minimum": 0, "maximum": 232},
                 "dds_discovery": {"type": "string", "enum": ["auto", "local_only", "multicast", "unicast"]},
-                "dds_data_port": {"type": "integer", "minimum": 0, "maximum": 65535},
-                "docker_network_mode": {"type": "string", "enum": ["bridge", "host", "ovs", "macvlan"]},
-                "k8s_namespace": {"type": "string"},
-                "k8s_service_dns": {"type": "string"},
-                "k8s_pod_ip": {"type": "string"},
-                "k8s_multus_network": {"type": "string", "description": "Kubernetes Multus NetworkAttachmentDefinition name (e.g. horai-ovs-data or ns/horai-ovs-data)"},
-                "mtu": {"type": "integer", "minimum": 576, "maximum": 9000, "description": "Optional path/overlay MTU in bytes (e.g. 1450 for VXLAN/Geneve/OVS, 1500 standard, 9000 jumbo)"},
+                "dds_data_port": optional("integer", json!({"minimum": 0, "maximum": 65535})),
+                "docker_network_mode": optional("string", json!({"enum": ["bridge", "host", "ovs", "macvlan", null]})),
+                "k8s_namespace": optional("string", json!({})),
+                "k8s_service_dns": optional("string", json!({})),
+                "k8s_pod_ip": optional("string", json!({})),
+                "k8s_multus_network": optional("string", json!({"description": "Kubernetes Multus NetworkAttachmentDefinition name (e.g. horai-ovs-data or ns/horai-ovs-data)"})),
+                "mtu": optional("integer", json!({"minimum": 576, "maximum": 9000, "description": "Path/overlay MTU in bytes (e.g. 1450 for VXLAN/Geneve/OVS, 1500 standard, 9000 jumbo)"})),
+                "clear_fields": {"type": "array", "items": {"type": "string"}, "description": "Optional network fields to reset, the same as giving them as null"},
             }),
             required: &[],
             waits: |_| false,
             run: set_environment,
+        },
+        Tool {
+            name: "reset_environment",
+            description: "Resets the stored environment to automatic defaults or to a named preset.",
+            properties: json!({"preset": {"type": "string"}}),
+            required: &[],
+            waits: |_| false,
+            run: |client, args| client.post("/environment/reset", &args.body_without(&[])),
         },
         Tool {
             name: "create_session",
@@ -238,20 +391,13 @@ pub fn all() -> Vec<Tool> {
                 "bind": {"type": "string", "description": "Local ip:port. Required for udp and a tcp server, where port 0 picks a free one; optional for a tcp client"},
                 "framing": {"type": "string", "enum": ["lf", "crlf", "raw", "len2be", "len4be"], "description": "tcp: how messages are separated, lf by default"},
                 "multicast": {"type": "array", "items": {"type": "string"}, "description": "udp: IPv4 groups to join, such as [\"239.1.2.3\"]. Bind to 0.0.0.0 and the port of the group"},
-                "interface": {"type": "string", "description": "udp: IPv4 address of the adapter for multicast, from list_interfaces"},
+                "interface": {"type": "string", "description": "udp: name or IPv4 address of the adapter for multicast, from list_interfaces. Without it the one of the environment profile is used, except on loopback"},
                 "broadcast": {"type": "boolean", "description": "udp: allow broadcast targets, such as the broadcast address of an adapter from list_interfaces. Several sessions can then receive on the same port"},
-                "documents": {
-                    "type": "array",
-                    "items": {"type": "object"},
-                    "description": "dds with topics: the QoS and topic documents (DDS XML, IDL or .msg), as {\"name\":\"qos.xml\",\"content\":\"<dds>..\"}; without content the name of a file on the server",
-                },
-                "topics": {
-                    "type": "array",
-                    "items": {"type": "object"},
-                    "description": "dds: the topics to use, instead of participant, writer and reader: {\"topic\":\"Name\",\"direction\":\"publish|subscribe|both\",\"qos\":\"Library::Profile\",\"type\":\"only for a topic the documents do not define\"}. Without qos the documents decide, else the DDS default",
-                },
+                "documents": documents_property("dds with topics: the QoS and topic documents (DDS XML, IDL or .msg)"),
+                "topics": topics_property(),
                 "domain": {"type": "integer", "minimum": 0, "maximum": 232, "description": "dds with topics: domain ID; by default the one of the first topic"},
-                "local_only": {"type": "boolean", "description": "dds with topics: use the loopback adapter only"},
+                "local_only": {"type": "boolean", "description": "dds with topics: use the loopback adapter only. Without it a saved environment profile with dds_discovery local_only decides"},
+                "network": network_property(),
                 "xml": {"type": "string", "description": "dds without topics: name of an .xml, .idl or .msg file on the server; give this or xml_content"},
                 "xml_content": {"type": "string", "description": "dds: the XML or IDL itself, when the server has no such file"},
                 "qos": {"type": "string", "description": "dds: QoS profile of the XML, as Library::Profile, for the writer and the reader instead of their own"},
@@ -281,11 +427,22 @@ pub fn all() -> Vec<Tool> {
         },
         Tool {
             name: "close_session",
-            description: "Closes a session and frees its port. Its log is deleted unless keep_log is true.",
+            description: "Closes a session and frees its port. Its log is deleted unless keep_log is true. Closing a session that is not there succeeds with already_closed.",
             properties: session_and(json!({"keep_log": {"type": "boolean"}})),
             required: &["session_id"],
             waits: |_| false,
-            run: |client, args| client.delete(&args.session(&args.query(&["keep_log"]))),
+            run: |client, args| {
+                let closed = client.delete(&args.session(&args.query(&["keep_log"])));
+                closed.or_else(|error| {
+                    // Only the server knows sessions, so a retry must not look like a failure.
+                    let gone = error.0["message"].as_str().unwrap_or_default();
+                    if error.0["code"] == "not_found" && gone.starts_with("no such session") {
+                        let id = &args.0["session_id"];
+                        return Ok(json!({"id": id, "state": "closed", "already_closed": true}));
+                    }
+                    Err(error)
+                })
+            },
         },
         Tool {
             name: "send",
@@ -305,15 +462,16 @@ pub fn all() -> Vec<Tool> {
         },
         Tool {
             name: "get_frames",
-            description: "Returns sent, received and refused messages in order. Continue with after set to the returned cursor. With wait_ms it waits until at least one matches.",
+            description: "Returns sent, received and refused messages in order. Continue with after set to the returned cursor. With wait_ms it waits until at least one matches. With all it returns everything up to now at once, which can be large.",
             properties: session_and(json!({
                 "after": after_property(),
                 "filter": filter_property(),
                 "limit": {"type": "integer", "minimum": 0, "maximum": 1000, "description": "100 by default"},
                 "wait_ms": {"type": "integer", "minimum": 0, "description": "0 by default"},
+                "all": {"type": "boolean", "description": "Everything up to now instead of one page; not with limit"},
             })),
             required: &["session_id"],
-            waits: |args| given(args, "wait_ms"),
+            waits: |args| given(args, "wait_ms") || args["all"] == true,
             run: get_frames,
         },
         Tool {
@@ -369,13 +527,15 @@ pub fn all() -> Vec<Tool> {
                 "file": {"type": "string", "description": "Name of an .xml, .idl or .msg file on the server"},
                 "xml": {"type": "string", "description": "Text of the schema"},
                 "source": {"type": "string", "description": "Name for the text; its extension tells the format, and it names the type of a .msg"},
+                "participant": {"type": "string", "description": "Library::Participant whose writer it is and whose domain counts"},
+                "writer": {"type": "string", "description": "Publisher::Writer whose type to describe first"},
             }),
             required: &[],
             waits: |_| false,
             run: |client, args| match (args.has("file"), args.0.get("xml")) {
-                (true, None) => client.get(&format!("/dds/schema{}", args.query(&["file"]))),
+                (true, None) => client.get(&format!("/dds/schema{}", args.query(&["file", "participant", "writer"]))),
                 (false, Some(Value::String(xml))) => {
-                    let path = format!("/dds/schema{}", args.query(&["source"]));
+                    let path = format!("/dds/schema{}", args.query(&["source", "participant", "writer"]));
                     client.request("POST", &path, Some(xml.clone()))
                 }
                 _ => Err(Error::argument("file", "give either file or xml, as text")),
@@ -385,7 +545,7 @@ pub fn all() -> Vec<Tool> {
             name: "read_dds_documents",
             description: "Reads QoS and topic documents together: domains, participants, topics with types, QoS profiles with their effective policies, and problems with their place. Use it before create_session with topics.",
             properties: json!({
-                "documents": {"type": "array", "items": {"type": "object"}, "description": "As for create_session"},
+                "documents": documents_property("As for create_session"),
             }),
             required: &["documents"],
             waits: |_| false,
@@ -401,7 +561,7 @@ pub fn all() -> Vec<Tool> {
         },
         Tool {
             name: "list_samples",
-            description: "Lists the built-in samples for TCP, UDP and DDS, what each shows, and which run.",
+            description: "Lists the built-in samples for TCP, UDP and DDS, what each shows, the scenario steps to try on it, and which run.",
             properties: json!({}),
             required: &[],
             waits: |_| false,
@@ -452,7 +612,7 @@ pub fn all() -> Vec<Tool> {
             description: "Saves a scenario, replacing one with the same name.",
             properties: with(
                 name_property("1 to 100 characters"),
-                json!({"steps": steps_property()}),
+                json!({"steps": steps_property(), "proto": proto_property()}),
             ),
             required: &["name", "steps"],
             waits: |_| false,
@@ -476,7 +636,8 @@ pub fn all() -> Vec<Tool> {
                 "scenario": {"type": "string", "description": "Name of a saved scenario; give this or steps"},
                 "steps": steps_property(),
                 "name": {"type": "string", "description": "Label for a run of steps"},
-                "wait_ms": {"type": "integer", "minimum": 0, "description": "30000 by default; 0 returns at once"},
+                "proto": proto_property(),
+                "wait_ms": {"type": "integer", "minimum": 0, "description": "30000 by default; 0 returns at once. Cancelling the request while it waits stops the run"},
             })),
             required: &["session_id"],
             waits: |_| true,
@@ -484,7 +645,13 @@ pub fn all() -> Vec<Tool> {
                 let wait = args.wait(30_000)?;
                 let body = args.body_without(&["session_id", "wait_ms"]);
                 let run = client.post(&args.session("/scenarios/run"), &body)?;
-                follow(client, run["run_id"].as_str().unwrap_or_default(), wait)
+                let id = run["run_id"].as_str().unwrap_or_default();
+                follow(client, args, id, wait).inspect_err(|error| {
+                    // Nobody would know the id of the run that goes on.
+                    if error.0["code"] == "cancelled" {
+                        let _ = client.post(&format!("/runs/{id}/stop"), &json!({}));
+                    }
+                })
             },
         },
         Tool {
@@ -504,7 +671,7 @@ pub fn all() -> Vec<Tool> {
             }),
             required: &["run_id"],
             waits: |args| given(args, "wait_ms"),
-            run: |client, args| follow(client, &args.text("run_id"), args.wait(0)?),
+            run: |client, args| follow(client, args, &args.text("run_id"), args.wait(0)?),
         },
         Tool {
             name: "control_run",
@@ -541,7 +708,7 @@ pub fn all() -> Vec<Tool> {
         },
         Tool {
             name: "stop_recording",
-            description: "Stops recording and returns the steps, ready for save_scenario or run_scenario.",
+            description: "Stops recording and returns the steps and the proto, ready for save_scenario or run_scenario.",
             properties: session_and(json!({})),
             required: &["session_id"],
             waits: |_| false,
@@ -560,20 +727,21 @@ pub fn all() -> Vec<Tool> {
             description: "Returns the whole log of a session as CSV or JSON. This can be large; narrow it with after and filter.",
             properties: session_and(json!({
                 "format": {"type": "string", "enum": ["csv", "json"]},
+                "bom": {"type": "boolean", "description": "csv: start with a byte order mark, which Excel needs to read UTF-8"},
                 "after": after_property(),
                 "filter": filter_property(),
             })),
             required: &["session_id", "format"],
             waits: |_| false,
             run: |client, args| {
-                let query = args.query(&["format", "after", "filter"]);
+                let query = args.query(&["format", "after", "filter", "bom"]);
                 client.get(&args.session(&format!("/export{query}")))
             },
         },
     ]
 }
 
-fn send(client: &Client, args: &Args) -> Result<Value> {
+fn send(client: &Client, args: &Args<'_>) -> Result<Value> {
     let path = args.session("/send");
     let mut body = args.body_without(&["session_id", "repeat", "interval_ms"]);
     if !args.has("repeat") {
@@ -611,107 +779,204 @@ fn send(client: &Client, args: &Args) -> Result<Value> {
                 return Err(error);
             }
         }
+        args.1.progress(n, repeat, "messages sent");
         if n < repeat {
-            thread::sleep(interval.saturating_sub(started.elapsed()));
+            args.pause(interval.saturating_sub(started.elapsed()))?;
         }
     }
     Ok(progress)
 }
 
-fn get_frames(client: &Client, args: &Args) -> Result<Value> {
+fn get_frames(client: &Client, args: &Args<'_>) -> Result<Value> {
     let started = Instant::now();
     let wait = args.wait(0)?;
-    let mut page = client.get(&args.session(&format!(
-        "/frames{}",
-        args.query(&["after", "filter", "limit"])
-    )))?;
-    let rest = args.query(&["filter", "limit"]);
-    let rest = rest.replacen('?', "&", 1);
+    let all = args.0.get("all") == Some(&Value::Bool(true));
+    if all && args.has("limit") {
+        return Err(Error::argument("limit", "give either all or limit"));
+    }
+    let limit = if all {
+        "&limit=1000".to_owned()
+    } else {
+        String::new()
+    };
+    let rest = args.query(&["filter", "limit"]).replacen('?', "&", 1) + &limit;
+    let after = if args.has("after") {
+        args.text("after")
+    } else {
+        "0".to_owned()
+    };
+    let read = |after: &str| client.get(&args.session(&format!("/frames?after={after}{rest}")));
+    let mut page = read(&after)?;
     let mut missed = page["missed"].as_u64().unwrap_or(0);
+    let mut frames = Vec::new();
+    // What arrives while reading belongs to the next call, else this one might never end.
+    let mut end = None;
     loop {
-        let found = page["frames"].as_array().is_some_and(|f| !f.is_empty());
+        if let Some(found) = page["frames"].as_array_mut() {
+            frames.append(found);
+        }
         let all_read = page["cursor"].as_u64() >= page["last_seq"].as_u64();
         let ended = page["closed"] == true && all_read;
-        if found || ended || started.elapsed() >= wait {
+        let enough = if all && !frames.is_empty() {
+            let end = *end.get_or_insert(page["last_seq"].as_u64());
+            page["cursor"].as_u64() >= end
+        } else {
+            !frames.is_empty()
+        };
+        // Without a wait, `all` still has to look through the whole log.
+        let over = started.elapsed() >= wait && (all_read || !all);
+        if enough || ended || over {
             page["missed"] = missed.into();
+            page["frames"] = frames.into();
             return Ok(page);
         }
+        args.still_wanted()?;
         if all_read {
-            let left = wait.saturating_sub(started.elapsed());
-            thread::sleep(left.min(Duration::from_millis(50)));
+            args.waited(started, wait, "waiting for a message");
+            args.pause(wait.saturating_sub(started.elapsed()).min(TICK))?;
         }
-        let cursor = page["cursor"].as_u64().unwrap_or(0);
-        page = client.get(&args.session(&format!("/frames?after={cursor}{rest}")))?;
+        page = read(&page["cursor"].as_u64().unwrap_or(0).to_string())?;
         missed += page["missed"].as_u64().unwrap_or(0);
     }
 }
 
-fn set_environment(client: &Client, args: &Args) -> Result<Value> {
-    let current = client.get("/environment")?;
-    let mut profile = if let Some(preset_id) = args.0.get("preset").and_then(Value::as_str) {
-        current["presets"]
-            .as_array()
-            .and_then(|presets| {
-                presets
-                    .iter()
-                    .find(|p| p["id"].as_str() == Some(preset_id))
-                    .map(|p| p["profile"].clone())
-            })
-            .ok_or_else(|| {
-                Error::argument(
-                    "preset",
-                    format!("unknown environment preset '{preset_id}'"),
-                )
-            })?
-    } else {
-        current["profile"].clone()
-    };
-
-    for top in ["mode", "environment", "transport"] {
-        if let Some(v) = args.0.get(top) {
-            profile[top] = v.clone();
-        }
+fn set_environment(client: &Client, args: &Args<'_>) -> Result<Value> {
+    let mut state = client.patch("/environment", &args.body_without(&[]))?;
+    let ignored = state["ignored_locked_fields"].as_array();
+    let warnings: Vec<_> = ignored
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|field| {
+            format!("{field} is locked by a HORAI_* variable of the server and keeps its value")
+        })
+        .collect();
+    if !warnings.is_empty() {
+        state["warnings"] = warnings.into();
     }
-    let net_fields = [
-        "bind_host",
-        "bind_port",
-        "target_host",
-        "target_port",
-        "interface",
-        "advertised_address",
-        "multicast_enabled",
-        "multicast_group",
-        "unicast_peers",
-        "dds_domain",
-        "dds_discovery",
-        "dds_data_port",
-        "docker_network_mode",
-        "k8s_namespace",
-        "k8s_service_dns",
-        "k8s_pod_ip",
-        "k8s_multus_network",
-        "mtu",
-    ];
-    for field in net_fields {
-        if let Some(v) = args.0.get(field) {
-            profile["network"][field] = v.clone();
-        }
-    }
-    client.put("/environment", &profile)
+    Ok(state)
 }
 
-/// Waits in pieces, because the server answers after 30 seconds at the latest.
-fn follow(client: &Client, run_id: &str, wait: Duration) -> Result<Value> {
+/// Waits in pieces, to notice when the caller gives up.
+fn follow(client: &Client, args: &Args<'_>, run_id: &str, wait: Duration) -> Result<Value> {
     let started = Instant::now();
     loop {
+        args.still_wanted()?;
         let left = wait.saturating_sub(started.elapsed());
-        let piece = left.as_millis().min(20_000);
+        let piece = left.min(client.patience()).as_millis();
         let run = client.get(&format!("/runs/{run_id}?wait_ms={piece}"))?;
         let going = run["status"] == "running" || run["status"] == "paused";
         if !going || left.is_zero() {
             return Ok(run);
         }
+        let steps = run["steps"].as_array().map_or(0, Vec::len);
+        let message = format!("{} of {steps} steps passed", run["passed"]);
+        args.waited(started, wait, &message);
     }
+}
+
+/// What an agent should know before it calls a tool, as MCP tool annotations.
+pub fn annotations(name: &str) -> Value {
+    // Reads only, and nothing outside of HORAI.
+    let read_only = [
+        "get_", "list_", "check_", "compute_", "build_", "dissect_", "read_", "export_",
+    ]
+    .iter()
+    .any(|start| name.starts_with(start));
+    // Loses something that was there: a log, a scenario, settings.
+    let destructive = [
+        "close_session",
+        "stop_sample",
+        "delete_scenario",
+        "save_scenario",
+        "set_environment",
+        "reset_environment",
+        "start_recording",
+    ]
+    .contains(&name);
+    let idempotent = read_only
+        || [
+            "close_session",
+            "start_sample",
+            "stop_sample",
+            "save_scenario",
+            "set_environment",
+            "reset_environment",
+            "control_run",
+        ]
+        .contains(&name);
+    // Talks to other programs over the network.
+    let open_world = ["create_session", "send", "run_scenario"].contains(&name);
+    json!({
+        "title": title(name),
+        "readOnlyHint": read_only,
+        "destructiveHint": destructive,
+        "idempotentHint": idempotent,
+        "openWorldHint": open_world,
+    })
+}
+
+/// `get_dds_schema` as "Get DDS schema".
+pub fn title(name: &str) -> String {
+    let words = name.replace('_', " ").replace("dds", "DDS");
+    let mut letters = words.chars();
+    letters
+        .next()
+        .map(|first| first.to_uppercase().chain(letters).collect())
+        .unwrap_or_default()
+}
+
+/// JSON Schema of `structuredContent`. Results that are no object are under `result`, and an
+/// error has `code`, `message`, `field` and `retryable`; so nothing is required.
+pub fn output_schema(name: &str) -> Value {
+    const SESSION: &str = "id:string state:string profile:object local:string? peers:array? created_millis:integer last_seq:integer stats:object error:string?";
+    const RUN: &str = "run_id:string name:string proto:string session:string status:string started_millis:integer elapsed_ms:integer passed:integer failed:integer steps:array";
+    const ENVIRONMENT: &str = "configured:boolean detected_os:string detected_env:string profile:object env_overrides:array locked_fields:array ignored_locked_fields:array warnings:array resolved_interface_ip:string? effective_mtu:integer safe_udp_payload:integer presets:array";
+    let fields = match name {
+        "get_status" => "version:string api_version:integer client_version:string same_version:boolean started_millis:integer dds_backend:string active_sessions:integer transports:array capabilities:array environment:object?",
+        "get_health" => "status:string version:string environment:object?",
+        "get_environment" | "set_environment" | "reset_environment" => ENVIRONMENT,
+        "create_session" | "get_session" => SESSION,
+        "close_session" => "id:string state:string already_closed:boolean",
+        "list_sessions" => "sessions:array",
+        "send" => "req_id:string seq:integer size:integer requested:integer sent:integer first_seq:integer? last_seq:integer?",
+        "get_frames" => "frames:array cursor:integer last_seq:integer missed:integer closed:boolean",
+        "dissect_frame" => "layers:array",
+        "check_filter" => "valid:boolean",
+        "compute_checksum" => "size:integer checksums:array",
+        "build_packet" => "hex:string text:string size:integer",
+        "get_dds_schema" => "types:array",
+        "read_dds_documents" => "topics:array qos_profiles:array problems:array",
+        "get_topics" => "domain:integer local_only:boolean topics:array types:array enums:array",
+        "list_samples" => "samples:array",
+        "start_sample" => "id:string sessions:array",
+        "stop_sample" => "stopped:boolean",
+        "list_scenarios" => "scenarios:array",
+        "get_scenario" | "save_scenario" => "name:string proto:string steps:array",
+        "delete_scenario" => "deleted:string",
+        "run_scenario" | "get_run" | "control_run" => RUN,
+        "list_runs" => "runs:array",
+        "start_recording" | "get_recording" | "stop_recording" => {
+            "recording:boolean proto:string steps:array missed:integer"
+        }
+        "get_stats" => "state:string created_millis:integer last_seq:integer tx:integer rx:integer",
+        "list_interfaces" => "result:array",
+        _ => "",
+    };
+    let mut properties = json!({
+        "code": {"type": "string", "description": "Only of an error"},
+        "message": {"type": "string", "description": "Only of an error"},
+        "field": {"type": ["string", "null"], "description": "Only of an error: the argument to correct"},
+        "retryable": {"type": "boolean", "description": "Only of an error"},
+    });
+    for field in fields.split_whitespace() {
+        let (name, kind) = field.split_once(':').unwrap_or((field, "object"));
+        properties[name] = match kind.strip_suffix('?') {
+            Some(kind) => json!({"type": [kind, "null"]}),
+            None => json!({"type": kind}),
+        };
+    }
+    json!({"type": "object", "properties": properties, "additionalProperties": true})
 }
 
 #[cfg(test)]
@@ -741,7 +1006,7 @@ mod tests {
         let run = |name: &str, args: Value| {
             let tool = tools.iter().find(|t| t.name == name).unwrap();
             let Value::Object(args) = args else { panic!() };
-            let error = call(&client, tool, args).unwrap_err().0;
+            let error = call(&client, tool, args, &Patient).unwrap_err().0;
             (error["code"].clone(), error["field"].clone())
         };
         let invalid = json!("invalid_arguments");

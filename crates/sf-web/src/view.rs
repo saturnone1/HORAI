@@ -651,6 +651,21 @@ pub fn page() -> String {
         </aside>
         <div id="drawer-scrim" class="drawer-scrim" hidden></div>
 
+        <!-- Token of a server that other computers can reach -->
+        <div id="login-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="login-title" hidden>
+            <form id="login-form" class="modal-card">
+                <div class="modal-head">
+                    <strong id="login-title" data-i18n="loginTitle">{t("loginTitle")}</strong>
+                </div>
+                <p class="modal-desc" data-i18n="loginBody">{t("loginBody")}</p>
+                <input type="password" id="login-token" autocomplete="current-password" required data-i18n-aria="loginToken" aria-label=t("loginToken") data-i18n-placeholder="loginToken" placeholder=t("loginToken")/>
+                <p id="login-error" class="modal-error" role="alert" hidden></p>
+                <div class="modal-foot">
+                    <button type="submit" id="login-submit" class="btn-tx" data-i18n="loginSubmit">{t("loginSubmit")}</button>
+                </div>
+            </form>
+        </div>
+
         <!-- UDP Real-Network Broadcast Confirmation Modal -->
         <div id="broadcast-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="bc-modal-title" hidden>
             <div class="modal-card">

@@ -83,7 +83,12 @@ fn a_session_from_creation_to_export() {
     server.ok(&["session", "close", &id, "--keep-log"]);
     assert!(server.ok(&["frames", &id, "--limit", "1"]).contains("PING"));
     server.ok(&["session", "close", &id]);
-    assert_eq!(server.run(&["session", "get", &id]).status.code(), Some(1));
+    assert_eq!(server.run(&["session", "get", &id]).status.code(), Some(5));
+    let again = server.json(&["session", "close", &id]);
+    assert_eq!(
+        (&again["id"], &again["already_closed"]),
+        (&json!(id), &json!(true))
+    );
 }
 
 #[test]
@@ -135,7 +140,7 @@ fn scenarios_decide_the_exit_code() {
     assert_eq!(failed.status.code(), Some(1));
     server.ok(&["scenario", "delete", "wrong / 이름"]);
     let gone = server.run(&["scenario", "run", &id, "wrong / 이름"]);
-    assert_eq!(gone.status.code(), Some(1));
+    assert_eq!(gone.status.code(), Some(5));
     assert!(String::from_utf8_lossy(&gone.stderr).starts_with("error: "));
 }
 
@@ -159,7 +164,7 @@ fn commands_without_a_session() {
     let schema = server.json(&["dds", "schema", xml]);
     assert!(!schema["types"].as_array().unwrap().is_empty());
     let missing = server.run(&["dds", "schema", "no-such-file.xml"]);
-    assert_eq!(missing.status.code(), Some(1));
+    assert_eq!(missing.status.code(), Some(5));
 }
 
 #[test]
@@ -174,14 +179,28 @@ fn failures_are_told_apart() {
             error["code"].as_str().unwrap().to_owned(),
         )
     };
-    assert_eq!(code(&["stats", "nope"]), (Some(1), "not_found".into()));
+    assert_eq!(code(&["stats", "nope"]), (Some(5), "not_found".into()));
     let wrong = code(&["--token", "wrong", "session", "list"]);
-    assert_eq!(wrong, (Some(1), "unauthorized".into()));
+    assert_eq!(wrong, (Some(4), "unauthorized".into()));
     let nobody = code(&["--url", "http://127.0.0.1:1", "session", "list"]);
-    assert_eq!(nobody, (Some(1), "unreachable".into()));
+    assert_eq!(nobody, (Some(3), "unreachable".into()));
     let public = code(&["serve", "--addr", "0.0.0.0:0"]);
     assert_eq!(public, (Some(1), "io".into()));
+    let open = [
+        "serve",
+        "--addr",
+        "0.0.0.0:0",
+        "--allowed-host",
+        "a.example",
+    ];
+    assert_eq!(code(&open), (Some(1), "io".into()));
     // Usage errors.
+    let topic = ["--document", "x.xml", "--topic", "A=sideways"];
+    let create = ["session", "create", "--transport", "dds"];
+    let wrong = code(&[&create[..], &topic].concat());
+    assert_eq!(wrong, (Some(2), "invalid_arguments".into()));
+    let both = ["--json", "--output-format", "text", "status"];
+    assert_eq!(server.run(&both).status.code(), Some(2));
     assert_eq!(server.run(&["send", "s"]).status.code(), Some(2));
     assert_eq!(server.run(&["nonsense"]).status.code(), Some(2));
 }
@@ -288,7 +307,7 @@ fn repeated_sends_stop_at_the_first_failure() {
     while server.json(&["stats", &id])["tx"].as_u64() < Some(8) {}
     server.ok(&["session", "close", &id, "--keep-log"]);
     let output = sending.wait_with_output().unwrap();
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(7));
     let error: Value = serde_json::from_slice(&output.stderr).unwrap();
     assert_eq!(error["code"], "session_closed");
     let sent = error["details"]["sent"].as_u64().unwrap();
@@ -371,7 +390,7 @@ fn watch_follows_a_tcp_server_until_it_is_closed() {
         "{shown}"
     );
     assert!(shown.contains("\\u{1b}[2Jback"), "{shown:?}");
-    assert_eq!(server.run(&["watch", &id]).status.code(), Some(1));
+    assert_eq!(server.run(&["watch", &id]).status.code(), Some(5));
 }
 
 /// Windows offers no way to send Ctrl+C to a single child process.
@@ -650,4 +669,329 @@ fn env_get_and_set_cli_subcommands_work() {
         "{multus_line}"
     );
     assert!(multus_line.contains("mtu=1450"), "{multus_line}");
+}
+
+#[test]
+fn lists_can_be_printed_line_by_line_and_read_as_a_whole() {
+    let server = Server::start("formats");
+    let id = udp_session(&server);
+    server.ok(&["send", &id, "--text", "안녕", "--repeat", "1100"]);
+    let page = server.json(&["frames", &id, "--filter", "tx"]);
+    assert_eq!(page["frames"].as_array().unwrap().len(), 100);
+    let all = server.json(&["frames", &id, "--all", "--filter", "tx"]);
+    let seqs: Vec<_> = all["frames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["seq"].as_u64().unwrap())
+        .collect();
+    assert_eq!(seqs.len(), 1100);
+    assert!(seqs.windows(2).all(|pair| pair[0] < pair[1]));
+
+    let lines = |args: &[&str]| {
+        let text = server.ok(&[&["--output-format", "ndjson"], args].concat());
+        text.lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let frames = lines(&["frames", &id, "--all", "--filter", "tx"]);
+    assert_eq!(frames.len(), 1100);
+    assert_eq!(frames[0]["text"], "안녕");
+    assert_eq!(lines(&["session", "list"])[0]["id"], id.as_str());
+    assert_eq!(lines(&["sample", "list"]).len(), 8);
+    assert_eq!(lines(&["status"]).len(), 1);
+    // With `send`, whose --json is the payload.
+    let sent = lines(&["send", &id, "--json", "{}"]);
+    assert!(sent[0]["seq"].is_u64());
+
+    let export = ["export", &id, "--format", "csv", "--filter", "tx"];
+    let csv = server.run(&[&export[..], &["--bom"]].concat()).stdout;
+    assert!(csv.starts_with(b"\xef\xbb\xbf") && !csv[3..].starts_with(b"\xef"));
+    let plain = server.run(&export).stdout;
+    assert_eq!(csv[3..], plain);
+    let file = server.dir.join("bom.csv");
+    let to = ["--bom", "-o", file.to_str().unwrap()];
+    server.ok(&[&export[..], &to].concat());
+    assert!(fs::read(file).unwrap().starts_with(b"\xef\xbb\xbfs"));
+    let json = ["export", &id, "--format", "json", "--bom"];
+    assert_eq!(server.run(&json).status.code(), Some(2));
+}
+
+#[test]
+fn watch_ends_after_a_count_or_a_time() {
+    let server = Server::start("watch-end");
+    let id = udp_session(&server);
+    server.ok(&["send", &id, "--text", "x", "--repeat", "3"]);
+    let two = server.ok(&["watch", &id, "--filter", "tx", "--count", "2"]);
+    assert_eq!(two.lines().count(), 2, "{two}");
+    let few = ["watch", &id, "--filter", "tx", "--timeout-ms", "400"];
+    let output = server.run(&[&few[..], &["--count", "9"]].concat());
+    assert_eq!(output.status.code(), Some(6));
+    assert_eq!(String::from_utf8(output.stdout).unwrap().lines().count(), 3);
+    server.ok(&few);
+
+    // Closed by somebody before there were enough.
+    let mut command = server.command();
+    command
+        .args(["watch", &id, "--count", "9"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut watch = command.spawn().unwrap();
+    let mut lines = BufReader::new(watch.stdout.take().unwrap()).lines();
+    assert!(lines.next().unwrap().unwrap().contains("tx"));
+    server.ok(&["session", "close", &id]);
+    lines.for_each(drop);
+    assert_eq!(watch.wait().unwrap().code(), Some(7));
+}
+
+/// Passes connections on to the server, and cuts them when told to.
+fn relay(server: &Server) -> (String, std::sync::mpsc::Sender<()>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let target = server.url.strip_prefix("http://").unwrap().to_owned();
+    let (cut, cuts) = std::sync::mpsc::channel();
+    let open = std::sync::Arc::new(std::sync::Mutex::new(Vec::<TcpStream>::new()));
+    let known = open.clone();
+    std::thread::spawn(move || {
+        for client in listener.incoming().flatten() {
+            let upstream = TcpStream::connect(&target).unwrap();
+            known.lock().unwrap().push(client.try_clone().unwrap());
+            let host = target.clone();
+            let from = client.local_addr().unwrap().to_string();
+            let (mut to_server, mut from_server) = (upstream.try_clone().unwrap(), upstream);
+            let mut to_client = client.try_clone().unwrap();
+            std::thread::spawn(move || {
+                // The server only answers to its own name.
+                for line in BufReader::new(client).lines().map_while(Result::ok) {
+                    let line = line.replace(&from, &host);
+                    if write!(to_server, "{line}\r\n").is_err() {
+                        break;
+                    }
+                }
+            });
+            std::thread::spawn(move || std::io::copy(&mut from_server, &mut to_client));
+        }
+    });
+    std::thread::spawn(move || {
+        while cuts.recv().is_ok() {
+            for stream in open.lock().unwrap().drain(..) {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+        }
+    });
+    (url, cut)
+}
+
+#[test]
+fn watch_goes_on_where_the_connection_broke() {
+    let server = Server::start("reconnect");
+    let id = udp_session(&server);
+    let (url, cut) = relay(&server);
+    let mut command = server.command();
+    command
+        .args(["--url", &url, "--json", "watch", &id, "--reconnect"])
+        .args(["--filter", "tx", "--count", "3", "--timeout-ms", "20000"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut watch = command.spawn().unwrap();
+    let mut lines = BufReader::new(watch.stdout.take().unwrap()).lines();
+    let mut next = || {
+        let line = lines.next().unwrap().unwrap();
+        serde_json::from_str::<Value>(&line).unwrap()["text"].clone()
+    };
+    server.ok(&["send", &id, "--text", "one"]);
+    assert_eq!(next(), "one");
+    cut.send(()).unwrap();
+    server.ok(&["send", &id, "--text", "two"]);
+    server.ok(&["send", &id, "--text", "three"]);
+    assert_eq!((next(), next()), (json!("two"), json!("three")));
+    let output = watch.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let errors = String::from_utf8(output.stderr).unwrap();
+    assert!(errors.contains("connection lost"), "{errors}");
+}
+
+#[test]
+fn a_server_that_does_not_answer_is_a_timeout() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = Server::start("silent");
+    let started = std::time::Instant::now();
+    let args = ["--url", &url, "--http-timeout-ms", "300", "session", "list"];
+    let output = server.run(&args);
+    assert_eq!(output.status.code(), Some(6));
+    assert!(String::from_utf8_lossy(&output.stderr).starts_with("error: timeout"));
+    assert!(started.elapsed().as_secs() < 5);
+}
+
+#[test]
+fn runs_can_be_left_alone_and_controlled_and_keep_their_protocol() {
+    let server = Server::start("runs");
+    let id = udp_session(&server);
+    let file = server.dir.join("slow.json");
+    let scenario = json!({"name":"slow","proto":"udp","steps":[
+        {"kind":"send","mode":"text","payload":"A","to":"","repeat":2,"interval_ms":10},
+        {"kind":"delay","ms":30_000}]});
+    fs::write(&file, scenario.to_string()).unwrap();
+    let file = file.to_str().unwrap();
+    server.ok(&["scenario", "save", file]);
+    assert_eq!(server.json(&["scenario", "get", "slow"]), scenario);
+
+    let started = server.json(&["scenario", "run", &id, "slow", "--no-wait"]);
+    assert_eq!(
+        (&started["status"], &started["proto"]),
+        (&json!("running"), &json!("udp"))
+    );
+    let run = started["run_id"].as_str().unwrap();
+    let paused = server.json(&["scenario", "run-control", run, "pause"]);
+    assert_eq!(paused["status"], "paused");
+    server.ok(&["scenario", "run-control", run, "resume"]);
+    server.ok(&["scenario", "run-control", run, "stop"]);
+    let ended = server.run(&["--json", "scenario", "run-get", run, "--wait-ms", "5000"]);
+    assert_eq!(ended.status.code(), Some(1));
+    let ended: Value = serde_json::from_slice(&ended.stdout).unwrap();
+    assert_eq!(ended["status"], "stopped");
+
+    let late = server.run(&[
+        "--json",
+        "scenario",
+        "run",
+        &id,
+        file,
+        "--timeout-ms",
+        "200",
+    ]);
+    assert_eq!(late.status.code(), Some(6));
+    let late: Value = serde_json::from_slice(&late.stdout).unwrap();
+    assert_eq!(late["status"], "running");
+    server.ok(&[
+        "scenario",
+        "run-control",
+        late["run_id"].as_str().unwrap(),
+        "stop",
+    ]);
+
+    server.ok(&["record", "start", &id]);
+    server.ok(&["send", &id, "--text", "taped"]);
+    assert_eq!(server.json(&["record", "get", &id])["recording"], true);
+    server.ok(&["record", "stop", &id, "--save", "taped"]);
+    assert_eq!(server.json(&["scenario", "get", "taped"])["proto"], "udp");
+}
+
+#[test]
+fn dds_options_reach_the_session_and_the_rest_comes_from_the_environment() {
+    let server = Server::start("dds-options");
+    let set = ["env", "set", "--mode", "custom", "--interface", "127.0.0.1"];
+    let more = [
+        "--dds-discovery",
+        "unicast",
+        "--multicast",
+        "false",
+        "--mtu",
+        "1400",
+    ];
+    server.ok(&[&set[..], &more].concat());
+    let samples = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/samples/");
+    let text = fs::read_to_string(format!("{samples}robot_topics.xml")).unwrap();
+    // As a Windows editor saves it.
+    let topics = server.dir.join("bom_topics.xml");
+    fs::write(&topics, format!("\u{feff}{text}")).unwrap();
+    let topics = topics.to_str().unwrap();
+    let qos = format!("{samples}robot_qos.xml");
+    let create = ["session", "create", "--transport", "dds", "--domain", "94"];
+    let from = ["--document", topics, "--document", &qos];
+    let topic = "RobotState=both,pub-qos=RobotQos::Reliable,sub-qos=";
+    let network = [
+        "--topic",
+        topic,
+        "--unicast-peers",
+        "127.0.0.1:7998",
+        "--data-port",
+        "0",
+    ];
+    let info = server.json(&[&create[..], &from, &network].concat());
+    assert_eq!(
+        info["profile"]["network"],
+        json!({"interface":"127.0.0.1","multicast_enabled":false,
+            "multicast_group":"239.255.0.1","unicast_peers":["127.0.0.1:7998"],"data_port":0,"mtu":1400})
+    );
+    let choice = &info["profile"]["topics"][0];
+    assert_eq!(choice["publish_qos"], "RobotQos::Reliable");
+    assert_eq!(choice["subscribe_qos"], "");
+    let id = info["id"].as_str().unwrap();
+    let shown = server.json(&["session", "topics", id]);
+    assert_eq!(shown["topics"][0]["topic"], "RobotState");
+
+    let udp = [
+        "session",
+        "create",
+        "--transport",
+        "udp",
+        "--bind",
+        "127.0.0.1:0",
+    ];
+    let wrong = server.run(&[&udp[..], &["--target", "127.0.0.1:9", "--mtu", "1400"]].concat());
+    assert_eq!(wrong.status.code(), Some(2));
+
+    let file = server.dir.join("twins.xml");
+    fs::write(&file, TWINS).unwrap();
+    let file = file.to_str().unwrap();
+    for (participant, writer_type) in [("App::A", "Ping"), ("App::B", "Pong")] {
+        let of = ["--participant", participant, "--writer", "P::W"];
+        let schema = server.json(&[&["dds", "schema", file][..], &of].concat());
+        assert_eq!(schema["resolved_writer"]["type"], writer_type, "{schema}");
+    }
+}
+
+#[test]
+fn environment_locks_are_warned_about_and_settings_can_be_cleared() {
+    let server = Server::start_with(
+        "env-lock",
+        &["--addr", "127.0.0.1:0"],
+        &[("HORAI_MTU", "1400")],
+    );
+    let output = server.run(&[
+        "--json",
+        "env",
+        "set",
+        "--mtu",
+        "1300",
+        "--interface",
+        "eth5",
+    ]);
+    assert_eq!(output.status.code(), Some(0));
+    let state: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(state["ignored_locked_fields"], json!(["network.mtu"]));
+    assert_eq!(state["warnings"].as_array().unwrap().len(), 1);
+    assert_eq!(state["profile"]["network"]["interface"], "eth5");
+    let errors = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        errors.starts_with("warning: network.mtu is locked"),
+        "{errors}"
+    );
+    let cleared = server.json(&["env", "set", "--clear", "interface"]);
+    assert!(cleared["profile"]["network"]["interface"].is_null());
+    let reset = server.json(&["env", "reset"]);
+    assert_eq!(reset["profile"]["network"]["mtu"], 1400);
+    assert!(server.ok(&["health"]).starts_with("ok\t"));
+    assert!(server.json(&["firewall"]).is_object());
+}
+
+#[test]
+fn a_remote_server_needs_the_token_from_everybody() {
+    let options = ["--addr", "0.0.0.0:0", "--allow-remote"];
+    let server = Server::start_with("remote", &options, &[]);
+    let port = server.url.rsplit(':').next().unwrap();
+    let url = format!("http://127.0.0.1:{port}");
+    server.ok(&["--url", &url, "session", "list"]);
+    let wrong = server.run(&["--url", &url, "--token", "no", "session", "list"]);
+    assert_eq!(wrong.status.code(), Some(4));
+    let mut stream = TcpStream::connect(("127.0.0.1", port.parse().unwrap())).unwrap();
+    let forged = "GET /api/v1/sessions HTTP/1.1\r\nHost: horai.example\r\nOrigin: http://horai.example\r\nSec-Fetch-Site: same-origin\r\nConnection: close\r\n\r\n";
+    stream.write_all(forged.as_bytes()).unwrap();
+    let mut first = String::new();
+    BufReader::new(stream).read_line(&mut first).unwrap();
+    assert!(first.contains(" 401 "), "{first}");
+    let open = server.run(&["serve", "--allow-remote", "--no-auth"]);
+    assert_eq!(open.status.code(), Some(2));
 }

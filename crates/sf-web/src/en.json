@@ -616,5 +616,11 @@
   "tutEnvChangeBtn": "Change",
   "udpMcastInlineLabel": "Group",
   "settingsEnvTitle": "Connection Mode & Environment",
-  "settingsEnvEditBtn": "Configure Mode & Environment"
+  "settingsEnvEditBtn": "Configure Mode & Environment",
+  "loginTitle": "Enter the access token",
+  "loginBody": "Other computers can reach this server, so it asks for its token. The server prints where the token file is when it starts.",
+  "loginToken": "API token",
+  "loginSubmit": "Sign in",
+  "loginWrong": "That is not the token.",
+  "envSavedLocked": "Saved, but fields locked by environment variables of the server keep their value: {fields}"
 }

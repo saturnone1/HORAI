@@ -1178,6 +1178,8 @@ svg { width: 1.05em; height: 1.05em; fill: none; stroke: currentColor; stroke-wi
     box-shadow: 0 20px 52px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--divider);
     animation: popIn 180ms var(--ease);
 }
+#login-token { width: 100%; box-sizing: border-box }
+.modal-error { margin: 8px 0 0; color: var(--danger, #c0392b) }
 .modal-card.modal-wide { width: min(620px, 100%) }
 .modal-head { display: flex; align-items: center; justify-content: space-between; gap: 10px }
 .modal-head strong { font-size: 14px; font-weight: 700 }

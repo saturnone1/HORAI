@@ -16,13 +16,15 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     process::ExitCode,
+    time::Duration,
 };
 
 const DEFAULT_URL: &str = "http://127.0.0.1:3210";
 
 /// TCP, UDP and DDS message workbench: server, command line and MCP server
 ///
-/// Exit codes: 0 success, 1 failure (also of a scenario), 2 wrong usage.
+/// Exit codes: 0 success, 1 failure (also of a scenario), 2 wrong usage, 3 server not reachable,
+/// 4 not allowed (token), 5 not found, 6 timeout, 7 not possible in the current state.
 #[derive(Parser)]
 #[command(name = "horai", version)]
 struct Cli {
@@ -37,22 +39,69 @@ struct Cli {
     /// API token; by default the one a local server saved
     #[arg(long, global = true, env = "HORAI_API_TOKEN", hide_env_values = true)]
     token: Option<String>,
+    /// How to print: text for people, one JSON document, or one JSON document per line and item
+    #[arg(long, global = true, value_enum, value_name = "FORMAT")]
+    output_format: Option<OutputFormat>,
+    /// Give up when the server does not begin to answer in this time [default: 60000]
+    #[arg(long, global = true, env = "HORAI_HTTP_TIMEOUT_MS", value_name = "MS", value_parser = clap::value_parser!(u64).range(1..))]
+    http_timeout_ms: Option<u64>,
     #[command(subcommand)]
     command: Cmd,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, clap::ValueEnum)]
+enum OutputFormat {
+    Text,
+    Json,
+    Ndjson,
+}
+
+/// What went wrong, for scripts. 1 and 2 are what they always were.
+fn exit_code(error: &Value) -> u8 {
+    match error["code"].as_str().unwrap_or_default() {
+        "invalid_arguments" => 2,
+        "unreachable" => 3,
+        "unauthorized" | "forbidden_host" | "forbidden_origin" => 4,
+        "not_found" => 5,
+        "timeout" | "send_timeout" => TIMED_OUT,
+        "session_closed" | "session_limit" | "run_limit" | "already_recording"
+        | "not_recording" | "no_topics" | "duplicate_req_id" | "busy" | "rejected" => 7,
+        _ => 1,
+    }
+}
+
+const TIMED_OUT: u8 = 6;
 
 #[derive(Subcommand)]
 enum Cmd {
     /// Start the server: browser UI and /api/v1
     Serve {
-        /// Loopback address to listen on [default: HORAI_ADDR or 127.0.0.1:3210]
+        /// Address to listen on [default: HORAI_ADDR or 127.0.0.1:3210]; one that others can
+        /// reach needs --allow-remote
         #[arg(long)]
         addr: Option<String>,
+        /// Let other computers in. All of them need the token, also the browser UI
+        #[arg(long)]
+        allow_remote: bool,
+        /// Name and port by which others reach the server, such as horai.example:3210; several
+        /// times for several [default with --allow-remote: any]
+        #[arg(long = "allowed-host", value_name = "HOST:PORT", value_delimiter = ',')]
+        allowed_hosts: Vec<String>,
+        /// Where the token, scenarios and environment are kept [default: HORAI_DATA_DIR]
+        #[arg(long, value_name = "DIR")]
+        data_dir: Option<PathBuf>,
+        /// Do not ask programs of this computer for the token; refused when others can get in
+        #[arg(long, conflicts_with = "allow_remote")]
+        no_auth: bool,
     },
     /// Serve the Model Context Protocol on stdin and stdout
     Mcp,
     /// Show version, DDS backend, capabilities and active sessions of the server
     Status,
+    /// Check server liveness and its compact environment summary
+    Health,
+    /// Show inbound TCP/UDP firewall status
+    Firewall,
     /// List network interfaces
     Interfaces,
     /// Show or update the connection mode and environment network profile
@@ -97,6 +146,9 @@ enum Cmd {
         /// Wait this long for the first message
         #[arg(long)]
         wait_ms: Option<u64>,
+        /// Everything up to now instead of one page
+        #[arg(long, conflicts_with = "limit")]
+        all: bool,
     },
     /// Print messages as they come until the session ends or Ctrl+C
     #[command(after_help = help::WATCH)]
@@ -108,6 +160,15 @@ enum Cmd {
         /// Display filter, such as 'rx && payload contains "OK"'
         #[arg(long, default_value = "", hide_default_value = true)]
         filter: String,
+        /// Stop after this many messages
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
+        count: Option<u64>,
+        /// Stop after this time; with --count, exit code 6 when there were fewer messages
+        #[arg(long, value_name = "MS")]
+        timeout_ms: Option<u64>,
+        /// Go on where it stopped when the connection to the server breaks
+        #[arg(long)]
+        reconnect: bool,
     },
     /// Split a message into fields
     Dissect { session_id: String, seq: u64 },
@@ -139,6 +200,9 @@ enum Cmd {
         /// File to write instead of standard output
         #[arg(long, short)]
         output: Option<PathBuf>,
+        /// csv: start with a byte order mark, which Excel needs to read UTF-8
+        #[arg(long)]
+        bom: bool,
     },
 }
 
@@ -199,6 +263,14 @@ enum EnvCmd {
         /// Path/overlay MTU in bytes (576..=9000, e.g. 1450 for VXLAN/Geneve/OVS)
         #[arg(long)]
         mtu: Option<u16>,
+        /// Explicitly reset optional network fields; may be repeated or comma-separated
+        #[arg(long, value_delimiter = ',')]
+        clear: Vec<String>,
+    },
+    /// Reset to automatic defaults or to a named preset
+    Reset {
+        #[arg(long)]
+        preset: Option<String>,
     },
 }
 
@@ -286,8 +358,8 @@ enum SessionCmd {
         /// udp: IPv4 group to join; several separated by commas
         #[arg(long, value_name = "GROUP", value_delimiter = ',')]
         multicast: Option<Vec<String>>,
-        /// udp: IPv4 address of the adapter for multicast
-        #[arg(long, value_name = "IP")]
+        /// udp: adapter for multicast, dds: adapter to use; its name or IPv4 address
+        #[arg(long, value_name = "NAME|IP")]
         interface: Option<String>,
         /// udp: allow broadcast targets; several sessions can share the port to receive them
         #[arg(long)]
@@ -299,8 +371,8 @@ enum SessionCmd {
         /// the server; several times for several documents
         #[arg(long = "document", value_name = "FILE", requires = "topics", conflicts_with_all = ["xml", "xml_file"])]
         documents: Vec<PathBuf>,
-        /// dds: topic to use, as NAME, NAME=publish, NAME=subscribe or NAME=both; several times
-        /// for several topics
+        /// dds: topic to use, as NAME, NAME=publish, NAME=subscribe or NAME=both, then optionally
+        /// ,type=TYPE ,qos=PROFILE ,pub-qos=PROFILE ,sub-qos=PROFILE; several times for several topics
         #[arg(long = "topic", value_name = "TOPIC", requires = "documents")]
         topics: Vec<String>,
         /// dds with --topic: domain ID [default: the one of the topic]
@@ -309,6 +381,27 @@ enum SessionCmd {
         /// dds with --topic: use the loopback adapter only
         #[arg(long, requires = "topics")]
         local_only: bool,
+        /// dds: address or host name told to peers [default: from the environment, like the next ones]
+        #[arg(long)]
+        advertised_address: Option<String>,
+        /// dds: discovery by multicast
+        #[arg(long, value_name = "true|false")]
+        multicast_enabled: Option<bool>,
+        /// dds: multicast group of the discovery
+        #[arg(long)]
+        multicast_group: Option<String>,
+        /// dds: host:port of peers to look for; several separated by commas
+        #[arg(long, value_delimiter = ',')]
+        unicast_peers: Option<Vec<String>>,
+        /// dds: UDP port of the discovery; 0 picks a free one
+        #[arg(long)]
+        discovery_port: Option<u16>,
+        /// dds: UDP port for data; 0 picks a free one
+        #[arg(long)]
+        data_port: Option<u16>,
+        /// dds: path MTU
+        #[arg(long, value_parser = clap::value_parser!(u16).range(576..=9000))]
+        mtu: Option<u16>,
         /// dds: name of an .xml, .idl or .msg file on the server
         #[arg(long)]
         xml: Option<String>,
@@ -327,6 +420,10 @@ enum SessionCmd {
     },
     List,
     Get {
+        session_id: String,
+    },
+    /// Show topics, types and QoS of a DDS topic session
+    Topics {
         session_id: String,
     },
     Close {
@@ -382,7 +479,15 @@ enum DdsCmd {
         files: Vec<PathBuf>,
     },
     /// Describe a local schema file, or one on the server when there is no such local file
-    Schema { xml: String },
+    Schema {
+        xml: String,
+        /// Library::Participant whose writer it is and whose domain counts
+        #[arg(long)]
+        participant: Option<String>,
+        /// Publisher::Writer whose type to describe
+        #[arg(long)]
+        writer: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -408,12 +513,31 @@ enum ScenarioCmd {
         session_id: String,
         /// File, or name of a saved scenario
         scenario: String,
+        /// Stop waiting after this time, with exit code 6; the run goes on [default: no limit]
+        #[arg(long, value_name = "MS")]
+        timeout_ms: Option<u64>,
+        /// Return at once with the run id, for run-get and run-control
+        #[arg(long, conflicts_with = "timeout_ms")]
+        no_wait: bool,
     },
     /// List running and past runs, newest first
     Runs {
         /// Only runs on this session
         #[arg(long, value_name = "SESSION_ID")]
         session: Option<String>,
+    },
+    /// Show one run; exit code 1 when it failed or was stopped
+    RunGet {
+        run_id: String,
+        /// Wait this long for its end
+        #[arg(long, default_value_t = 0)]
+        wait_ms: u64,
+    },
+    /// Stop, pause or resume a run
+    RunControl {
+        run_id: String,
+        #[arg(value_parser = ["stop", "pause", "resume"])]
+        action: String,
     },
 }
 
@@ -425,6 +549,8 @@ enum RecordCmd {
         #[arg(long, value_parser = ["new", "append"])]
         mode: Option<String>,
     },
+    /// Show the recording in progress without stopping it
+    Get { session_id: String },
     /// Stop and print the steps as a scenario
     Stop {
         session_id: String,
@@ -459,32 +585,51 @@ fn json_output(matches: &ArgMatches) -> bool {
 
 fn main() -> ExitCode {
     let matches = with_output_option(Cli::command()).get_matches();
-    let as_json = json_output(&matches);
+    let json = json_output(&matches);
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
-    match run(cli, as_json) {
+    let format = match cli.output_format {
+        Some(format) if json && format != OutputFormat::Json => {
+            let message = "--json is the same as --output-format json; give one of them";
+            let conflict = clap::error::ErrorKind::ArgumentConflict;
+            Cli::command().error(conflict, message).exit()
+        }
+        Some(format) => format,
+        None if json => OutputFormat::Json,
+        None => OutputFormat::Text,
+    };
+    match run(cli, format) {
         Ok(code) => code,
         Err(Error(error)) => {
-            let text = if as_json {
-                error.to_string()
+            let text = if format == OutputFormat::Text {
+                describe_error(&error)
             } else {
-                let text = |key: &str| error[key].as_str().unwrap_or_default().to_owned();
-                let field = error["field"].as_str().map(|f| format!(" ({f})"));
-                let details = &error["details"];
-                let progress = details.get("requested").map(|requested| {
-                    format!(" (after sending {} of {requested})", details["sent"])
-                });
-                format!(
-                    "error: {}{}: {}{}",
-                    text("code"),
-                    field.unwrap_or_default(),
-                    printable(&text("message")),
-                    progress.unwrap_or_default()
-                )
+                error.to_string()
             };
             let _ = writeln!(io::stderr(), "{text}");
-            ExitCode::FAILURE
+            exit_code(&error).into()
         }
     }
+}
+
+fn describe_error(error: &Value) -> String {
+    let text = |key: &str| error[key].as_str().unwrap_or_default().to_owned();
+    let field = error["field"].as_str().map(|f| format!(" ({f})"));
+    let details = &error["details"];
+    let progress = details
+        .get("requested")
+        .map(|requested| format!(" (after sending {} of {requested})", details["sent"]));
+    format!(
+        "error: {}{}: {}{}",
+        text("code"),
+        field.unwrap_or_default(),
+        printable(&text("message")),
+        progress.unwrap_or_default()
+    )
+}
+
+/// Stays readable next to JSON on standard output.
+fn warn(message: &str) {
+    let _ = writeln!(io::stderr(), "warning: {}", printable(message));
 }
 
 fn file_error(path: &Path, error: impl std::fmt::Display) -> Error {
@@ -495,13 +640,66 @@ fn read_scenario(path: &Path) -> Result<Value> {
     let bytes = fs::read(path).map_err(|e| file_error(path, e))?;
     // Windows editors like to start files with a byte order mark.
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-    let scenario: Value = serde_json::from_slice(bytes).map_err(|e| file_error(path, e))?;
+    let mut scenario: Value = serde_json::from_slice(bytes).map_err(|e| file_error(path, e))?;
     if !scenario["steps"].is_array() {
         return Err(file_error(path, "not a scenario: there are no steps"));
     }
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    let name = scenario["name"].as_str().unwrap_or(&stem);
-    Ok(json!({"name": name, "steps": scenario["steps"]}))
+    if scenario["name"].as_str().is_none() {
+        scenario["name"] = stem.into_owned().into();
+    }
+    Ok(scenario)
+}
+
+/// Windows editors like to start files with a byte order mark, which no parser wants.
+fn read_text(path: &Path) -> Result<String> {
+    let text = fs::read_to_string(path).map_err(|e| file_error(path, e))?;
+    Ok(text
+        .strip_prefix('\u{feff}')
+        .map(str::to_owned)
+        .unwrap_or(text))
+}
+
+/// `NAME[=DIRECTION][,type=T][,qos=P][,pub-qos=P][,sub-qos=P]`; `qos` is for topics without one.
+fn topic_choice(text: &str, qos: Option<&str>) -> Result<Value> {
+    let mut parts = text.split(',');
+    let first = parts.next().unwrap_or_default();
+    let (name, direction) = first.split_once('=').unwrap_or((first, "both"));
+    let wrong = |message: String| Error::argument("topic", format!("--topic {text}: {message}"));
+    if name.trim().is_empty() {
+        return Err(wrong("the name is missing".into()));
+    }
+    if !["publish", "subscribe", "both"].contains(&direction) {
+        let message = format!("'{direction}' is not publish, subscribe or both");
+        return Err(wrong(message));
+    }
+    let mut choice = json!({"topic": name, "direction": direction});
+    if let Some(qos) = qos {
+        choice["qos"] = qos.into();
+    }
+    for part in parts {
+        let (key, value) = part.split_once('=').unwrap_or((part, ""));
+        let field = match key {
+            "type" => "type",
+            "qos" => "qos",
+            "pub-qos" => "publish_qos",
+            "sub-qos" => "subscribe_qos",
+            _ => {
+                let message = format!("'{key}' is not type, qos, pub-qos or sub-qos");
+                return Err(wrong(message));
+            }
+        };
+        choice[field] = value.into();
+    }
+    Ok(choice)
+}
+
+/// Unset options are not part of a request: null would be a value there.
+fn without_nulls(mut value: Value) -> Value {
+    if let Value::Object(fields) = &mut value {
+        fields.retain(|_, value| !value.is_null());
+    }
+    value
 }
 
 /// A local file with its content, else the name for the server to look up.
@@ -510,7 +708,7 @@ fn documents(files: &[PathBuf]) -> Result<Vec<Value>> {
         if !path.is_file() {
             return Ok(json!({"name": path}));
         }
-        let content = fs::read_to_string(path).map_err(|e| file_error(path, e))?;
+        let content = read_text(path)?;
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         Ok(json!({"name": name, "content": content}))
     };
@@ -522,6 +720,8 @@ fn request(command: Cmd) -> Result<(&'static str, Value)> {
     Ok(match command {
         Cmd::Serve { .. } | Cmd::Mcp | Cmd::Watch { .. } => unreachable!("not requests"),
         Cmd::Status => ("get_status", json!({})),
+        Cmd::Health => ("get_health", json!({})),
+        Cmd::Firewall => ("get_firewall", json!({})),
         Cmd::Interfaces => ("list_interfaces", json!({})),
         Cmd::Env(EnvCmd::Get) => ("get_environment", json!({})),
         Cmd::Env(EnvCmd::Set {
@@ -547,6 +747,7 @@ fn request(command: Cmd) -> Result<(&'static str, Value)> {
             k8s_pod_ip,
             k8s_multus_network,
             mtu,
+            clear,
         }) => (
             "set_environment",
             json!({
@@ -572,8 +773,10 @@ fn request(command: Cmd) -> Result<(&'static str, Value)> {
                 "k8s_pod_ip": k8s_pod_ip,
                 "k8s_multus_network": k8s_multus_network,
                 "mtu": mtu,
+                "clear_fields": (!clear.is_empty()).then_some(clear),
             }),
         ),
+        Cmd::Env(EnvCmd::Reset { preset }) => ("reset_environment", json!({"preset": preset})),
         Cmd::Session(SessionCmd::Create {
             transport,
             role,
@@ -586,6 +789,13 @@ fn request(command: Cmd) -> Result<(&'static str, Value)> {
             topics,
             domain,
             local_only,
+            advertised_address,
+            multicast_enabled,
+            multicast_group,
+            unicast_peers,
+            discovery_port,
+            data_port,
+            mtu,
             framing,
             xml,
             xml_file,
@@ -594,27 +804,46 @@ fn request(command: Cmd) -> Result<(&'static str, Value)> {
             writer,
             reader,
         }) => {
-            let xml_content = xml_file
-                .map(|path| fs::read_to_string(&path).map_err(|e| file_error(&path, e)))
-                .transpose()?;
+            let xml_content = xml_file.map(|path| read_text(&path)).transpose()?;
+            let dds = transport == "dds";
+            // What is not given comes from the environment of the server.
+            let mut network = without_nulls(json!({
+                "advertised_address": advertised_address,
+                "multicast_enabled": multicast_enabled, "multicast_group": multicast_group,
+                "unicast_peers": unicast_peers, "discovery_port": discovery_port,
+                "data_port": data_port, "mtu": mtu,
+            }));
+            let given = network.as_object().and_then(|n| n.keys().next().cloned());
+            if let (false, Some(name)) = (dds, given) {
+                let option = name.replace('_', "-");
+                let message = format!("--{option} is only for --transport dds");
+                return Err(Error::argument(&name, message));
+            }
+            if let (true, Some(interface)) = (dds, &interface) {
+                network["interface"] = interface.as_str().into();
+            }
+            let network = Some(network).filter(|n| n.as_object().is_some_and(|n| !n.is_empty()));
+            let interface = interface.filter(|_| !dds);
+            if !topics.is_empty() {
+                let topics: Result<Vec<_>> = topics
+                    .iter()
+                    .map(|topic| topic_choice(topic, qos.as_deref()))
+                    .collect();
+                let args = json!({
+                    "transport": transport, "documents": documents(&files)?, "domain": domain,
+                    "local_only": local_only.then_some(true), "topics": topics?,
+                    "network": network,
+                });
+                return Ok(("create_session", args));
+            }
             let args = json!({
+                "network": network,
                 "transport": transport, "role": role, "target": target, "bind": bind,
                 "multicast": multicast, "framing": framing, "xml": xml,
                 "xml_content": xml_content, "qos": qos, "participant": participant,
                 "writer": writer, "reader": reader, "interface": interface,
                 "broadcast": broadcast.then_some(true),
             });
-            if !topics.is_empty() {
-                let choice = |topic: &String| {
-                    let (name, direction) = topic.split_once('=').unwrap_or((topic, "both"));
-                    json!({"topic": name, "direction": direction, "qos": qos})
-                };
-                let args = json!({
-                    "transport": transport, "documents": documents(&files)?, "domain": domain,
-                    "local_only": local_only, "topics": topics.iter().map(choice).collect::<Vec<_>>(),
-                });
-                return Ok(("create_session", args));
-            }
             ("create_session", args)
         }
         Cmd::Sample(SampleCmd::List) => ("list_samples", json!({})),
@@ -630,6 +859,9 @@ fn request(command: Cmd) -> Result<(&'static str, Value)> {
         Cmd::Session(SessionCmd::List) => ("list_sessions", json!({})),
         Cmd::Session(SessionCmd::Get { session_id }) => {
             ("get_session", json!({"session_id": session_id}))
+        }
+        Cmd::Session(SessionCmd::Topics { session_id }) => {
+            ("get_topics", json!({"session_id": session_id}))
         }
         Cmd::Session(SessionCmd::Close {
             session_id,
@@ -661,11 +893,12 @@ fn request(command: Cmd) -> Result<(&'static str, Value)> {
             filter,
             limit,
             wait_ms,
+            all,
         } => (
             "get_frames",
             json!({
                 "session_id": session_id, "after": after, "filter": filter,
-                "limit": limit, "wait_ms": wait_ms,
+                "limit": limit, "wait_ms": wait_ms, "all": all.then_some(true),
             }),
         ),
         Cmd::Dissect { session_id, seq } => (
@@ -683,15 +916,21 @@ fn request(command: Cmd) -> Result<(&'static str, Value)> {
             args["algorithm"] = algorithm.into();
             ("compute_checksum", args)
         }
-        Cmd::Dds(DdsCmd::Schema { xml }) => {
+        Cmd::Dds(DdsCmd::Schema {
+            xml,
+            participant,
+            writer,
+        }) => {
             let path = Path::new(&xml);
-            if path.is_file() {
-                let text = fs::read_to_string(path).map_err(|e| file_error(path, e))?;
+            let mut args = if path.is_file() {
                 let source = path.file_name().unwrap_or_default().to_string_lossy();
-                ("get_dds_schema", json!({"xml": text, "source": source}))
+                json!({"xml": read_text(path)?, "source": source})
             } else {
-                ("get_dds_schema", json!({"file": xml}))
-            }
+                json!({"file": xml})
+            };
+            args["participant"] = participant.into();
+            args["writer"] = writer.into();
+            ("get_dds_schema", args)
         }
         Cmd::Scenario(ScenarioCmd::List) => ("list_scenarios", json!({})),
         Cmd::Scenario(ScenarioCmd::Get { name }) => ("get_scenario", json!({"name": name})),
@@ -706,6 +945,8 @@ fn request(command: Cmd) -> Result<(&'static str, Value)> {
         Cmd::Scenario(ScenarioCmd::Run {
             session_id,
             scenario,
+            timeout_ms,
+            no_wait,
         }) => {
             let path = Path::new(&scenario);
             let mut args = if path.is_file() {
@@ -714,15 +955,28 @@ fn request(command: Cmd) -> Result<(&'static str, Value)> {
                 json!({"scenario": scenario})
             };
             args["session_id"] = session_id.into();
-            // Until it ends: a script needs the outcome.
-            args["wait_ms"] = u64::MAX.into();
+            args["wait_ms"] = if no_wait {
+                0
+            } else {
+                timeout_ms.unwrap_or(u64::MAX)
+            }
+            .into();
             ("run_scenario", args)
         }
         Cmd::Scenario(ScenarioCmd::Runs { session }) => ("list_runs", json!({"session": session})),
+        Cmd::Scenario(ScenarioCmd::RunGet { run_id, wait_ms }) => {
+            ("get_run", json!({"run_id": run_id, "wait_ms": wait_ms}))
+        }
+        Cmd::Scenario(ScenarioCmd::RunControl { run_id, action }) => {
+            ("control_run", json!({"run_id": run_id, "action": action}))
+        }
         Cmd::Record(RecordCmd::Start { session_id, mode }) => (
             "start_recording",
             json!({"session_id": session_id, "mode": mode}),
         ),
+        Cmd::Record(RecordCmd::Get { session_id }) => {
+            ("get_recording", json!({"session_id": session_id}))
+        }
         Cmd::Record(RecordCmd::Stop { session_id, .. }) => {
             ("stop_recording", json!({"session_id": session_id}))
         }
@@ -732,23 +986,47 @@ fn request(command: Cmd) -> Result<(&'static str, Value)> {
             format,
             after,
             filter,
+            bom,
             ..
-        } => (
-            "export_log",
-            json!({"session_id": session_id, "format": format, "after": after, "filter": filter}),
-        ),
+        } => {
+            if bom && format != "csv" {
+                return Err(Error::argument("bom", "--bom is only for --format csv"));
+            }
+            (
+                "export_log",
+                json!({
+                    "session_id": session_id, "format": format, "after": after,
+                    "filter": filter, "bom": bom.then_some(true),
+                }),
+            )
+        }
     })
 }
 
-fn run(cli: Cli, as_json: bool) -> Result<ExitCode> {
+fn run(cli: Cli, format: OutputFormat) -> Result<ExitCode> {
     let token = cli.token.filter(|token| !token.trim().is_empty());
     // A variable set to nothing counts as not set, as it does for the server.
     let url = Some(cli.url.trim()).filter(|url| !url.is_empty());
-    let client = Client::new(url.unwrap_or(DEFAULT_URL), token.clone());
+    let timeout = cli.http_timeout_ms.map(Duration::from_millis);
+    let client = Client::with_timeout(url.unwrap_or(DEFAULT_URL), token.clone(), timeout);
     let io_error = |e: io::Error| Error::new("io", e.to_string());
     match cli.command {
-        Cmd::Serve { addr } => {
-            let config = sf_web::config::Config::load(addr, token).map_err(io_error)?;
+        Cmd::Serve {
+            addr,
+            allow_remote,
+            allowed_hosts,
+            data_dir,
+            no_auth,
+        } => {
+            let options = sf_web::config::ServeOptions {
+                address: addr,
+                token,
+                allow_remote,
+                allowed_hosts: Some(allowed_hosts),
+                data_dir,
+                no_auth,
+            };
+            let config = sf_web::config::Config::load_with_options(options).map_err(io_error)?;
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()
@@ -764,84 +1042,200 @@ fn run(cli: Cli, as_json: bool) -> Result<ExitCode> {
             session_id,
             after,
             filter,
+            count,
+            timeout_ms,
+            reconnect,
         } => {
             let (id, filter) = (client::encode(&session_id), client::encode(&filter));
-            let path = format!("/sessions/{id}/events?after={after}&filter={filter}");
-            watch(&client, &path, as_json).map(|()| ExitCode::SUCCESS)
+            let watch = Watch {
+                path: format!("/sessions/{id}/events?after={after}&filter={filter}"),
+                as_json: format != OutputFormat::Text,
+                count,
+                timeout: timeout_ms.map(Duration::from_millis),
+                reconnect,
+            };
+            watch.run(&client).map(|()| ExitCode::SUCCESS)
         }
-        command => {
-            let output = match &command {
-                Cmd::Export { output, .. } => output.clone(),
-                _ => None,
-            };
-            let save = match &command {
-                Cmd::Record(RecordCmd::Stop { save, .. }) => save.clone(),
-                _ => None,
-            };
-            let (name, args) = request(command)?;
-            let answer = call(&client, name, args)?;
-            if name == "stop_recording" && answer["missed"].as_u64() > Some(0) {
-                let missed = &answer["missed"];
-                let _ = writeln!(io::stderr(), "warning: {missed} messages were not recorded");
-            }
-            if let Some(name) = &save {
-                let scenario = json!({"name": name, "steps": answer["steps"]});
-                call(&client, "save_scenario", scenario).inspect_err(|_| {
-                    // The recording is over, so this is the only copy of the steps.
-                    print(&answer.to_string());
-                })?;
-            }
-            let text = match &answer {
-                Value::String(text) => text.clone(),
-                answer if as_json || name == "export_log" => answer.to_string(),
-                answer => describe(name, answer),
-            };
-            if let Some(path) = output {
-                fs::write(&path, text).map_err(|e| file_error(&path, e))?;
-            } else {
-                print(&text);
-            }
-            let failed = name == "run_scenario" && answer["status"] != "passed";
-            Ok(if failed {
-                ExitCode::FAILURE
-            } else {
-                ExitCode::SUCCESS
-            })
-        }
+        command => execute(&client, command, format),
     }
 }
 
-/// Prints events until the session ends, which is a failure unless somebody closed it.
-fn watch(client: &Client, path: &str, as_json: bool) -> Result<()> {
-    // Being stopped by the user is the normal end. The lock keeps the last line whole.
-    std::thread::spawn(|| {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build();
-        let stopped = runtime.map(|runtime| runtime.block_on(tokio::signal::ctrl_c()));
-        if let Ok(Ok(())) = stopped {
-            let _out = io::stdout().lock();
-            std::process::exit(0);
+/// A command that is one request.
+fn execute(client: &Client, command: Cmd, format: OutputFormat) -> Result<ExitCode> {
+    let output = match &command {
+        Cmd::Export { output, .. } => output.clone(),
+        _ => None,
+    };
+    let save = match &command {
+        Cmd::Record(RecordCmd::Stop { save, .. }) => save.clone(),
+        _ => None,
+    };
+    // Whoever asked not to wait is not surprised that the run goes on.
+    let waited = matches!(
+        &command,
+        Cmd::Scenario(ScenarioCmd::Run { no_wait: false, .. })
+    );
+    let (name, args) = request(command)?;
+    let answer = call(client, name, args)?;
+    if ["stop_recording", "get_recording"].contains(&name) && answer["missed"].as_u64() > Some(0) {
+        warn(&format!("{} messages were not recorded", answer["missed"]));
+    }
+    // JSON output has the count in its page, lines have no place for it.
+    let paged = name == "get_frames" && format != OutputFormat::Json;
+    if paged && answer["missed"].as_u64() > Some(0) {
+        let missed = &answer["missed"];
+        warn(&format!(
+            "{missed} earlier messages are no longer available"
+        ));
+    }
+    if name == "get_status" && answer["same_version"] == false {
+        warn(&format!(
+            "the server is version {}, this is {}; some functions may be missing",
+            show(&answer["version"]),
+            show(&answer["client_version"])
+        ));
+    }
+    for warning in answer["warnings"].as_array().into_iter().flatten() {
+        if name == "set_environment" {
+            warn(warning.as_str().unwrap_or_default());
         }
-    });
-    let mut reason = None;
-    client.events(path, |event, mut data| {
-        if event == "closed" {
-            reason = data["reason"].as_str().map(str::to_owned);
+    }
+    if let Some(name) = &save {
+        let scenario = json!({"name": name, "proto": answer["proto"], "steps": answer["steps"]});
+        call(client, "save_scenario", scenario).inspect_err(|_| {
+            // The recording is over, so this is the only copy of the steps.
+            print(&answer.to_string());
+        })?;
+    }
+    let text = match (&answer, format) {
+        (Value::String(text), _) => text.clone(),
+        (answer, OutputFormat::Ndjson) => json_lines(name, answer),
+        (answer, OutputFormat::Json) => answer.to_string(),
+        (answer, OutputFormat::Text) if name == "export_log" => answer.to_string(),
+        (answer, OutputFormat::Text) => describe(name, answer),
+    };
+    if let Some(path) = output {
+        fs::write(&path, text).map_err(|e| file_error(&path, e))?;
+    } else {
+        print(&text);
+    }
+    let code = match answer["status"].as_str() {
+        _ if !["run_scenario", "get_run"].contains(&name) => 0,
+        Some("failed" | "stopped") => 1,
+        Some("running" | "paused") if waited => TIMED_OUT,
+        _ => 0,
+    };
+    Ok(code.into())
+}
+
+/// The items of a list on a line each, anything else on one line.
+fn json_lines(tool: &str, answer: &Value) -> String {
+    let list = match tool {
+        "list_interfaces" | "export_log" => answer,
+        "list_sessions" => &answer["sessions"],
+        "get_frames" => &answer["frames"],
+        "list_samples" => &answer["samples"],
+        "list_scenarios" => &answer["scenarios"],
+        "list_runs" => &answer["runs"],
+        "compute_checksum" => &answer["checksums"],
+        _ => &Value::Null,
+    };
+    match list {
+        Value::Array(items) => {
+            let lines: Vec<_> = items.iter().map(Value::to_string).collect();
+            lines.join("\n")
         }
-        let line = if as_json {
-            data["event"] = event.into();
-            data.to_string()
-        } else {
-            describe_event(event, &data)
-        };
-        let mut out = io::stdout().lock();
-        let written = writeln!(out, "{line}").and_then(|()| out.flush());
-        event != "closed" && written.is_ok()
-    })?;
-    match reason {
-        Some(reason) => Err(Error::new("session_failed", reason)),
-        None => Ok(()),
+        _ => answer.to_string(),
+    }
+}
+
+struct Watch {
+    path: String,
+    as_json: bool,
+    count: Option<u64>,
+    timeout: Option<Duration>,
+    reconnect: bool,
+}
+
+/// First wait before connecting again; it doubles up to the longest.
+const RECONNECT: Duration = Duration::from_millis(250);
+const RECONNECT_MAX: Duration = Duration::from_secs(5);
+
+impl Watch {
+    /// Prints events until the session ends, which is a failure unless somebody closed it, or
+    /// until the count or the time is reached.
+    fn run(&self, client: &Client) -> Result<()> {
+        // Being stopped by the user is the normal end. The lock keeps the last line whole.
+        std::thread::spawn(|| {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build();
+            let stopped = runtime.map(|runtime| runtime.block_on(tokio::signal::ctrl_c()));
+            if let Ok(Ok(())) = stopped {
+                let _out = io::stdout().lock();
+                std::process::exit(0);
+            }
+        });
+        if let Some(timeout) = self.timeout {
+            // Reading blocks until something comes, so the end has to come from elsewhere too.
+            let counted = self.count.is_some();
+            std::thread::spawn(move || {
+                std::thread::sleep(timeout);
+                let _out = io::stdout().lock();
+                std::process::exit(if counted { TIMED_OUT.into() } else { 0 });
+            });
+        }
+        let (mut last, mut seen, mut connected) = (None::<String>, 0, false);
+        let mut pause = RECONNECT;
+        loop {
+            let (mut reason, mut unread) = (None, false);
+            let from = last.clone();
+            let result = client.events(&self.path, from.as_deref(), |event, id, mut data| {
+                (connected, pause) = (true, RECONNECT);
+                if let Some(id) = id {
+                    last = Some(id.to_owned());
+                }
+                let closed = event == "closed";
+                if closed {
+                    reason = data["reason"].as_str().map(str::to_owned);
+                }
+                let line = if self.as_json {
+                    data["event"] = event.into();
+                    data.to_string()
+                } else {
+                    describe_event(event, &data)
+                };
+                let mut out = io::stdout().lock();
+                let written = writeln!(out, "{line}").and_then(|()| out.flush());
+                if event == "frame" {
+                    seen += 1;
+                }
+                // Such as `head` that has seen enough.
+                unread = written.is_err();
+                !closed && !unread && !self.count.is_some_and(|n| seen >= n)
+            });
+            match (result, reason) {
+                (Ok(()), Some(reason)) => return Err(Error::new("session_failed", reason)),
+                (Ok(()), None) if !unread && self.count.is_some_and(|n| seen < n) => {
+                    let message = format!("the session ended after {seen} messages");
+                    return Err(Error::new("session_closed", message));
+                }
+                (Ok(()), None) => return Ok(()),
+                (Err(error), _) => {
+                    // A server that was never there is more likely a wrong address.
+                    let broken = error.0["code"] == "unreachable" || error.0["code"] == "timeout";
+                    if !self.reconnect || !connected || !broken {
+                        return Err(error);
+                    }
+                    warn(&format!(
+                        "connection lost, trying again in {} ms",
+                        pause.as_millis()
+                    ));
+                    std::thread::sleep(pause);
+                    pause = (pause * 2).min(RECONNECT_MAX);
+                }
+            }
+        }
     }
 }
 
@@ -891,11 +1285,12 @@ fn frame_line(frame: &Value) -> String {
 fn call(client: &Client, name: &str, args: Value) -> Result<Value> {
     let tools = tools::all();
     let tool = tools.iter().find(|tool| tool.name == name);
-    let args = match args {
+    let args = match without_nulls(args) {
         Value::Object(args) => args,
         _ => Map::new(),
     };
-    tools::call(client, tool.expect("a tool of the table"), args)
+    let tool = tool.expect("a tool of the table");
+    tools::call(client, tool, args, &tools::Patient)
 }
 
 /// A reader that stops early, such as `head`, is not a failure.
@@ -974,7 +1369,7 @@ fn describe(tool: &str, answer: &Value) -> String {
     };
     match tool {
         "list_interfaces" => lines(answer, &|i| columns(i, &["ip", "name"])),
-        "get_environment" | "set_environment" => {
+        "get_environment" | "set_environment" | "reset_environment" => {
             let p = &answer["profile"];
             let n = &p["network"];
             let mut parts = vec![
@@ -1029,8 +1424,9 @@ fn describe(tool: &str, answer: &Value) -> String {
         "get_status" => {
             let join = |list: &Value| lines(list, &show).replace('\n', ", ");
             format!(
-                "HORAI {}\nDDS backend: {}\nactive sessions: {}\ncapabilities: {}",
+                "HORAI {}\nclient: {}\nDDS backend: {}\nactive sessions: {}\ncapabilities: {}",
                 show(&answer["version"]),
+                show(&answer["client_version"]),
                 show(&answer["dds_backend"]),
                 answer["active_sessions"],
                 join(&answer["capabilities"])
@@ -1064,11 +1460,20 @@ fn describe(tool: &str, answer: &Value) -> String {
         "save_scenario" => format!("saved {}", show(&answer["name"])),
         "delete_scenario" => format!("deleted {}", show(&answer["deleted"])),
         "start_recording" => "recording".to_owned(),
-        "stop_recording" => {
-            let scenario = json!({"name": "recording", "steps": answer["steps"]});
+        "stop_recording" | "get_recording" => {
+            let scenario = without_nulls(json!({
+                "name": "recording", "proto": answer["proto"], "steps": answer["steps"],
+            }));
             serde_json::to_string_pretty(&scenario).unwrap_or_default()
         }
-        "run_scenario" => {
+        // The id is what the next command needs.
+        "run_scenario" | "get_run" | "control_run"
+            if answer["status"] == "running" || answer["status"] == "paused" =>
+        {
+            columns(answer, &["run_id", "status", "passed", "failed"])
+        }
+        "get_health" => columns(answer, &["status", "version"]),
+        "run_scenario" | "get_run" | "control_run" => {
             let steps = lines(&answer["steps"], &|s| {
                 let number = s["index"].as_u64().unwrap_or(0) + 1;
                 let (status, ms) = (show(&s["status"]), &s["elapsed_ms"]);
@@ -1111,6 +1516,31 @@ mod tests {
         }
         for wrong in ["horai send s", "horai send s --text a --hex 00", "horai"] {
             assert!(command().try_get_matches_from(wrong.split(' ')).is_err());
+        }
+    }
+
+    #[test]
+    fn topics_carry_type_and_qos_for_each_direction() {
+        let choice = |text: &str, qos| topic_choice(text, qos).map_err(|e| e.0["field"].clone());
+        assert_eq!(
+            choice("Order", None).unwrap(),
+            json!({"topic": "Order", "direction": "both"})
+        );
+        assert_eq!(
+            choice(
+                "Order=both,type=T::Order,pub-qos=L::A,sub-qos=",
+                Some("L::B")
+            )
+            .unwrap(),
+            json!({"topic": "Order", "direction": "both", "type": "T::Order", "qos": "L::B",
+                "publish_qos": "L::A", "subscribe_qos": ""})
+        );
+        assert_eq!(
+            choice("Order=publish,qos=L::A", Some("L::B")).unwrap()["qos"],
+            "L::A"
+        );
+        for wrong in ["", "=publish", "Order=send", "Order,reliable=yes"] {
+            assert_eq!(choice(wrong, None).unwrap_err(), "topic", "{wrong}");
         }
     }
 

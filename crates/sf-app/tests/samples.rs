@@ -176,7 +176,10 @@ fn samples_stay_on_this_computer() {
                     target,
                     ..
                 } => {
-                    let local = interface.is_some_and(|ip| ip.is_loopback());
+                    let local = interface.is_some_and(|ip| {
+                        ip.parse::<std::net::IpAddr>()
+                            .is_ok_and(|ip| ip.is_loopback())
+                    });
                     let is_loopback_target = target
                         .parse::<std::net::SocketAddr>()
                         .is_ok_and(|a| a.ip().is_loopback());

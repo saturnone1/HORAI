@@ -92,6 +92,17 @@ pub fn saved_token() -> Option<String> {
     Some(token.trim().to_owned()).filter(|token| !token.is_empty())
 }
 
+/// Explicit CLI overrides for [`Config::load_with_options`].
+#[derive(Debug, Default, Clone)]
+pub struct ServeOptions {
+    pub address: Option<String>,
+    pub token: Option<String>,
+    pub allow_remote: bool,
+    pub allowed_hosts: Option<Vec<String>>,
+    pub data_dir: Option<PathBuf>,
+    pub no_auth: bool,
+}
+
 impl Config {
     pub fn from_env() -> io::Result<Self> {
         Self::load(None, None)
@@ -99,9 +110,21 @@ impl Config {
 
     /// The arguments win over the environment.
     pub fn load(address: Option<String>, token: Option<String>) -> io::Result<Self> {
-        let allow_remote = env_allows_remote();
-        let allowed_hosts = env_allowed_hosts(allow_remote);
-        let address = address.or_else(|| set("HORAI_ADDR"));
+        Self::load_with_options(ServeOptions {
+            address,
+            token,
+            ..Default::default()
+        })
+    }
+
+    /// Loads server configuration with CLI options taking precedence over `HORAI_*` env vars.
+    pub fn load_with_options(opts: ServeOptions) -> io::Result<Self> {
+        let allow_remote = opts.allow_remote || env_allows_remote();
+        let allowed_hosts = match opts.allowed_hosts {
+            Some(list) if !list.is_empty() => list,
+            _ => env_allowed_hosts(allow_remote),
+        };
+        let address = opts.address.or_else(|| set("HORAI_ADDR"));
         let default_addr = if allow_remote {
             "0.0.0.0:3210"
         } else {
@@ -111,16 +134,22 @@ impl Config {
             &address.unwrap_or_else(|| default_addr.into()),
             allow_remote,
         )?;
-        let dir = data_dir();
-        let (token, token_note) = if set("HORAI_NO_AUTH").is_some_and(|v| v == "1") {
-            (None, "off (HORAI_NO_AUTH=1)".to_owned())
-        } else if let Some(token) = token.or_else(|| set("HORAI_API_TOKEN")) {
+        let dir = opts.data_dir.or_else(data_dir);
+        let token_path = dir.as_ref().map(|d| d.join("api-token"));
+        let (token, token_note) = if opts.no_auth || set("HORAI_NO_AUTH").is_some_and(|v| v == "1")
+        {
+            (None, "off (--no-auth or HORAI_NO_AUTH=1)".to_owned())
+        } else if let Some(token) = opts
+            .token
+            .filter(|token| !token.trim().is_empty())
+            .or_else(|| set("HORAI_API_TOKEN"))
+        {
             (
                 Some(token.trim().to_owned()),
                 "set by --token or HORAI_API_TOKEN".to_owned(),
             )
         } else {
-            match token_file().map(|path| (stored_token(&path), path)) {
+            match token_path.map(|path| (stored_token(&path), path)) {
                 Some((Ok(token), path)) => (Some(token), path.display().to_string()),
                 // Still usable, so the operator has to see this one.
                 Some((Err(e), path)) => {
@@ -134,6 +163,12 @@ impl Config {
                 }
             }
         };
+        if token.is_none() && (!address.ip().is_loopback() || !allowed_hosts.is_empty()) {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "a server that others can reach needs the token: remove --no-auth or HORAI_NO_AUTH, or listen on loopback without allowed hosts",
+            ));
+        }
         Ok(Self {
             address,
             token,
@@ -162,17 +197,16 @@ fn parse_address_with(text: &str, allow_remote: bool) -> io::Result<SocketAddr> 
         .trim()
         .parse()
         .map_err(|_| invalid("expected ip:port, such as 127.0.0.1:3210"))?;
-    // The browser UI is trusted by its headers, which any remote program could send too.
-    // Non-loopback binds require explicit opt-in (e.g. Docker / Kubernetes / HORAI_ALLOW_REMOTE=1).
+    // Others who can reach the server need the token, see `access`. Non-loopback binds require explicit opt-in (e.g. Docker / Kubernetes / HORAI_ALLOW_REMOTE=1).
     if !allow_remote && !address.ip().is_loopback() {
         return Err(invalid(
-            "only loopback addresses are supported unless HORAI_ALLOW_REMOTE=1 or HORAI_ENV=docker|kubernetes",
+            "only loopback addresses are supported unless --allow-remote, HORAI_ALLOW_REMOTE=1 or HORAI_ENV=docker|kubernetes",
         ));
     }
     Ok(address)
 }
 
-fn new_token() -> io::Result<String> {
+pub(crate) fn new_token() -> io::Result<String> {
     let mut bytes = [0; 32];
     getrandom::fill(&mut bytes).map_err(|e| io::Error::other(e.to_string()))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
@@ -231,6 +265,24 @@ mod tests {
         for good in ["0.0.0.0:3210", "192.168.0.1:3210", "[::]:3210"] {
             assert!(parse_address_with(good, true).is_ok(), "{good}");
         }
+    }
+
+    #[test]
+    fn a_remote_server_without_a_token_does_not_start() {
+        let load = |address: &str, remote, hosts: &[&str], no_auth| {
+            Config::load_with_options(ServeOptions {
+                address: Some(address.into()),
+                token: Some("t".into()),
+                allow_remote: remote,
+                allowed_hosts: Some(hosts.iter().map(|h| (*h).to_owned()).collect()),
+                no_auth,
+                ..Default::default()
+            })
+        };
+        assert!(load("0.0.0.0:0", true, &["*"], false).is_ok());
+        assert!(load("0.0.0.0:0", false, &[], false).is_err());
+        assert!(load("0.0.0.0:0", true, &["*"], true).is_err());
+        assert!(load("127.0.0.1:0", false, &["horai.example"], true).is_err());
     }
 
     #[test]

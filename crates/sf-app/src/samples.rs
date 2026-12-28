@@ -5,6 +5,7 @@
 
 use crate::{
     manager::{Record, RecordBody, SendRequest, SessionHandle, SessionManager},
+    scenario::{MatchMode, SendMode, Step},
     Direction, DocumentRef, Profile, TcpFraming, TcpRole, TopicChoice, TopicsProfile,
 };
 use serde::Serialize;
@@ -110,6 +111,120 @@ pub const SAMPLES: [SampleInfo; 8] = [
         documents: &["robot_topics.xml", "robot_qos.xml"],
     },
 ];
+
+/// Runnable verification scenario steps for a built-in sample (single source of truth for UI,
+/// CLI, and MCP).
+pub fn sample_steps(id: &str) -> Vec<Step> {
+    let send =
+        |mode: SendMode, payload: &str, to: &str, repeat: u32, interval_ms: u64| Step::Send {
+            mode,
+            payload: payload.into(),
+            to: to.into(),
+            checksum: None,
+            repeat,
+            interval_ms,
+        };
+    let expect = |pattern: &str, timeout: u64, from: &str, topic: &str| Step::Expect {
+        mode: MatchMode::Text,
+        pattern: pattern.into(),
+        timeout,
+        from: from.into(),
+        topic: topic.into(),
+    };
+    let robot_order = |n: u64, mode: &str, x: f64, y: f64, repeat: u32, interval_ms: u64| {
+        let payload = serde_json::to_string_pretty(&json!({
+            "order_number": n,
+            "mode": mode,
+            "destination": { "x_m": x, "y_m": y, "heading_deg": 0.0 }
+        }))
+        .unwrap_or_default();
+        Step::Send {
+            mode: SendMode::Json,
+            payload,
+            to: "RobotOrder".into(),
+            checksum: None,
+            repeat,
+            interval_ms,
+        }
+    };
+
+    match id {
+        "tcp-request-response" => vec![
+            send(SendMode::Text, "READ temperature", "", 0, 0),
+            expect("temperature", 2000, "", ""),
+            Step::Loop {
+                count: 3,
+                steps: 2,
+                interval_ms: 0,
+            },
+            send(SendMode::Text, "hello", "", 0, 0),
+            expect("got \"hello\"", 2000, "", ""),
+        ],
+        "tcp-heartbeat" => vec![
+            expect("HEARTBEAT", 3000, "", ""),
+            expect("HEARTBEAT", 3000, "", ""),
+            send(SendMode::Text, "ack", "", 0, 0),
+            expect("got \"ack\"", 2000, "", ""),
+        ],
+        "tcp-framed" => vec![
+            send(SendMode::Text, "READ temperature", "", 0, 0),
+            expect("temperature", 2000, "", ""),
+            send(SendMode::Hex, "68 69", "", 0, 0),
+            expect("got \"hi\"", 2000, "", ""),
+        ],
+        "udp-unicast" => vec![
+            send(SendMode::Text, "ping", "", 3, 300),
+            expect("got \"ping\"", 2000, "127.0.0.1", ""),
+            Step::Loop {
+                count: 3,
+                steps: 1,
+                interval_ms: 0,
+            },
+            send(SendMode::Hex, "70 6F 6E 67", "", 0, 0),
+            expect("got \"pong\"", 2000, "", ""),
+        ],
+        "udp-broadcast" => vec![
+            send(SendMode::Text, "hello all", "", 0, 0),
+            expect("got \"hello all\"", 2000, "", ""),
+            Step::Loop {
+                count: 2,
+                steps: 1,
+                interval_ms: 0,
+            },
+        ],
+        "udp-multicast" => vec![
+            send(SendMode::Text, "hello group", "", 0, 0),
+            expect("got \"hello group\"", 2000, "", ""),
+            Step::Loop {
+                count: 2,
+                steps: 1,
+                interval_ms: 0,
+            },
+        ],
+        "dds-sensor" => vec![
+            expect("temperature_c", 4000, "", "RoomClimate"),
+            Step::Delay { ms: 300 },
+            Step::Loop {
+                count: 3,
+                steps: 2,
+                interval_ms: 100,
+            },
+        ],
+        "dds-robot" => vec![
+            expect("robot-1", 4000, "", "RobotState"),
+            robot_order(900, "AUTOMATIC", 3.0, 2.0, 0, 0),
+            expect("AUTOMATIC", 4000, "", "RobotState"),
+            Step::Loop {
+                count: 2,
+                steps: 2,
+                interval_ms: 200,
+            },
+            robot_order(901, "PARKED", 0.0, 0.0, 3, 400),
+            expect("PARKED", 4000, "", "RobotState"),
+        ],
+        _ => Vec::new(),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SampleSession {
@@ -442,7 +557,7 @@ fn udp(cast: &mut Cast<'_>, partner_only: bool, reach: Reach) -> Result<()> {
         bind: bind.to_string(),
         target: target.to_string(),
         multicast: vec![],
-        interface: (reach == Reach::Group).then_some(LOCAL),
+        interface: (reach == Reach::Group).then_some(LOCAL.to_string()),
         broadcast: reach == Reach::Everyone,
     };
     let mut target = nobody;

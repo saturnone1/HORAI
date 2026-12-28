@@ -9,6 +9,9 @@
 #     #   ovs-docker add-port br-horai eth1 horai-ovs --ipaddress=192.168.100.11/24 --mtu=1450
 #   Macvlan L2 Bridge mode (Linux, direct L2 multicast on parent host NIC):
 #     HORAI_MACVLAN_PARENT=eth0 docker compose --profile macvlan up --build horai-macvlan
+#
+# The browser UI asks for the token once: docker compose exec horai-bridge cat /data/api-token
+# (or choose one with HORAI_API_TOKEN).
 
 services:
   horai-bridge:

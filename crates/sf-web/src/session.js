@@ -64,14 +64,55 @@ let pendingBroadcastProfile = null;
 
 // ---- API ----------------------------------------------------------------
 
+// A server that other computers can reach asks for its token once. It is exchanged for a cookie
+// that scripts cannot read, which also covers EventSource and downloads. On loopback this never
+// happens.
+let loginPending = null;
+function login() {
+    return loginPending ??= new Promise(done => {
+        const modal = byId("login-modal"), field = byId("login-token"), error = byId("login-error");
+        const before = document.activeElement;
+        error.hidden = true;
+        modal.hidden = false;
+        field.focus();
+        byId("login-form").onsubmit = async e => {
+            e.preventDefault();
+            const button = byId("login-submit");
+            button.disabled = true;
+            let key = "errNetwork";
+            try {
+                const res = await fetch("/api/v1/login", { method: "POST", headers: { Authorization: "Bearer " + field.value.trim() } });
+                key = res.ok ? null : "loginWrong";
+            } catch {}
+            button.disabled = false;
+            if (key) {
+                error.textContent = t(key);
+                error.hidden = false;
+                field.select();
+                return;
+            }
+            field.value = "";
+            modal.hidden = true;
+            loginPending = null;
+            before?.focus?.();
+            done();
+        };
+    });
+}
+
 async function api(method, path, body) {
     let res;
     try {
-        res = await fetch("/api/v1" + path, {
+        const ask = () => fetch("/api/v1" + path, {
             method,
             headers: typeof body === "object" && body !== null ? { "Content-Type": "application/json" } : undefined,
             body: typeof body === "object" && body !== null ? JSON.stringify(body) : body,
         });
+        res = await ask();
+        if (res.status === 401) {
+            await login();
+            res = await ask();
+        }
     } catch { throw Object.assign(new Error(t("errNetwork")), { code: "network" }); }
     if (res.status === 204) return null;
     const value = await res.json();
@@ -2065,7 +2106,7 @@ byId("sc-run").onclick = async () => {
     byId("sc-summary").textContent = t("scenarioStatusRunning");
     showRunControls(true);
     try {
-        let run = await api("POST", sessionPath("/scenarios/run"), { name: byId("sc-name").value.trim(), steps: scSteps });
+        let run = await api("POST", sessionPath("/scenarios/run"), { name: byId("sc-name").value.trim(), proto: scProto, steps: scSteps });
         runId = run.run_id;
         while (!renderRun(run)) {
             await pause(100);
@@ -2099,6 +2140,7 @@ document.addEventListener("keydown", e => {
         }
     }
     if (e.key === "Escape") {
+        if (loginPending) return;
         if (!byId("env-modal").hidden) { window.HORAI_ENV?.closeModal(true); return; }
         if (!byId("broadcast-modal").hidden) { closeBroadcastConfirm(); return; }
         if (!byId("opts-drawer").hidden) { setOptsOpen(false); byId("opts-toggle").focus(); return; }

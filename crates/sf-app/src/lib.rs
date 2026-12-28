@@ -100,10 +100,10 @@ pub enum Profile {
         /// Groups to join.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         multicast: Vec<Ipv4Addr>,
-        /// IPv4 address of the adapter for multicast; without it the one `bind` names, else the
-        /// choice of the system.
+        /// IPv4 address or OS interface name (e.g. `eth0`, `net1`) of the adapter for multicast;
+        /// without it the one `bind` names, else the choice of the system.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        interface: Option<Ipv4Addr>,
+        interface: Option<String>,
         /// Allows broadcast destinations. Several sessions can then share the port of `bind`,
         /// as they can with multicast.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -148,6 +148,17 @@ impl<'de> Deserialize<'de> for Profile {
             Self::deserialize(value)
         };
         profile.map_err(serde::de::Error::custom)
+    }
+}
+
+impl Profile {
+    /// `tcp`, `udp` or `dds`, as scenarios are tagged.
+    pub fn transport(&self) -> &'static str {
+        match self {
+            Self::Tcp { .. } => "tcp",
+            Self::Udp { .. } => "udp",
+            Self::Dds { .. } | Self::DdsTopics(_) => "dds",
+        }
     }
 }
 
@@ -276,8 +287,22 @@ impl Profile {
                 {
                     return error("broadcast", "broadcast needs IPv4 addresses".into());
                 }
-                if interface.is_some() && bind_addr.is_some_and(|a| !a.is_ipv4()) {
-                    return error("interface", "an adapter can only be chosen for IPv4".into());
+                if let Some(iface) = interface
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if bind_addr.is_some_and(|a| !a.is_ipv4()) {
+                        return error("interface", "an adapter can only be chosen for IPv4".into());
+                    }
+                    if env_profile::resolve_interface_ipv4(iface).is_none() {
+                        return error(
+                            "interface",
+                            format!(
+                                "network interface '{iface}' could not be resolved to an IPv4 address"
+                            ),
+                        );
+                    }
                 }
                 if let Some(group) = multicast.iter().find(|group| !group.is_multicast()) {
                     return error("multicast", format!("{group} is not a multicast address"));
@@ -353,13 +378,27 @@ impl Profile {
                 interface,
                 broadcast,
             } => {
+                let resolved_interface = match interface
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(iface) => {
+                        Some(env_profile::resolve_interface_ipv4(iface).ok_or_else(|| {
+                            Error::Config(format!(
+                                "network interface '{iface}' could not be resolved to an IPv4 address"
+                            ))
+                        })?)
+                    }
+                    None => None,
+                };
                 let socket = UdpTransport::open(UdpConfig {
                     endpoint: endpoint.clone(),
                     bind: bind.trim().to_owned(),
                     target: Some(target.trim().to_owned()),
                     multicast_groups: multicast,
                     multicast_loopback: true,
-                    interface,
+                    interface: resolved_interface,
                     broadcast,
                     codec: Codec::Raw,
                 })?;

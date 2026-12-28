@@ -116,18 +116,20 @@ curl -H "$AUTH" -N "$API/sessions/<id>/events?filter=rx"
 | 경로 | 기능 |
 |---|---|
 | `GET /status` | 버전, DDS 백엔드, 지원 기능, 활성 세션 수 |
+| `POST /login` | 토큰을 화면용 쿠키로 교환(원격 접속을 허용한 서버) |
+| `GET·PUT·PATCH /environment`, `POST /environment/reset` | 연결 모드와 환경 네트워크 설정 조회, 전체 교체, 부분 변경, 초기화 |
 | `GET /interfaces` | 네트워크 어댑터 목록(IPv4 브로드캐스트 주소 포함) |
 | `GET /firewall` | Windows 방화벽 TCP/UDP 인바운드 허용 여부 조회(읽기 전용) |
-| `GET /samples`, `POST /samples/{id}/start`, `POST /samples/{id}/stop` | 프로토콜별 원클릭 루프백 샘플 목록·시작·중지 |
+| `GET /samples`, `POST /samples/{id}/start`, `POST /samples/{id}/stop` | 프로토콜별 원클릭 루프백 샘플 목록(시나리오 단계 `steps` 포함)·시작·중지 |
 | `GET·POST /sessions`, `GET·DELETE /sessions/{id}` | 세션. `DELETE ?keep_log=true`는 로그를 남깁니다 |
 | `GET /sessions/{id}/topics` | 토픽 기반 DDS 세션의 토픽·타입·적용 QoS 조회 |
 | `POST /sessions/{id}/send` | `text`·`json`·`hex`·`blocks` 중 하나, 선택: `checksum`, `to`, `req_id` |
 | `GET /sessions/{id}/frames?after=&filter=&limit=`, `…/frames/{seq}/dissection` | 프레임과 디섹션 |
 | `GET /sessions/{id}/events?after=&filter=` | SSE. `Last-Event-ID`로 이어받습니다 |
-| `GET /sessions/{id}/stats`, `…/export?format=csv\|json` | 통계, 내보내기 |
+| `GET /sessions/{id}/stats`, `…/export?format=csv\|json&bom=` | 통계, 내보내기 |
 | `POST /packets/build`, `/packets/checksum`, `GET /filters/check?filter=` | 조립, 체크섬, 필터 검사 |
 | `POST /dds/documents` | QoS 문서와 토픽·타입 문서를 함께 읽어 도메인·참가자·토픽·QoS 프로필·문제 위치 반환 |
-| `GET /dds/schema?file=`(선택: `participant`, `writer`), `POST /dds/schema` | 서버의 XML 파일 또는 본문의 XML |
+| `GET /dds/schema?file=`, `POST /dds/schema?source=`(둘 다 선택: `participant`, `writer`) | 서버의 XML 파일 또는 본문의 XML |
 | `GET·POST /scenarios`, `GET·DELETE /scenarios/{name}` | 저장된 시나리오 |
 | `POST /sessions/{id}/scenarios/run`, `GET /runs?session=`, `GET /runs/{id}?wait_ms=`, `POST /runs/{id}/stop\|pause\|resume` | 시나리오 실행과 이력(최근 100개, 서버 재시작 전까지) |
 | `GET /sessions/{id}/record`, `POST …/record/start?mode=new\|append`, `…/record/stop` | 녹화 |
@@ -136,10 +138,16 @@ curl -H "$AUTH" -N "$API/sessions/<id>/events?filter=rx"
 
 | 환경 변수 | 뜻 |
 |---|---|
-| `HORAI_ADDR` | 주소와 포트. 기본 `127.0.0.1:3210`, 루프백만 가능 |
+| `HORAI_ADDR` | 주소와 포트. 기본 `127.0.0.1:3210`. 루프백이 아닌 주소는 `HORAI_ALLOW_REMOTE=1`일 때만 가능 |
+| `HORAI_ALLOW_REMOTE=1` | 다른 컴퓨터의 접속을 허용(`HORAI_ENV=docker\|kubernetes`도 같음). 기본 주소가 `0.0.0.0:3210`이 됩니다 |
+| `HORAI_ALLOWED_HOSTS` | 받아들일 `Host` 이름(쉼표로 구분). 원격 접속을 허용하면 기본은 모두 |
 | `HORAI_API_TOKEN` | 토큰을 직접 지정. 없으면 데이터 폴더의 `api-token` 파일을 만들어 씁니다 |
-| `HORAI_NO_AUTH=1` | 토큰 검사를 끕니다. Host·Origin 검사는 유지됩니다 |
-| `HORAI_DATA_DIR` | 토큰과 시나리오를 두는 폴더 |
+| `HORAI_NO_AUTH=1` | 토큰 검사를 끕니다(루프백 전용). Host·Origin 검사는 유지됩니다. 다른 컴퓨터가 접속할 수 있는 서버는 이 설정으로 시작되지 않습니다 |
+| `HORAI_DATA_DIR` | 토큰, 시나리오, 환경 설정을 두는 폴더 |
+
+**접속 권한.** 루프백에서는 브라우저 화면을 토큰 없이 쓰고, 다른 프로그램은 토큰이 필요합니다. 다른 컴퓨터가 접속할 수 있는 서버(루프백이 아닌 주소 또는 추가 허용 Host)에서는 브라우저 헤더를 믿을 수 없으므로 `/api/v1`의 *모든* 요청에 토큰이 필요합니다. 이때 화면은 토큰을 한 번 묻고 `POST /api/v1/login`에서 `HttpOnly` 쿠키로 바꾸며, 쿠키는 서버를 다시 시작할 때까지 유효합니다. 컨테이너에서는 `/data/api-token`에 토큰이 있으며(`docker compose exec horai-bridge cat /data/api-token`), `HORAI_API_TOKEN`으로 직접 정할 수도 있습니다. 서버는 평문 HTTP를 쓰므로 신뢰할 수 없는 네트워크에서는 앞단에 TLS를 두세요.
+
+**환경 설정.** `PATCH /environment`는 준 항목만, 전부 아니면 전무로 바꿉니다. `null`이나 `clear_fields`는 선택 항목을 비우고, 모르는 이름은 거부합니다. `POST /environment/reset`은 감지된 기본값이나 `preset`으로 되돌립니다. `HORAI_*` 변수로 고정된 항목은 값이 바뀌지 않으며 `ignored_locked_fields`로 알려 줍니다. `PUT`은 지금처럼 전체를 바꿉니다. DDS 세션은 요청에 없는 네트워크 설정을 여기서 이어받고, 저장된 `dds_discovery: local_only`는 `local_only`와 `network`를 적지 않은 세션에 적용됩니다.
 
 ### 명령줄 (`horai`)
 
@@ -153,13 +161,17 @@ ID=$(horai session create --transport udp --bind 127.0.0.1:0 --target 127.0.0.1:
 horai send $ID --text PING              # 또는 --hex "02 03", --json '{"id":7}', --blocks '[...]'
 horai frames $ID --filter 'rx && payload contains "PONG"' --wait-ms 2000
 horai watch $ID --filter rx             # 메시지를 실시간으로 출력, Ctrl+C로 종료
+horai watch $ID --count 5 --timeout-ms 10000 --reconnect
+horai frames $ID --all                  # 한 페이지가 아니라 로그 전체
 horai send $ID --text PING --repeat 10 --interval-ms 200
 horai dissect $ID 1
 horai scenario run $ID test.json        # 파일 또는 저장된 이름. 통과하지 못하면 종료 코드 1
+horai scenario run $ID test.json --no-wait     # 이후: scenario run-get RUN --wait-ms 5000
+horai scenario run-control RUN stop     # 또는 pause, resume
 horai scenario runs                     # 진행 중이거나 끝난 실행 이력
 horai record start $ID                  # ... 통신 ...; --mode append는 이전 녹화에 이어서
 horai record stop $ID --save smoke
-horai export $ID --format csv -o log.csv
+horai export $ID --format csv --bom -o log.csv   # --bom은 Excel용
 horai session close $ID
 ```
 
@@ -175,15 +187,26 @@ horai sample start dds-robot
 horai sample stop dds-robot
 horai session create --transport dds --xml-file app.xml --qos Lib::Reliable \
   --participant Lib::Node --writer Pub::W --reader ""
+horai session create --transport dds --document topics.xml --document qos.xml \
+  --topic RobotOrder=both,pub-qos=Lib::Reliable,sub-qos=Lib::BestEffort \
+  --interface eth1 --unicast-peers 10.0.0.5:7400      # 나머지는 `horai env get`의 값
+horai session topics $ID                # 사용 중인 타입과 QoS
+horai env set --interface eth1 --mtu 1450 && horai env set --clear mtu && horai env reset
+horai serve --allow-remote --allowed-host horai.example:3210 --data-dir /srv/horai
 ```
+
+`--topic`은 `이름[=publish|subscribe|both][,type=T][,qos=P][,pub-qos=P][,sub-qos=P]` 형식이며, 빈 프로파일은 DDS 기본값을 뜻합니다. `--interface`에는 UDP와 DDS 모두 어댑터 이름이나 IPv4 주소를 쓸 수 있습니다.
 
 TCP 서버가 보내는 메시지는 모든 클라이언트에 가며, `--to`에 `session get`의 `peers` 중 하나를 적으면 그 클라이언트에만 갑니다. XML에 참가자가 여러 개면 `--writer`와 `--reader`는 `--participant`로 고른 참가자 안에서만 찾고, 없는 이름이면 있는 이름을 나열하며 거부합니다. `--qos`는 라이터와 리더의 QoS를 XML에 있는 프로파일로 바꿉니다. `--xml-file`에는 `.idl` 파일도, `--xml`에는 서버에 있는 모든 스키마 파일을 쓸 수 있습니다.
 
-이 밖에 `status`, `interfaces`, `session list|get`, `filter`, `packet build|checksum`, `dds schema`, `scenario list|get|save|delete`, `stats`가 있습니다. `horai <명령> --help`를 참고하세요. `--blocks`와 시나리오 파일 예시도 들어 있습니다.
+이 밖에 `status`, `health`, `firewall`, `interfaces`, `session list|get`, `filter`, `packet build|checksum`, `dds schema`(`--participant`, `--writer`), `record get`, `scenario list|get|save|delete`, `stats`가 있습니다. `horai <명령> --help`를 참고하세요. `--blocks`와 시나리오 파일 예시도 들어 있습니다.
 
 - `--url`(`HORAI_URL`)로 서버를 고릅니다. `--token`(`HORAI_API_TOKEN`)은 서버가 이 PC의 같은 사용자로 실행 중이 아닐 때만 필요하며, 그 외에는 저장된 토큰을 씁니다.
 - `--json`은 서버의 응답을 JSON으로 출력합니다. `send`에서는 `--json`이 보낼 내용이므로 `horai --json send ...`처럼 앞에 붙입니다.
-- 종료 코드: 0 성공, 1 실패(시나리오 실패 포함), 2 잘못된 사용법. 오류는 stderr로 나옵니다.
+- `--output-format text|json|ndjson`은 `send`를 포함한 모든 명령에 쓸 수 있습니다. `ndjson`은 목록의 항목을 한 줄에 하나씩 출력하며, `--json`은 `json`과 같습니다.
+- `--http-timeout-ms`(`HORAI_HTTP_TIMEOUT_MS`)는 응답이 시작되기를 기다리는 시간으로, 기본 60초입니다.
+- 이미 없는 세션을 닫아도 `already_closed`로 성공하므로 다시 실행해도 됩니다.
+- 종료 코드: 0 성공, 1 그 밖의 실패(시나리오 실패·중지 포함), 2 잘못된 사용법, 3 서버에 연결할 수 없음, 4 토큰·Host 거부, 5 없는 대상, 6 시간 초과, 7 현재 상태에서 불가능(닫힌 세션, 거부된 메시지 등). 3~7은 이전에 1이었습니다. 오류와 경고는 stderr로 나옵니다.
 
 ### MCP 서버 (`horai mcp`)
 
@@ -205,6 +228,13 @@ OpenCode(`opencode.json`):
 ```json
 { "mcp": { "horai": { "type": "local", "command": ["horai", "mcp"], "enabled": true } } }
 ```
+
+도구 외에 다음을 제공합니다.
+
+- **구조화된 결과**: 모든 도구에 annotations(읽기 전용, 파괴적 등)와 `outputSchema`가 있고, 텍스트와 함께 `structuredContent`를 돌려줍니다. 목록과 텍스트는 `result` 아래에 있습니다.
+- **리소스**: `horai://capabilities`(양쪽의 버전과 기능, 서버가 꺼져 있어도 읽을 수 있음), `status`, `sessions`, `environment`, `interfaces`, `samples`, `scenarios`, `runs`, 그리고 `horai://sessions/{id}`와 그 아래 `/frames`, `/stats`, `/topics`, `horai://scenarios/{name}`, `horai://runs/{id}`.
+- **프롬프트**: `inspect-session`, `exercise-connection`, `diagnose-dds`.
+- **진행 상황과 취소**: 기다리는 호출(`repeat`를 준 `send`, `wait_ms`를 준 `get_frames`, `run_scenario`, `get_run`)은 클라이언트가 `progressToken`을 보내면 진행 상황을 알립니다. `notifications/cancelled`를 받으면 응답 없이 끝나며, 취소된 `run_scenario`가 시작한 실행도 멈춥니다.
 
 `horai`가 `PATH`에 없으면 실행 파일의 전체 경로를 적습니다. 다른 주소의 서버를 쓰려면 `"env": { "HORAI_URL": "..." }`를 추가합니다(OpenCode는 `environment`).
 

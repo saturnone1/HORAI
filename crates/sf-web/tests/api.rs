@@ -1869,3 +1869,179 @@ fn environment_api_supports_ovs_multus_and_overlay_mtu() {
     assert_eq!(saved["effective_mtu"], 1450);
     assert_eq!(saved["safe_udp_payload"], 1422);
 }
+
+fn remote_server() -> Server {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let listener = runtime
+        .block_on(tokio::net::TcpListener::bind("0.0.0.0:0"))
+        .unwrap();
+    let bound = listener.local_addr().unwrap();
+    let router = app_with_hosts(bound, Some(TOKEN.into()), vec!["*".into()], Api::new(None));
+    runtime.spawn(async move { axum::serve(listener, router).await });
+    Server {
+        address: SocketAddr::from(([127, 0, 0, 1], bound.port())),
+        _runtime: runtime,
+    }
+}
+
+#[test]
+fn a_remote_server_believes_no_browser_header_and_lets_its_page_log_in() {
+    let server = remote_server();
+    let host = "Host: horai.example:3210\r\n";
+    let api = "/api/v1/sessions";
+    let ask = |method: &str, path: &str, headers: &str| {
+        server.with_headers(method, path, &format!("{host}{headers}"), "")
+    };
+    let own = "Origin: http://horai.example:3210\r\n";
+    let same = "Sec-Fetch-Site: same-origin\r\n";
+    for forged in ["", own, same, &format!("{own}{same}")] {
+        for (method, path) in [
+            ("GET", api),
+            ("POST", api),
+            ("GET", "/api/v1/environment"),
+            ("PATCH", "/api/v1/environment"),
+            ("POST", "/api/v1/login"),
+        ] {
+            let reply = ask(method, path, forged);
+            assert_eq!(reply.status, 401, "{method} {path} {forged}");
+            assert!(!reply.head.to_lowercase().contains("set-cookie"));
+        }
+    }
+    // Claiming to be on this computer does not help either.
+    let local = format!("Host: {0}\r\nOrigin: http://{0}\r\n", server.address);
+    assert_eq!(server.with_headers("GET", api, &local, "").status, 401);
+
+    let auth = format!("Authorization: Bearer {TOKEN}\r\n");
+    assert_eq!(ask("GET", api, &auth).status, 200);
+    // The page itself has no secrets; it asks for the token.
+    let page = ask("GET", "/", "");
+    assert!(page.status == 200 && page.body.contains("id=\"login-modal\""));
+    let reply = ask("POST", "/api/v1/login", &format!("{own}{auth}"));
+    assert_eq!(reply.status, 204);
+    let line = reply
+        .head
+        .lines()
+        .find(|l| l.to_lowercase().starts_with("set-cookie:"))
+        .unwrap();
+    assert!(line.contains("HttpOnly") && line.contains("SameSite=Strict"));
+    assert!(!line.contains(TOKEN));
+    let pair = line
+        .split_once(':')
+        .unwrap()
+        .1
+        .split(';')
+        .next()
+        .unwrap()
+        .trim();
+    let cookie = format!("Cookie: theme=dark; {pair}\r\n");
+    assert_eq!(ask("GET", api, &format!("{cookie}{same}")).status, 200);
+    let foreign = format!("{cookie}Origin: http://evil.example\r\n");
+    assert_eq!(ask("POST", api, &foreign).status, 403);
+}
+
+#[test]
+fn environment_patches_are_atomic_and_can_be_reset() {
+    let server = Server::start();
+    let patch = |body: Value| server.call("PATCH", "/environment", &body.to_string());
+    let saved = patch(json!({"mode":"lan","interface":"eth7","mtu":1450}));
+    assert_eq!(saved.status, 200, "{}", saved.body);
+    assert_eq!(saved.json()["profile"]["network"]["interface"], "eth7");
+    let refused = server.error(
+        "PATCH",
+        "/environment",
+        r#"{"interface":"eth8","mtu":100000}"#,
+    );
+    assert_eq!(
+        (refused.0, refused.1.as_str()),
+        (400, "invalid_environment")
+    );
+    let refused = server.error("PATCH", "/environment", r#"{"interfaec":"eth8"}"#);
+    assert_eq!(refused.0, 400);
+    let now = server.get("/environment");
+    assert_eq!(now["profile"]["network"]["interface"], "eth7");
+    let cleared = patch(json!({"network":{"interface":null},"clear_fields":["mtu"]})).json();
+    let network = &cleared["profile"]["network"];
+    assert!(network["interface"].is_null() && network["mtu"].is_null());
+    assert_eq!(cleared["profile"]["mode"], "lan");
+    let reset = server.post("/environment/reset", json!({}));
+    assert_eq!(reset["configured"], false);
+    let reset = server.post("/environment/reset", json!({"preset":"docker-ovs"}));
+    assert_eq!(reset["profile"]["network"]["docker_network_mode"], "ovs");
+}
+
+#[test]
+fn dds_sessions_take_what_they_leave_out_from_the_environment() {
+    let server = Server::start();
+    let patch = json!({
+        "mode":"custom","interface":"127.0.0.1","advertised_address":"127.0.0.1",
+        "dds_discovery":"unicast","multicast_enabled":false,
+        "unicast_peers":["127.0.0.1:7999"],"mtu":1400
+    });
+    let reply = server.call("PATCH", "/environment", &patch.to_string());
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let open = |more: Value| {
+        let mut profile = json!({
+            "transport":"dds","domain":96,
+            "documents":[{"name":"t.idl","content":"struct Ping { long n; };"}],
+            "topics":[{"topic":"Ping","type":"Ping","publish_qos":"","subscribe_qos":""}],
+        });
+        for (name, value) in more.as_object().unwrap() {
+            profile[name] = value.clone();
+        }
+        let info = server.post("/sessions", profile);
+        server.call(
+            "DELETE",
+            &format!("/sessions/{}", info["id"].as_str().unwrap()),
+            "",
+        );
+        info["profile"].clone()
+    };
+    let all = open(json!({}));
+    assert_eq!(
+        all["network"],
+        json!({"interface":"127.0.0.1","advertised_address":"127.0.0.1","multicast_enabled":false,
+            "multicast_group":"239.255.0.1","unicast_peers":["127.0.0.1:7999"],"mtu":1400})
+    );
+    // What is given wins, also when it is null or empty.
+    let some = open(json!({"network":{"mtu":1300,"unicast_peers":[],"advertised_address":null}}));
+    assert_eq!(
+        some["network"],
+        json!({"interface":"127.0.0.1","multicast_enabled":false,
+            "multicast_group":"239.255.0.1","mtu":1300})
+    );
+    // The choice "this computer only" counts for clients that say nothing about it.
+    let local = json!({"dds_discovery":"local_only"});
+    server.call("PATCH", "/environment", &local.to_string());
+    assert_eq!(open(json!({}))["local_only"], true);
+    assert_eq!(open(json!({"local_only":false}))["local_only"], false);
+}
+
+#[test]
+fn a_udp_adapter_can_be_named_and_samples_bring_their_steps() {
+    let server = Server::start();
+    let adapters = server.get("/interfaces");
+    let loopback = adapters
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["ip"] == "127.0.0.1")
+        .unwrap();
+    let profile = json!({"transport":"udp","bind":"0.0.0.0:0","target":"239.255.7.7:9",
+        "multicast":["239.255.7.7"],"interface":loopback["name"]});
+    let info = server.post("/sessions", profile);
+    assert_eq!(info["profile"]["interface"], loopback["name"]);
+    let wrong = json!({"transport":"udp","bind":"0.0.0.0:0","target":"239.255.7.7:9",
+        "interface":"no-such-adapter"});
+    let refused = server.error("POST", "/sessions", &wrong.to_string());
+    assert_eq!((refused.0, &refused.2["field"]), (400, &json!("interface")));
+
+    for sample in server.get("/samples")["samples"].as_array().unwrap() {
+        assert!(!sample["steps"].as_array().unwrap().is_empty(), "{sample}");
+        // As the UI saves them.
+        let scenario =
+            json!({"name":sample["id"],"proto":sample["transport"],"steps":sample["steps"]});
+        assert_eq!(server.post("/scenarios", scenario.clone()), scenario);
+    }
+    let js = server.with_headers("GET", "/samples.js", &server.headers(), "");
+    assert!(!js.body.contains("kind:"), "steps belong to the server");
+}

@@ -14,7 +14,7 @@ use axum::{
     http::{header, Uri},
     middleware,
     response::Html,
-    routing::get,
+    routing::{get, post},
     Json, Router,
 };
 use config::Config;
@@ -37,6 +37,9 @@ pub async fn serve(config: Config) -> io::Result<()> {
     let address = listener.local_addr()?;
     println!("HORAI http://{address}");
     println!("API token: {}", config.token_note);
+    if !address.ip().is_loopback() || !config.allowed_hosts.is_empty() {
+        println!("Others can reach this server: every client needs the token, also the browser UI");
+    }
     let api = Api::with_paths(config.scenarios, config.environment);
     axum::serve(
         listener,
@@ -94,10 +97,12 @@ pub fn app_with_hosts(
         )
         .nest(
             "/api/v1",
-            api::router(api).layer(middleware::from_fn_with_state(
-                access.clone(),
-                access::known_caller,
-            )),
+            api::router(api)
+                .route("/login", post(access::login).with_state(access.clone()))
+                .layer(middleware::from_fn_with_state(
+                    access.clone(),
+                    access::known_caller,
+                )),
         )
         .fallback(|uri: Uri| async move { ApiError::not_found("page", uri.path()) })
         .layer(middleware::from_fn_with_state(access, access::local_host))

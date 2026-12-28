@@ -117,10 +117,16 @@ The endpoints are listed in [`README.ko.md`](README.ko.md) and in `crates/sf-web
 
 | Variable | Meaning |
 |---|---|
-| `HORAI_ADDR` | Address and port, `127.0.0.1:3210` by default; loopback only |
+| `HORAI_ADDR` | Address and port, `127.0.0.1:3210` by default; other than loopback only with `HORAI_ALLOW_REMOTE=1` |
+| `HORAI_ALLOW_REMOTE=1` | Lets other computers in (also `HORAI_ENV=docker\|kubernetes`); then listens on `0.0.0.0:3210` by default |
+| `HORAI_ALLOWED_HOSTS` | `Host` names to accept, separated by commas; with remote access any by default |
 | `HORAI_API_TOKEN` | Sets the token. Otherwise the file `api-token` is created in the data directory |
-| `HORAI_NO_AUTH=1` | Turns the token check off. Host and Origin are still checked |
-| `HORAI_DATA_DIR` | Where the token and the scenarios are kept |
+| `HORAI_NO_AUTH=1` | Turns the token check off, on loopback only. Host and Origin are still checked. A server that others can reach refuses to start with it |
+| `HORAI_DATA_DIR` | Where the token, the scenarios and the environment profile are kept |
+
+**Who gets in.** On loopback the browser UI works without a token, and every other program needs it. As soon as others can reach the server (another address, or extra allowed hosts), browser headers prove nothing, so *every* request to `/api/v1` needs the token. The UI then asks for it once and exchanges it at `POST /api/v1/login` for an `HttpOnly` cookie that lasts until the server restarts. In a container the token is in `/data/api-token` (`docker compose exec horai-bridge cat /data/api-token`), or set `HORAI_API_TOKEN`. The server speaks plain HTTP; put TLS in front of it in networks you do not trust.
+
+**Environment.** `PATCH /environment` changes only the given fields, all or none; `null` or `clear_fields` resets optional ones, and unknown names are refused. `POST /environment/reset` goes back to the detected defaults or to a `preset`. Fields locked by `HORAI_*` variables keep their value and are listed in `ignored_locked_fields`. `PUT` still replaces the whole profile. DDS sessions take the network settings they do not mention from this profile, and a saved `dds_discovery: local_only` applies to sessions that say nothing about `local_only` or `network`.
 
 ### Command line (`horai`)
 
@@ -134,13 +140,17 @@ ID=$(horai session create --transport udp --bind 127.0.0.1:0 --target 127.0.0.1:
 horai send $ID --text PING              # or --hex "02 03", --json '{"id":7}', --blocks '[...]'
 horai frames $ID --filter 'rx && payload contains "PONG"' --wait-ms 2000
 horai watch $ID --filter rx             # prints messages as they come, until Ctrl+C
+horai watch $ID --count 5 --timeout-ms 10000 --reconnect
+horai frames $ID --all                  # everything in the log instead of one page
 horai send $ID --text PING --repeat 10 --interval-ms 200
 horai dissect $ID 1
 horai scenario run $ID test.json        # a file or a saved name; exit code 1 unless it passes
+horai scenario run $ID test.json --no-wait     # then: scenario run-get RUN --wait-ms 5000
+horai scenario run-control RUN stop     # or pause, resume
 horai scenario runs                     # running and past runs
 horai record start $ID                  # ... traffic ...; --mode append continues the last one
 horai record stop $ID --save smoke
-horai export $ID --format csv -o log.csv
+horai export $ID --format csv --bom -o log.csv   # --bom for Excel
 horai session close $ID
 ```
 
@@ -156,15 +166,26 @@ horai sample start dds-robot
 horai sample stop dds-robot
 horai session create --transport dds --xml-file app.xml --qos Lib::Reliable \
   --participant Lib::Node --writer Pub::W --reader ""
+horai session create --transport dds --document topics.xml --document qos.xml \
+  --topic RobotOrder=both,pub-qos=Lib::Reliable,sub-qos=Lib::BestEffort \
+  --interface eth1 --unicast-peers 10.0.0.5:7400      # the rest comes from `horai env get`
+horai session topics $ID                # types and QoS in use
+horai env set --interface eth1 --mtu 1450 && horai env set --clear mtu && horai env reset
+horai serve --allow-remote --allowed-host horai.example:3210 --data-dir /srv/horai
 ```
+
+`--topic` is `NAME[=publish|subscribe|both][,type=T][,qos=P][,pub-qos=P][,sub-qos=P]`; an empty profile means the DDS default. `--interface` takes the name or the IPv4 address of an adapter, for UDP and DDS.
 
 What a TCP server sends goes to all clients, or to one of the `peers` in `session get` with `--to`. If the XML has several participants, `--writer` and `--reader` are looked up only in the one given with `--participant`, and an unknown name is refused with a list of the existing ones. `--qos` replaces the QoS of the writer and the reader with a profile of the XML. `--xml-file` also takes an `.idl` file, `--xml` any schema file on the server.
 
-There are also `status`, `interfaces`, `session list|get`, `filter`, `packet build|checksum`, `dds schema`, `scenario list|get|save|delete` and `stats`; see `horai <command> --help`, which has examples for `--blocks` and scenario files.
+There are also `status`, `health`, `firewall`, `interfaces`, `session list|get`, `filter`, `packet build|checksum`, `dds schema` (with `--participant` and `--writer`), `record get`, `scenario list|get|save|delete` and `stats`; see `horai <command> --help`, which has examples for `--blocks` and scenario files.
 
 - `--url` (`HORAI_URL`) picks the server. `--token` (`HORAI_API_TOKEN`) is only needed when the server does not run as the same user on this machine; otherwise the saved token is used.
 - `--json` prints the server's answer as JSON. With `send` put it first, `horai --json send ...`, because there `--json` is the payload.
-- Exit codes: 0 success, 1 failure (including a failed scenario), 2 wrong usage. Errors go to stderr.
+- `--output-format text|json|ndjson` works for every command, also for `send`. `ndjson` prints the items of a list on a line each. `--json` is the same as `json`.
+- `--http-timeout-ms` (`HORAI_HTTP_TIMEOUT_MS`) is how long to wait for an answer to begin, 60 seconds by default.
+- Closing a session that is not there succeeds with `already_closed`, so it can be repeated.
+- Exit codes: 0 success, 1 other failure (including a failed or stopped scenario), 2 wrong usage, 3 server not reachable, 4 token or host refused, 5 not found, 6 timeout, 7 not possible in the current state (such as a closed session or a refused message). Before, 3 to 7 were 1. Errors and warnings go to stderr.
 
 ### MCP server (`horai mcp`)
 
@@ -186,6 +207,13 @@ OpenCode (`opencode.json`):
 ```json
 { "mcp": { "horai": { "type": "local", "command": ["horai", "mcp"], "enabled": true } } }
 ```
+
+Besides the tools there are:
+
+- **Structured results**: every tool has annotations (read-only, destructive, ...) and an `outputSchema`, and returns `structuredContent` next to the text. Lists and texts are under `result`.
+- **Resources**: `horai://capabilities` (versions and functions of both sides, also readable while the server is down), `status`, `sessions`, `environment`, `interfaces`, `samples`, `scenarios`, `runs`, and `horai://sessions/{id}` with `/frames`, `/stats` and `/topics`, `horai://scenarios/{name}`, `horai://runs/{id}`.
+- **Prompts**: `inspect-session`, `exercise-connection`, `diagnose-dds`.
+- **Progress and cancellation**: waiting calls (`send` with `repeat`, `get_frames` with `wait_ms`, `run_scenario`, `get_run`) report progress when the client sends a `progressToken`. `notifications/cancelled` ends them without an answer, and stops the run that a cancelled `run_scenario` started.
 
 Use the full path of the executable if `horai` is not on the `PATH`. For another server address add `"env": { "HORAI_URL": "..." }` (OpenCode: `environment`).
 

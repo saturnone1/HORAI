@@ -158,6 +158,9 @@ pub enum RunStatus {
 #[derive(Debug, Clone, Serialize)]
 pub struct RunReport {
     pub name: String,
+    /// Protocol tag of the scenario, when it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proto: Option<String>,
     pub session: String,
     pub status: RunStatus,
     pub started_millis: u64,
@@ -184,6 +187,7 @@ struct Progress {
 
 struct Shared {
     name: String,
+    proto: Option<String>,
     session: SessionHandle,
     started: Instant,
     started_millis: u64,
@@ -207,6 +211,7 @@ impl ScenarioRun {
             .collect();
         let shared = Arc::new(Shared {
             name: scenario.name,
+            proto: scenario.proto,
             session,
             started: Instant::now(),
             started_millis: SystemTime::now()
@@ -284,6 +289,7 @@ impl Shared {
         let count = |status| progress.steps.iter().filter(|s| s.status == status).count();
         RunReport {
             name: self.name.clone(),
+            proto: self.proto.clone(),
             session: self.session.id().to_string(),
             status: progress.outcome.unwrap_or(if progress.paused.is_some() {
                 RunStatus::Paused

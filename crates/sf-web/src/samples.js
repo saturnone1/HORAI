@@ -29,72 +29,8 @@ window.HORAI_SAMPLES = (function () {
         "dds-robot": "control-room",
     };
 
-    // Runnable steps per scenario, in the step model of their protocol (see session.js):
-    //   TCP: send data, expect the reply · UDP: send a datagram to the target, expect answers from
-    //   receivers · DDS: publish JSON samples to a topic, wait for samples of a topic.
-    // They run on the attached session (see PREFERRED_ROLE).
-    const send = (mode, payload, extra = {}) => ({ kind: "send", mode, payload, ...extra });
-    const expect = (pattern, timeout, extra = {}) => ({ kind: "expect", match: "text", pattern, timeout, ...extra });
-    const order = (n, mode, x, y, extra = {}) => send("json", JSON.stringify({ order_number: n, mode, destination: { x_m: x, y_m: y, heading_deg: 0.0 } }, null, 2), { to: "RobotOrder", ...extra });
-    const STEPS = {
-        // client: ask three times (steps 1-2 repeated), then a free text
-        "tcp-request-response": [
-            send("text", "READ temperature"),
-            expect("temperature", 2000),
-            { kind: "loop", count: 3, steps: 2 },
-            send("text", "hello"),
-            expect("got \"hello\"", 2000),
-        ],
-        // client: only listens, then answers
-        "tcp-heartbeat": [
-            expect("HEARTBEAT", 3000),
-            expect("HEARTBEAT", 3000),
-            send("text", "ack"),
-            expect("got \"ack\"", 2000),
-        ],
-        // client, 2-byte length framing: one text request, one HEX request
-        "tcp-framed": [
-            send("text", "READ temperature"),
-            expect("temperature", 2000),
-            send("hex", "68 69"),
-            expect("got \"hi\"", 2000),
-        ],
-        // sender: one datagram to the receiver, then HEX; the receiver answers each
-        "udp-unicast": [
-            send("text", "ping", { repeat: 3, interval_ms: 300 }),
-            expect("got \"ping\"", 2000, { from: "127.0.0.1" }),
-            { kind: "loop", count: 3, steps: 1 },
-            send("hex", "70 6F 6E 67"),
-            expect("got \"pong\"", 2000),
-        ],
-        // sender: one broadcast, answered by both receivers
-        "udp-broadcast": [
-            send("text", "hello all"),
-            expect("got \"hello all\"", 2000),
-            { kind: "loop", count: 2, steps: 1 },
-        ],
-        // sender: one datagram to the group, answered by both members
-        "udp-multicast": [
-            send("text", "hello group"),
-            expect("got \"hello group\"", 2000),
-            { kind: "loop", count: 2, steps: 1 },
-        ],
-        // display (subscriber): repeat receiving RoomClimate + delay 3 times
-        "dds-sensor": [
-            expect("temperature_c", 4000, { topic: "RoomClimate" }),
-            { kind: "delay", ms: 300 },
-            { kind: "loop", count: 3, steps: 2, interval_ms: 100 },
-        ],
-        // control room: repeat publish RobotOrder + expect RobotState, then repeat-publish PARKED 3 times
-        "dds-robot": [
-            expect("robot-1", 4000, { topic: "RobotState" }),
-            order(900, "AUTOMATIC", 3.0, 2.0),
-            expect("AUTOMATIC", 4000, { topic: "RobotState" }),
-            { kind: "loop", count: 2, steps: 2, interval_ms: 200 },
-            order(901, "PARKED", 0.0, 0.0, { repeat: 3, interval_ms: 400 }),
-            expect("PARKED", 4000, { topic: "RobotState" }),
-        ],
-    };
+    // Runnable scenario steps are served directly by GET /api/v1/samples (`s.steps`) as the
+    // single source of truth shared across Web UI, CLI, and MCP.
 
     function openDrawer() {
         window.HORAI?.closeSettings?.();
@@ -255,7 +191,7 @@ window.HORAI_SAMPLES = (function () {
                 loadBtn.onclick = () => window.HORAI_DDS.loadServerDocuments(s.documents);
                 acts.append(loadBtn);
             }
-            if (STEPS[s.id]) {
+            if (Array.isArray(s.steps) && s.steps.length > 0) {
                 const stepsBtn = document.createElement("button");
                 stepsBtn.type = "button";
                 stepsBtn.className = "btn-soft compact";
@@ -266,7 +202,7 @@ window.HORAI_SAMPLES = (function () {
                     if (s.transport === "dds" && s.documents?.length && !H().getSession().live && !window.HORAI_DDS?.state.documents.length) {
                         await window.HORAI_DDS.loadServerDocuments(s.documents).catch(() => {});
                     }
-                    if (H().loadScenarioSteps(t(`sample_${s.id}_name`), STEPS[s.id])) {
+                    if (H().loadScenarioSteps(t(`sample_${s.id}_name`), s.steps)) {
                         closeDrawer();
                         window.HORAI_TUTORIAL?.notifyEvent("steps_loaded", { id: s.id });
                     }

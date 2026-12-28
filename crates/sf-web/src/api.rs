@@ -20,7 +20,10 @@ use serde_json::{json, Value};
 use sf_app::{
     dds_schema::{self, CatalogInfo, SchemaInfo},
     dissect::{dissect, Dissection},
-    env_profile::{EnvironmentProfile, EnvironmentState, EnvironmentStore, EnvironmentSummary},
+    env_profile::{
+        DdsDiscoveryMode, EnvironmentProfile, EnvironmentState, EnvironmentStore,
+        EnvironmentSummary, PatchError,
+    },
     export::{csv_row, CSV_HEADER},
     filter::Filter,
     firewall::{self, Firewall},
@@ -30,7 +33,7 @@ use sf_app::{
         SessionManager, SessionState, Stats,
     },
     packet::{self, Checksum, NetInterface, Packet},
-    samples::{RunningSample, SampleInfo, Samples, SAMPLES},
+    samples::{sample_steps, RunningSample, SampleInfo, Samples, SAMPLES},
     scenario::{Recorder, Recording, RunReport, RunStatus, Scenario, ScenarioRun, Step},
     store::ScenarioStore,
     DocumentRef, Profile, TopicsView,
@@ -57,7 +60,7 @@ const MAX_RUN_WAIT: Duration = Duration::from_secs(30);
 /// Runs kept, finished ones first to go.
 const MAX_RUNS: usize = 100;
 /// What a client may rely on, for those that have to work with several versions.
-const CAPABILITIES: [&str; 19] = [
+const CAPABILITIES: [&str; 28] = [
     "tcp.client",
     "tcp.server",
     "udp.unicast",
@@ -76,8 +79,19 @@ const CAPABILITIES: [&str; 19] = [
     "scenarios.run",
     "recording.append",
     "samples.run",
+    "samples.steps",
+    "firewall.check",
     "environment.profile",
+    "environment.patch",
+    "environment.reset",
+    "dds.network",
+    "dds.topic_qos",
+    "dds.schema_writer",
+    "scenarios.proto",
+    "auth.login",
 ];
+/// Raised when something a client relies on changes in an incompatible way.
+const API_VERSION: u32 = 1;
 
 /// The state behind the API. Cheap to clone.
 #[derive(Clone)]
@@ -231,8 +245,10 @@ pub fn router(api: Api) -> Router {
             "/environment",
             get(get_environment)
                 .put(save_environment)
-                .post(save_environment),
+                .post(save_environment)
+                .patch(patch_environment),
         )
+        .route("/environment/reset", post(reset_environment))
         .route("/interfaces", get(interfaces))
         .route("/firewall", get(firewall))
         .route("/samples", get(list_samples))
@@ -311,7 +327,7 @@ async fn open_session(
         }
     })?;
     if let Ok(env_state) = api.0.environment.load() {
-        apply_env_session_defaults(&mut profile, &env_state);
+        apply_env_session_defaults(&mut profile, &env_state, &request);
     }
     profile
         .check()
@@ -339,6 +355,7 @@ async fn status(State(api): State<Api>) -> Json<Value> {
         .count();
     Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
+        "api_version": API_VERSION,
         "started_millis": api.0.started_millis,
         "dds_backend": sf_app::dds_backend(),
         "active_sessions": active,
@@ -371,13 +388,84 @@ async fn save_environment(
         .map_err(Into::into)
 }
 
-/// Applies environment-level data-plane defaults (overlay MTU, data-NIC bind) without
-/// overriding explicit session settings or breaking loopback connections.
-fn apply_env_session_defaults(profile: &mut Profile, env_state: &EnvironmentState) {
-    let env_mtu = env_state.profile.network.mtu.or_else(|| {
+fn map_patch_error(err: PatchError) -> ApiError {
+    match err {
+        PatchError::Validation(e) => ApiError::bad("invalid_environment", e.message).field(e.field),
+        PatchError::Storage(msg) => {
+            ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "storage", msg)
+        }
+    }
+}
+
+/// Atomically patches the environment profile (supports explicit `null`, `clear_fields`, `preset`,
+/// and reports any `ignored_locked_fields` overridden by active `HORAI_*` env vars).
+async fn patch_environment(
+    State(api): State<Api>,
+    Body(patch): Body<Value>,
+) -> ApiResult<Json<EnvironmentState>> {
+    blocking(move || api.0.environment.patch(&patch))
+        .await?
+        .map(Json)
+        .map_err(map_patch_error)
+}
+
+#[derive(Deserialize, Default)]
+struct ResetEnvironmentRequest {
+    #[serde(default)]
+    preset: Option<String>,
+}
+
+/// Resets the environment profile to a named preset or back to the detected default.
+async fn reset_environment(
+    State(api): State<Api>,
+    Body(body): Body<Option<ResetEnvironmentRequest>>,
+) -> ApiResult<Json<EnvironmentState>> {
+    let preset = body.and_then(|b| b.preset);
+    blocking(move || api.0.environment.reset(preset.as_deref()))
+        .await?
+        .map(Json)
+        .map_err(map_patch_error)
+}
+
+fn dds_network_from_env(env_state: &EnvironmentState) -> Option<sf_app::DdsNetworkSettings> {
+    let net = &env_state.profile.network;
+    if net.dds_discovery == DdsDiscoveryMode::LocalOnly {
+        return None;
+    }
+    let multicast_enabled = match net.dds_discovery {
+        DdsDiscoveryMode::Unicast => Some(false),
+        DdsDiscoveryMode::Multicast => Some(true),
+        DdsDiscoveryMode::Auto => Some(net.multicast_enabled),
+        DdsDiscoveryMode::LocalOnly => return None,
+    };
+    let multicast_group = net
+        .multicast_group
+        .as_deref()
+        .and_then(|s| s.trim().parse::<Ipv4Addr>().ok());
+    let mtu = net.mtu.or_else(|| {
         (env_state.effective_mtu != sf_app::env_profile::DEFAULT_MTU)
             .then_some(env_state.effective_mtu)
     });
+    Some(sf_app::DdsNetworkSettings {
+        interface: net.interface.clone(),
+        advertised_address: net.advertised_address.clone(),
+        multicast_enabled,
+        multicast_group,
+        unicast_peers: net.unicast_peers.clone(),
+        discovery_port: None,
+        data_port: net.dds_data_port,
+        mtu,
+    })
+}
+
+/// Applies environment-level data-plane defaults (overlay MTU, data-NIC bind, DDS network
+/// settings) without overriding explicit session settings or breaking loopback connections.
+/// `request` tells which settings the client gave: also a null one is a choice.
+fn apply_env_session_defaults(
+    profile: &mut Profile,
+    env_state: &EnvironmentState,
+    request: &Value,
+) {
     let data_ip = env_state
         .resolved_interface_ip
         .as_deref()
@@ -405,26 +493,69 @@ fn apply_env_session_defaults(profile: &mut Profile, env_state: &EnvironmentStat
         } => {
             if interface.is_none() && !is_loopback_host(target) && !is_loopback_host(bind) {
                 if let Some(ip) = data_ip {
-                    *interface = Some(ip);
+                    *interface = Some(ip.to_string());
                 }
             }
         }
-        Profile::Dds {
-            network: Some(net), ..
-        } => {
-            if net.mtu.is_none() {
-                net.mtu = env_mtu;
+        Profile::Dds { network, .. } => inherit_dds_network(network, env_state, request),
+        Profile::DdsTopics(topics) => {
+            // An operator who chose "this computer only" means every client.
+            let discovery = env_state.profile.network.dds_discovery;
+            if env_state.configured
+                && discovery == DdsDiscoveryMode::LocalOnly
+                && request.get("local_only").is_none()
+                && topics.network.is_none()
+            {
+                topics.local_only = true;
             }
-        }
-        Profile::DdsTopics(topics) if !topics.local_only => {
-            if let Some(net) = topics.network.as_mut() {
-                if net.mtu.is_none() {
-                    net.mtu = env_mtu;
-                }
+            if !topics.local_only {
+                inherit_dds_network(&mut topics.network, env_state, request);
             }
         }
         _ => {}
     }
+}
+
+/// Fills in the settings that `network` of the request does not mention.
+fn inherit_dds_network(
+    network: &mut Option<sf_app::DdsNetworkSettings>,
+    env_state: &EnvironmentState,
+    request: &Value,
+) {
+    let inherited = dds_network_from_env(env_state);
+    let Some(net) = network else {
+        *network = inherited;
+        return;
+    };
+    let from_env = inherited.unwrap_or_else(|| {
+        // Discovery on this computer only says nothing about a session that has its own settings.
+        let env = &env_state.profile.network;
+        let overlay = env_state.effective_mtu != sf_app::env_profile::DEFAULT_MTU;
+        sf_app::DdsNetworkSettings {
+            mtu: env
+                .mtu
+                .or_else(|| overlay.then_some(env_state.effective_mtu)),
+            data_port: env.dds_data_port,
+            ..Default::default()
+        }
+    });
+    let given = |name: &str| request["network"].get(name).is_some();
+    macro_rules! inherit {
+        ($($field:ident),*) => {
+            $(if !given(stringify!($field)) {
+                net.$field = from_env.$field;
+            })*
+        };
+    }
+    inherit!(
+        interface,
+        advertised_address,
+        multicast_enabled,
+        multicast_group,
+        unicast_peers,
+        data_port,
+        mtu
+    );
 }
 
 fn is_loopback_host(endpoint: &str) -> bool {
@@ -460,7 +591,7 @@ fn profile_field(request: &Value, message: &str) -> Option<String> {
         return Some("multicast".to_owned());
     }
     let adapter = request.get("interface");
-    if adapter.is_some_and(|v| Option::<Ipv4Addr>::deserialize(v).is_err()) {
+    if adapter.is_some_and(|v| Option::<String>::deserialize(v).is_err()) {
         return Some("interface".to_owned());
     }
     ["target", "bind"]
@@ -891,6 +1022,9 @@ struct SourceQuery {
     /// Shown as the origin of the schema.
     #[serde(default)]
     source: String,
+    /// As for a file.
+    participant: Option<String>,
+    writer: Option<String>,
 }
 
 async fn parse_schema(
@@ -899,7 +1033,11 @@ async fn parse_schema(
 ) -> ApiResult<Json<SchemaInfo>> {
     let xml = String::from_utf8(body.into())
         .map_err(|_| ApiError::bad("invalid_xml", "the body is not UTF-8"))?;
-    blocking(move || parse_xml(&xml, &query.source, None, None)).await?
+    blocking(move || {
+        let participant = query.participant.as_deref();
+        parse_xml(&xml, &query.source, participant, query.writer.as_deref())
+    })
+    .await?
 }
 
 fn parse_xml(
@@ -920,6 +1058,8 @@ fn parse_xml(
 struct SampleView {
     #[serde(flatten)]
     info: SampleInfo,
+    /// Runnable verification scenario steps for this sample (shared by UI, CLI, and MCP).
+    steps: Vec<Step>,
     /// `null` while it is stopped.
     running: Option<RunningSample>,
 }
@@ -934,6 +1074,7 @@ async fn list_samples(State(api): State<Api>) -> ApiResult<Json<SampleViews>> {
     let samples = SAMPLES
         .into_iter()
         .map(|info| SampleView {
+            steps: sample_steps(info.id),
             running: running.iter().find(|r| r.id == info.id).cloned(),
             info,
         })
@@ -1053,6 +1194,8 @@ struct RunRequest {
     scenario: Option<String>,
     #[serde(default)]
     name: String,
+    /// Protocol tag for a run of steps; a saved scenario has its own.
+    proto: Option<String>,
     steps: Option<Vec<Step>>,
 }
 
@@ -1073,7 +1216,7 @@ async fn run_scenario(
         (Some(name), None) => api.scenario(name).await?,
         (None, Some(steps)) => Scenario {
             name: request.name,
-            proto: None,
+            proto: request.proto,
             steps,
         },
         _ => {
@@ -1188,6 +1331,8 @@ async fn control_run(
 #[derive(Serialize)]
 struct RecordView {
     recording: bool,
+    /// Protocol of the session, to save the steps with.
+    proto: &'static str,
     #[serde(flatten)]
     content: Recording,
 }
@@ -1197,12 +1342,16 @@ async fn record_state(
     State(api): State<Api>,
     Route(id): Route<String>,
 ) -> ApiResult<Json<RecordView>> {
-    api.session(&id)?;
+    let proto = api.session(&id)?.profile().transport();
     let recorder = lock(&api.0.recorders).get(&id).cloned();
     let recording = recorder.is_some();
     let content =
         blocking(move || recorder.map_or_else(Recording::default, |r| r.recording())).await?;
-    Ok(Json(RecordView { recording, content }))
+    Ok(Json(RecordView {
+        recording,
+        proto,
+        content,
+    }))
 }
 
 #[derive(Deserialize, Default, Clone, Copy, PartialEq)]
@@ -1238,9 +1387,11 @@ async fn record_start(
     let before = lock(&api.0.recorded).remove(&id);
     let before = before.filter(|_| query.mode == RecordMode::Append);
     let content = before.unwrap_or_default();
+    let proto = session.profile().transport();
     recorders.insert(id, Recorder::resume(session, content.clone()));
     Ok(Json(RecordView {
         recording: true,
+        proto,
         content,
     }))
 }
@@ -1249,7 +1400,7 @@ async fn record_stop(
     State(api): State<Api>,
     Route(id): Route<String>,
 ) -> ApiResult<Json<RecordView>> {
-    api.session(&id)?;
+    let proto = api.session(&id)?.profile().transport();
     let recorder = lock(&api.0.recorders)
         .remove(&id)
         .ok_or_else(|| ApiError::conflict("not_recording", "this session is not being recorded"))?;
@@ -1257,6 +1408,7 @@ async fn record_stop(
     lock(&api.0.recorded).insert(id, content.clone());
     Ok(Json(RecordView {
         recording: false,
+        proto,
         content,
     }))
 }

@@ -42,7 +42,7 @@ pub fn look() -> Firewall {
     }
 }
 
-/// Lines such as `{id} REG_SZ v2.32|Action=Allow|Active=TRUE|Dir=In|Protocol=17|App=C:\x.exe|`.
+/// Lines such as `v2.32|Action=Allow|Active=TRUE|Dir=In|Protocol=17|App=C:\x.exe|`.
 fn judge(rules: &str, program: &str, protocol: &str) -> Verdict {
     let mut allowed = false;
     for line in rules.lines() {
@@ -71,31 +71,29 @@ fn judge(rules: &str, program: &str, protocol: &str) -> Verdict {
     }
 }
 
-/// The rules as text, or `None` where there is nothing to look at.
+/// The rules as text, or `None` where there is nothing to look at. Not with `reg query`, which
+/// can take a minute for all of them.
 #[cfg(windows)]
 fn rules() -> Option<String> {
-    use std::os::windows::process::CommandExt;
-    const NO_WINDOW: u32 = 0x0800_0000;
+    use windows_registry::LOCAL_MACHINE;
     const POLICY: &str =
-        r"HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy";
-    let ask = |arguments: &[&str]| {
-        let output = std::process::Command::new("reg")
-            .arg("query")
-            .args(arguments)
-            .creation_flags(NO_WINDOW)
-            .output()
-            .ok()?;
-        let text = String::from_utf8_lossy(&output.stdout).into_owned();
-        output.status.success().then_some(text)
-    };
+        r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy";
     let on = ["PublicProfile", "StandardProfile"].iter().any(|profile| {
-        let key = format!(r"{POLICY}\{profile}");
-        ask(&[&key, "/v", "EnableFirewall"]).is_some_and(|text| text.contains("0x1"))
+        let key = LOCAL_MACHINE.open(format!(r"{POLICY}\{profile}"));
+        key.and_then(|key| key.get_u32("EnableFirewall"))
+            .is_ok_and(|on| on == 1)
     });
     if !on {
         return None;
     }
-    ask(&[&format!(r"{POLICY}\FirewallRules")])
+    let key = LOCAL_MACHINE
+        .open(format!(r"{POLICY}\FirewallRules"))
+        .ok()?;
+    let rules = key.values().ok()?;
+    let lines: Vec<_> = rules
+        .filter_map(|(_, rule)| String::try_from(rule).ok())
+        .collect();
+    Some(lines.join("\n"))
 }
 
 #[cfg(not(windows))]
@@ -106,9 +104,9 @@ fn rules() -> Option<String> {
 #[test]
 fn rules_are_read_like_the_firewall_does() {
     let rule = |action: &str, more: &str| {
-        format!("    {{1}}    REG_SZ    v2.32|Action={action}|Active=TRUE|Dir=In|{more}App=C:\\H.exe|Name=x|")
+        format!("v2.32|Action={action}|Active=TRUE|Dir=In|{more}App=C:\\H.exe|Name=x|")
     };
-    let verdict = |rules: &[String]| judge(&rules.join("\r\n"), "c:\\h.exe", "17");
+    let verdict = |rules: &[String]| judge(&rules.join("\n"), "c:\\h.exe", "17");
     assert_eq!(verdict(&[]), Verdict::NotAllowed);
     assert_eq!(verdict(&[rule("Allow", "Protocol=17|")]), Verdict::Allowed);
     assert_eq!(

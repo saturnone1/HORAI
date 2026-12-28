@@ -555,6 +555,22 @@ window.HORAI_ENV = (function () {
         return Object.keys(out).length > 0 ? out : null;
     }
 
+    /**
+     * What to change: locked fields stay out, so the value of an environment variable of the
+     * server is not saved as if it had been chosen here.
+     */
+    function patchFromProfile(profile) {
+        const locked = new Set(state?.locked_fields || []);
+        const patch = { network: {} };
+        for (const name of ["mode", "environment", "transport"]) {
+            if (!locked.has(name)) patch[name] = profile[name];
+        }
+        for (const [name, value] of Object.entries(profile.network)) {
+            if (!locked.has("network." + name)) patch.network[name] = value;
+        }
+        return patch;
+    }
+
     async function saveFromModal(e) {
         if (e) e.preventDefault();
         showModalError("");
@@ -562,11 +578,12 @@ window.HORAI_ENV = (function () {
         const saveBtn = byId("env-save-btn");
         if (saveBtn) saveBtn.disabled = true;
         try {
-            state = await H().api("PUT", "/environment", profile);
+            state = await H().api("PATCH", "/environment", patchFromProfile(profile));
             renderBadge();
             applyToWorkbench(state.profile);
             closeModal(true);
-            showToast(t("envSavedToast"));
+            const ignored = state.ignored_locked_fields || [];
+            showToast(ignored.length ? t("envSavedLocked", { fields: ignored.join(", ") }) : t("envSavedToast"));
         } catch (err) {
             showModalError(localizeError(err));
         } finally {

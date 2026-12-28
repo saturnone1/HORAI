@@ -25,6 +25,7 @@ fn horai(dir: &PathBuf) -> Command {
         "HORAI_API_TOKEN",
         "HORAI_ADDR",
         "HORAI_NO_AUTH",
+        "HORAI_HTTP_TIMEOUT_MS",
     ] {
         command.env_remove(name);
     }
@@ -33,11 +34,18 @@ fn horai(dir: &PathBuf) -> Command {
 }
 
 impl Server {
+    #[allow(dead_code)]
     pub fn start(name: &str) -> Self {
+        Self::start_with(name, &["--addr", "127.0.0.1:0"], &[])
+    }
+
+    pub fn start_with(name: &str, options: &[&str], env: &[(&str, &str)]) -> Self {
         let dir = std::env::temp_dir().join(format!("horai-cli-{name}-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let mut process = horai(&dir)
-            .args(["serve", "--addr", "127.0.0.1:0"])
+            .arg("serve")
+            .args(options)
+            .envs(env.iter().copied())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();

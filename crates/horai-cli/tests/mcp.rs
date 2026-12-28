@@ -228,3 +228,201 @@ fn mcp_environment_tools_get_and_set_profile() {
     agent.input = None;
     assert!(agent.process.wait().unwrap().success());
 }
+
+#[test]
+fn a_cancelled_call_gets_no_answer_and_stops_what_it_started() {
+    let server = Server::start("mcp-cancel");
+    let echo = udp_echo();
+    let mut agent = Agent::start(&server);
+    let session = agent.ok(
+        "create_session",
+        json!({"transport":"udp","bind":"127.0.0.1:0","target":echo}),
+    );
+    let id = &session["id"];
+    let cancel = |agent: &mut Agent, request: u64| {
+        agent.write(&json!({"jsonrpc":"2.0","method":"notifications/cancelled",
+            "params":{"requestId":request,"reason":"test"}}));
+    };
+
+    let steps = json!([{"kind":"delay","ms":60_000}]);
+    let run = json!({"name":"run_scenario","arguments":{"session_id":id,"steps":steps,"wait_ms":60_000},
+        "_meta":{"progressToken":"p1"}});
+    let running = agent.post("tools/call", run);
+    // Progress tells that it waits.
+    let mut before = 0;
+    for _ in 0..2 {
+        let note = agent.read();
+        assert_eq!(note["method"], "notifications/progress");
+        assert_eq!(note["params"]["progressToken"], "p1");
+        let progress = note["params"]["progress"].as_u64().unwrap();
+        assert!(progress > before && note["params"]["total"] == 60_000);
+        before = progress;
+    }
+    cancel(&mut agent, running);
+    // The next answers are those of later requests; progress may still be on its way.
+    let next = |agent: &mut Agent, name: &str, arguments: Value| {
+        let asked = agent.post("tools/call", json!({"name":name,"arguments":arguments}));
+        loop {
+            let answer = agent.read();
+            assert_ne!(answer["id"], running);
+            if answer["id"] == asked {
+                return answer["result"]["structuredContent"].clone();
+            }
+        }
+    };
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while next(&mut agent, "list_runs", json!({}))["runs"][0]["status"] != "stopped" {
+        assert!(std::time::Instant::now() < end, "the run goes on");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    let many = json!({"name":"send","arguments":
+        {"session_id":id,"text":"x","repeat":1000,"interval_ms":50}});
+    let sending = agent.post("tools/call", many);
+    while next(&mut agent, "get_stats", json!({"session_id":id}))["tx"] == 0 {}
+    cancel(&mut agent, sending);
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let sent = next(&mut agent, "get_stats", json!({"session_id":id}))["tx"].clone();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let stats = next(&mut agent, "get_stats", json!({"session_id":id}));
+    assert_eq!(stats["tx"], sent);
+
+    // Too late or unknown: ignored, also for a later request with the same id.
+    cancel(&mut agent, 999);
+    agent.last_id = 998;
+    agent.ok("get_frames", json!({"session_id":id,"wait_ms":10}));
+    // Nobody waits for the cancelled calls at the end.
+    agent.input = None;
+    assert!(agent.process.wait().unwrap().success());
+}
+
+#[test]
+fn resources_prompts_and_structured_results() {
+    let server = Server::start("mcp-resources");
+    let mut agent = Agent::start(&server);
+    let session = agent.ok(
+        "create_session",
+        json!({"transport":"udp","bind":"127.0.0.1:0","target":"127.0.0.1:9"}),
+    );
+    let id = session["id"].as_str().unwrap();
+    agent.ok(
+        "save_scenario",
+        json!({"name":"점검 1","proto":"udp","steps":[{"kind":"delay","ms":1}]}),
+    );
+    let read = |agent: &mut Agent, uri: &str| -> Value {
+        let result = agent.request("resources/read", json!({"uri":uri}));
+        assert_eq!(result["contents"][0]["uri"], uri);
+        serde_json::from_str(result["contents"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let listed = agent.request("resources/list", json!({}));
+    for resource in listed["resources"].as_array().unwrap() {
+        read(&mut agent, resource["uri"].as_str().unwrap());
+    }
+    let both = read(&mut agent, "horai://capabilities");
+    assert_eq!(both["client"]["version"], both["server"]["version"]);
+    assert!(both["client"]["tools"].as_array().unwrap().len() > 30);
+    for part in ["", "/frames", "/stats"] {
+        read(&mut agent, &format!("horai://sessions/{id}{part}"));
+    }
+    for uri in [
+        "horai://scenarios/점검 1",
+        "horai://scenarios/%EC%A0%90%EA%B2%80%201",
+    ] {
+        assert_eq!(read(&mut agent, uri)["proto"], "udp");
+    }
+    for uri in [
+        "horai://nope",
+        "file:///etc/passwd",
+        "horai://sessions/../status",
+        "horai://sessions/x",
+    ] {
+        agent.post("resources/read", json!({"uri":uri}));
+        assert_eq!(agent.read()["error"]["code"], -32002, "{uri}");
+    }
+
+    let prompts = agent.request("prompts/list", json!({}));
+    for prompt in prompts["prompts"].as_array().unwrap() {
+        let name = &prompt["arguments"][0]["name"];
+        let args = json!({name.as_str().unwrap(): "abc"});
+        let got = agent.request(
+            "prompts/get",
+            json!({"name":prompt["name"],"arguments":args}),
+        );
+        let text = got["messages"][0]["content"]["text"].as_str().unwrap();
+        assert!(text.contains("abc") && !text.contains("{}"), "{text}");
+        agent.post("prompts/get", json!({"name":prompt["name"]}));
+        assert_eq!(agent.read()["error"]["code"], -32602);
+    }
+
+    // Results have the promised types.
+    let list = agent.request("tools/list", json!({}));
+    let schema = |name: &str| {
+        let tools = list["tools"].as_array().unwrap();
+        tools.iter().find(|t| t["name"] == name).unwrap()["outputSchema"].clone()
+    };
+    for (name, arguments) in [
+        ("get_status", json!({})),
+        ("get_health", json!({})),
+        ("list_interfaces", json!({})),
+        ("get_environment", json!({})),
+        ("get_session", json!({"session_id":id})),
+        ("send", json!({"session_id":id,"text":"x"})),
+        ("get_frames", json!({"session_id":id})),
+        ("get_stats", json!({"session_id":id})),
+        ("build_packet", json!({"text":"x"})),
+        ("compute_checksum", json!({"text":"x"})),
+        ("list_samples", json!({})),
+        ("get_recording", json!({"session_id":id})),
+        ("get_run", json!({"run_id":"nope"})),
+        ("run_scenario", json!({"session_id":id,"scenario":"점검 1"})),
+        ("close_session", json!({"session_id":id})),
+        ("close_session", json!({"session_id":id})),
+    ] {
+        let result = agent.request("tools/call", json!({"name":name,"arguments":arguments}));
+        let content = result["structuredContent"].as_object().unwrap();
+        let schema = schema(name);
+        let known: Vec<_> = content
+            .iter()
+            .filter(|(field, _)| schema["properties"].get(field).is_some())
+            .collect();
+        assert!(!known.is_empty(), "{name}: {result}");
+        for (field, value) in known {
+            let kinds = &schema["properties"][field]["type"];
+            let kind = match value {
+                Value::Null => "null",
+                Value::Bool(_) => "boolean",
+                Value::Number(_) => "integer",
+                Value::String(_) => "string",
+                Value::Array(_) => "array",
+                Value::Object(_) => "object",
+            };
+            let fits = kinds == kind || kinds.as_array().is_some_and(|k| k.contains(&json!(kind)));
+            assert!(fits, "{name}.{field}: {value} is not {kinds}");
+        }
+    }
+    let annotations = |name: &str| {
+        let tools = list["tools"].as_array().unwrap();
+        tools.iter().find(|t| t["name"] == name).unwrap()["annotations"].clone()
+    };
+    assert_eq!(annotations("get_frames")["readOnlyHint"], true);
+    assert_eq!(annotations("delete_scenario")["destructiveHint"], true);
+    assert_eq!(annotations("send")["openWorldHint"], true);
+}
+
+#[test]
+fn null_clears_a_setting_and_locks_are_reported() {
+    let server = Server::start_with(
+        "mcp-lock",
+        &["--addr", "127.0.0.1:0"],
+        &[("HORAI_MTU", "1400")],
+    );
+    let mut agent = Agent::start(&server);
+    let set = agent.ok("set_environment", json!({"interface":"eth5","mtu":1300}));
+    assert_eq!(set["ignored_locked_fields"], json!(["network.mtu"]));
+    assert!(set["warnings"][0].as_str().unwrap().contains("network.mtu"));
+    let set = agent.ok("set_environment", json!({"interface":null}));
+    assert!(set["profile"]["network"]["interface"].is_null());
+    assert!(set.get("warnings").is_none());
+    let reset = agent.ok("reset_environment", json!({"preset":"docker-ovs"}));
+    assert_eq!(reset["profile"]["mode"], "docker");
+}

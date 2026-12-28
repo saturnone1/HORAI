@@ -11,6 +11,7 @@
 //! Entity naming follows RTI XML App Creation: a participant is `Library::Participant`,
 //! writers/readers are `Publisher::Writer` / `Subscriber::Reader` inside that participant.
 
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -29,6 +30,64 @@ pub mod xml_schema;
 
 pub use xml_schema::{DdsSchema, SchemaFormat};
 
+/// Default RTPS SPDP multicast group (239.255.0.1).
+pub const DEFAULT_MULTICAST_GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 0, 1);
+
+/// Environment-aware network transport configuration for the built-in RTPS engine.
+///
+/// Supports local loopback, multi-NIC LAN, Docker bridge/host (with advertised IP),
+/// and Kubernetes (multicast disabled + unicast peer / Headless DNS discovery).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DdsNetworkConfig {
+    /// Local IPv4 interface to bind (`0.0.0.0`, specific NIC IP, or `127.0.0.1`).
+    pub bind_ip: Ipv4Addr,
+    /// IPv4 address advertised to remote peers in RTPS locators (Docker bridge / NAT / K8s Pod IP).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub advertised_ip: Option<Ipv4Addr>,
+    /// Enable UDPv4 multicast discovery. Disable for Kubernetes or multicast-blocked networks.
+    pub multicast_enabled: bool,
+    /// IPv4 multicast group address for RTPS discovery.
+    pub multicast_group: Ipv4Addr,
+    /// Initial unicast discovery peers (`ip:port` or `hostname:port`, e.g. K8s Headless DNS).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unicast_peers: Vec<String>,
+    /// Restrict all RTPS traffic strictly to the loopback adapter (`127.0.0.1`).
+    pub local_only: bool,
+    /// Optional explicit discovery port (`None` uses standard `7400 + 250 * domain` with fallback).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub discovery_port: Option<u16>,
+}
+
+impl Default for DdsNetworkConfig {
+    fn default() -> Self {
+        Self {
+            bind_ip: Ipv4Addr::UNSPECIFIED,
+            advertised_ip: None,
+            multicast_enabled: true,
+            multicast_group: DEFAULT_MULTICAST_GROUP,
+            unicast_peers: Vec::new(),
+            local_only: false,
+            discovery_port: None,
+        }
+    }
+}
+
+impl DdsNetworkConfig {
+    /// Loopback-only preset that keeps all DDS traffic on this machine.
+    pub fn loopback() -> Self {
+        Self {
+            bind_ip: Ipv4Addr::LOCALHOST,
+            advertised_ip: Some(Ipv4Addr::LOCALHOST),
+            multicast_enabled: true,
+            multicast_group: DEFAULT_MULTICAST_GROUP,
+            unicast_peers: Vec::new(),
+            local_only: true,
+            discovery_port: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DdsConfig {
     /// XML with types, QoS and an XML-App-Creation participant definition.
@@ -41,6 +100,9 @@ pub struct DdsConfig {
     /// Reader names (`Subscriber::Reader`) polled for incoming samples.
     #[serde(default)]
     pub readers: Vec<String>,
+    /// Optional environment-specific RTPS network transport settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<DdsNetworkConfig>,
 }
 
 /// Finds the DDS schema file (`.xml`, `.idl`, `.msg`) for a configured path: as given, else
@@ -266,6 +328,7 @@ mod tests {
             participant: "Bench::PubNode".into(),
             writers: vec!["P::W".into()],
             readers: vec![],
+            network: None,
         })
         .expect("open writer participant");
 
@@ -274,6 +337,7 @@ mod tests {
             participant: "Bench::SubNode".into(),
             writers: vec![],
             readers: vec!["S::R".into()],
+            network: None,
         })
         .expect("open reader participant");
 
@@ -455,6 +519,7 @@ mod tests {
             participant: "App::Pub".into(),
             writers: vec!["demo::PingIdl".into()],
             readers: vec![],
+            network: None,
         })
         .expect("open IDL writer");
 
@@ -463,6 +528,7 @@ mod tests {
             participant: "App::Sub".into(),
             writers: vec![],
             readers: vec!["demo::PingIdl".into()],
+            network: None,
         })
         .expect("open IDL reader");
 
@@ -521,6 +587,7 @@ mod tests {
             participant: "App::Loopback".into(),
             writers: vec!["shared::Echo".into()],
             readers: vec!["shared::Echo".into()],
+            network: None,
         })
         .expect("single session with writer and reader on same topic must open");
 
@@ -554,6 +621,103 @@ mod tests {
         session.close().expect("clean close");
         let _ = std::fs::remove_dir_all(&dir);
         let got = received.expect("expected loopback sample on shared topic within 12s");
+        assert_eq!(got, sample);
+    }
+
+    #[test]
+    fn rtps_unicast_discovery_without_multicast_roundtrips() {
+        // Simulates Kubernetes / Docker bridge where UDP multicast is unavailable and peers
+        // discover each other purely through explicit unicast peer addresses + advertised IP.
+        let dir = std::env::temp_dir().join(format!("horai-rtps-unicast-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let idl_path = dir.join("k8s.idl");
+        let idl = r#"
+        module cloud {
+            struct PodPing {
+                unsigned long seq;
+                string<64> pod;
+            };
+        };
+        "#;
+        std::fs::write(&idl_path, idl).unwrap();
+
+        // Pick two free UDP ports for the two participants' unicast discovery sockets.
+        let p1 = std::net::UdpSocket::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let p2 = std::net::UdpSocket::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+
+        let mut writer = rtps::RtpsTransport::open(DdsConfig {
+            xml_path: idl_path.clone(),
+            participant: "K8s::PodA".into(),
+            writers: vec!["cloud::PodPing".into()],
+            readers: vec![],
+            network: Some(DdsNetworkConfig {
+                bind_ip: Ipv4Addr::LOCALHOST,
+                advertised_ip: Some(Ipv4Addr::LOCALHOST),
+                multicast_enabled: false,
+                multicast_group: DEFAULT_MULTICAST_GROUP,
+                unicast_peers: vec![format!("127.0.0.1:{p2}")],
+                local_only: false,
+                discovery_port: Some(p1),
+            }),
+        })
+        .expect("open unicast-only writer");
+
+        let mut reader = rtps::RtpsTransport::open(DdsConfig {
+            xml_path: idl_path,
+            participant: "K8s::PodB".into(),
+            writers: vec![],
+            readers: vec!["cloud::PodPing".into()],
+            network: Some(DdsNetworkConfig {
+                bind_ip: Ipv4Addr::LOCALHOST,
+                advertised_ip: Some(Ipv4Addr::LOCALHOST),
+                multicast_enabled: false,
+                multicast_group: DEFAULT_MULTICAST_GROUP,
+                unicast_peers: vec![format!("127.0.0.1:{p1}")],
+                local_only: false,
+                discovery_port: Some(p2),
+            }),
+        })
+        .expect("open unicast-only reader");
+
+        let sample = serde_json::json!({
+            "seq": 55,
+            "pod": "horai-0.horai-headless"
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(12);
+        let mut received = None;
+        let mut last_send = Instant::now() - Duration::from_secs(1);
+
+        while Instant::now() < deadline {
+            if last_send.elapsed() >= Duration::from_millis(200) {
+                writer
+                    .send("cloud::PodPing", &Payload::Structured(sample.clone()), None)
+                    .expect("unicast send");
+                last_send = Instant::now();
+            }
+            if let Some(Event::Message(msg)) = reader
+                .poll(Duration::from_millis(50))
+                .expect("unicast poll")
+            {
+                if let Payload::Structured(val) = msg.payload {
+                    received = Some(val);
+                    break;
+                }
+            }
+        }
+
+        let _ = writer.close();
+        let _ = reader.close();
+        let _ = std::fs::remove_dir_all(&dir);
+        let got = received.expect("expected unicast-only RTPS sample without multicast within 12s");
         assert_eq!(got, sample);
     }
 }

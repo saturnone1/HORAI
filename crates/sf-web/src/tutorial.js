@@ -308,9 +308,9 @@ window.HORAI_TUTORIAL = (function () {
             if (activeProto) renderStep();
         });
 
-        // Show first-launch picker unless user already saw/skipped it or URL has ?notour=1
+        // Show first-launch picker unless user already saw/skipped it, env setup modal is open, or URL has ?notour=1
         const noTour = new URLSearchParams(location.search).get("notour") === "1";
-        if (!prefs.welcomed && !noTour) {
+        if (!prefs.welcomed && !noTour && !window.HORAI_ENV?.isModalOpen?.()) {
             setTimeout(openWelcome, 260);
         } else {
             updateProtocolPrompt();

@@ -20,26 +20,53 @@ use std::{net::SocketAddr, sync::Arc};
 #[derive(Clone)]
 pub struct Access {
     hosts: Arc<[String]>,
+    allow_any_host: bool,
     /// `None` lets callers without a browser in without a token.
     token: Option<Arc<str>>,
 }
 
 impl Access {
+    #[cfg(test)]
     pub fn new(address: SocketAddr, token: Option<String>) -> Self {
+        Self::with_hosts(address, token, Vec::new())
+    }
+
+    pub fn with_hosts(
+        address: SocketAddr,
+        token: Option<String>,
+        extra_hosts: Vec<String>,
+    ) -> Self {
         let port = address.port();
+        let allow_any_host = extra_hosts.iter().any(|h| h == "*");
+        let mut hosts = vec![
+            address.to_string(),
+            format!("127.0.0.1:{port}"),
+            format!("localhost:{port}"),
+        ];
+        for h in extra_hosts {
+            if h != "*" && !hosts.iter().any(|known| known.eq_ignore_ascii_case(&h)) {
+                hosts.push(h);
+            }
+        }
         Self {
-            hosts: [
-                address.to_string(),
-                format!("127.0.0.1:{port}"),
-                format!("localhost:{port}"),
-            ]
-            .into(),
+            hosts: hosts.into(),
+            allow_any_host,
             token: token.map(Into::into),
         }
     }
 
-    fn check_host(&self, headers: &HeaderMap) -> Result<&str, ApiError> {
+    fn check_host<'a>(&'a self, headers: &'a HeaderMap) -> Result<&'a str, ApiError> {
         let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
+        if self.allow_any_host {
+            return host.filter(|h| !h.trim().is_empty()).ok_or_else(|| {
+                ApiError::new(
+                    StatusCode::FORBIDDEN,
+                    "forbidden_host",
+                    format!("use http://{}", self.hosts[0]),
+                )
+                .field("Host")
+            });
+        }
         self.hosts
             .iter()
             .find(|known| host.is_some_and(|host| host.eq_ignore_ascii_case(known)))
@@ -64,11 +91,10 @@ impl Access {
             .field(field)
         };
         if let Some(origin) = headers.get(header::ORIGIN) {
-            return if origin.as_bytes() == format!("http://{host}").as_bytes() {
-                Ok(())
-            } else {
-                Err(foreign("Origin"))
-            };
+            let ok = origin.as_bytes() == format!("http://{host}").as_bytes()
+                || (self.allow_any_host
+                    && origin.as_bytes() == format!("https://{host}").as_bytes());
+            return if ok { Ok(()) } else { Err(foreign("Origin")) };
         }
         match headers.get("sec-fetch-site").map(HeaderValue::as_bytes) {
             Some(b"same-origin") => return Ok(()),

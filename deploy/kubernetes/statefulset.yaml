@@ -1,0 +1,76 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: horai
+  labels:
+    app.kubernetes.io/name: horai
+spec:
+  serviceName: horai-headless
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: horai
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: horai
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+      containers:
+        - name: horai
+          image: horai:local
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef:
+                name: horai-network-config
+          env:
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: HORAI_K8S_POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: HORAI_ADVERTISED_ADDR
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+          ports:
+            - name: http
+              containerPort: 3210
+              protocol: TCP
+            - name: tcp-bench
+              containerPort: 9000
+              protocol: TCP
+            - name: udp-bench
+              containerPort: 9000
+              protocol: UDP
+            - name: dds-spdp
+              containerPort: 7400
+              protocol: UDP
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          emptyDir: {}

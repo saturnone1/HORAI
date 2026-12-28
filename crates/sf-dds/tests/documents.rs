@@ -315,6 +315,7 @@ fn open(catalog: &Catalog, domain: u16, requests: &[TopicRequest]) -> RtpsTransp
         schema: catalog.schema.clone(),
         domain,
         local_only: true,
+        network: None,
         topics: requests
             .iter()
             .map(|r| catalog.plan(20, r).unwrap())

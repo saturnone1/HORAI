@@ -2,7 +2,7 @@
 
 use serde_json::{json, Value};
 use sf_app::manager::{ManagerConfig, SessionManager};
-use sf_web::{app, Api};
+use sf_web::{app, app_with_hosts, Api};
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream, UdpSocket},
@@ -1563,4 +1563,155 @@ fn dds_qos_mismatch_and_topic_only_document_work_over_http() {
         thread::sleep(Duration::from_millis(50));
     }
     assert!(got, "expected sample on auto-prepared topic-only session");
+}
+
+#[test]
+fn environment_profile_api_healthz_and_ui_badge_work() {
+    let server = Server::start();
+
+    // /healthz works without auth or loopback Host header (for Docker / Kubernetes probes)
+    let health = server.with_headers(
+        "GET",
+        "/healthz",
+        "Host: horai.default.svc.cluster.local:3210\r\n",
+        "",
+    );
+    assert_eq!(health.status, 200, "{}", health.body);
+    let hjson = health.json();
+    assert_eq!(hjson["status"], "ok");
+    assert!(hjson["environment"].is_object());
+
+    // Initial environment state includes presets for all 5 platforms
+    let env = server.get("/environment");
+    assert!(env["detected_os"].is_string());
+    assert!(env["detected_env"].is_string());
+    let presets = env["presets"].as_array().unwrap();
+    for expected in ["linux", "windows", "macos", "docker", "kubernetes"] {
+        assert!(
+            presets
+                .iter()
+                .any(|p| p["profile"]["environment"] == expected),
+            "missing preset for {expected}"
+        );
+    }
+
+    // Invalid profile is rejected with field-level error
+    let (status, code, err) = server.error(
+        "PUT",
+        "/environment",
+        &json!({
+            "mode": "kubernetes",
+            "environment": "kubernetes",
+            "transport": "dds",
+            "network": {
+                "bind_host": "0.0.0.0",
+                "bind_port": 9000,
+                "target_host": "horai-headless.default.svc.cluster.local",
+                "target_port": 9000,
+                "multicast_enabled": false,
+                "dds_domain": 0,
+                "dds_discovery": "multicast"
+            }
+        })
+        .to_string(),
+    );
+    assert_eq!(status, 400);
+    assert_eq!(code, "invalid_environment");
+    assert_eq!(err["field"], "network.dds_discovery");
+
+    // Save a valid Kubernetes unicast profile
+    let saved = server.call(
+        "PUT",
+        "/environment",
+        &json!({
+            "mode": "kubernetes",
+            "environment": "kubernetes",
+            "transport": "dds",
+            "network": {
+                "bind_host": "0.0.0.0",
+                "bind_port": 9000,
+                "target_host": "horai-headless.default.svc.cluster.local",
+                "target_port": 9000,
+                "interface": "0.0.0.0",
+                "advertised_address": "10.42.0.10",
+                "multicast_enabled": false,
+                "unicast_peers": ["horai-0.horai-headless.default.svc.cluster.local:7400"],
+                "dds_domain": 12,
+                "dds_discovery": "unicast",
+                "k8s_namespace": "default",
+                "k8s_service_dns": "horai-headless.default.svc.cluster.local",
+                "k8s_pod_ip": "10.42.0.10"
+            }
+        })
+        .to_string(),
+    );
+    assert_eq!(saved.status, 200, "{}", saved.body);
+    let sjson = saved.json();
+    assert_eq!(sjson["configured"], true);
+    assert_eq!(sjson["profile"]["environment"], "kubernetes");
+    assert_eq!(sjson["profile"]["network"]["dds_discovery"], "unicast");
+    assert_eq!(sjson["profile"]["network"]["multicast_enabled"], false);
+
+    // Reflected in /api/v1/status
+    let st = server.get("/status");
+    assert_eq!(st["environment"]["configured"], true);
+    assert_eq!(st["environment"]["environment"], "kubernetes");
+    assert!(st["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c == "environment.profile"));
+
+    // SSR page includes always-visible header badge, setup modal, and /env.js
+    let page = server.with_headers("GET", "/", &format!("Host: {}\r\n", server.address), "");
+    assert_eq!(page.status, 200);
+    assert!(page.body.contains("id=\"env-badge\""));
+    assert!(page.body.contains("id=\"env-modal\""));
+    assert!(page.body.contains("id=\"opts-open-env\""));
+    assert!(page.body.contains("/env.js"));
+
+    let env_js = server.with_headers(
+        "GET",
+        "/env.js",
+        &format!("Host: {}\r\n", server.address),
+        "",
+    );
+    assert_eq!(env_js.status, 200);
+    assert!(env_js.body.contains("window.HORAI_ENV"));
+}
+
+#[test]
+fn container_allowed_hosts_accepts_kubernetes_service_host() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let listener = runtime
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = app_with_hosts(
+        address,
+        Some(TOKEN.into()),
+        vec!["horai.default.svc.cluster.local:3210".into()],
+        Api::new(None),
+    );
+    runtime.spawn(async move { axum::serve(listener, router).await });
+    let server = Server {
+        address,
+        _runtime: runtime,
+    };
+
+    let ok = server.with_headers(
+        "GET",
+        "/api/v1/environment",
+        &format!("Host: horai.default.svc.cluster.local:3210\r\nAuthorization: Bearer {TOKEN}\r\n"),
+        "",
+    );
+    assert_eq!(ok.status, 200, "{}", ok.body);
+
+    let denied = server.with_headers(
+        "GET",
+        "/api/v1/environment",
+        &format!("Host: evil.example:3210\r\nAuthorization: Bearer {TOKEN}\r\n"),
+        "",
+    );
+    assert_eq!(denied.status, 403);
 }

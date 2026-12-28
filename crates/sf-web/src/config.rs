@@ -17,6 +17,12 @@ pub struct Config {
     pub token_note: String,
     /// Where scenarios are kept; in memory when there is no place for them.
     pub scenarios: Option<PathBuf>,
+    /// Where the connection mode & environment profile is kept.
+    pub environment: Option<PathBuf>,
+    /// Allows binding non-loopback addresses (e.g. `0.0.0.0:3210` in Docker / Kubernetes).
+    pub allow_remote: bool,
+    /// Additional `Host` header values accepted (or `["*"]` when remote container access is enabled).
+    pub allowed_hosts: Vec<String>,
 }
 
 fn set(name: &str) -> Option<String> {
@@ -30,10 +36,50 @@ fn data_dir() -> Option<PathBuf> {
     if cfg!(windows) {
         return set("LOCALAPPDATA").map(|dir| Path::new(&dir).join("HORAI"));
     }
+    if cfg!(target_os = "macos") {
+        return set("XDG_DATA_HOME")
+            .map(|dir| Path::new(&dir).join("horai"))
+            .or_else(|| {
+                set("HOME").map(|home| Path::new(&home).join("Library/Application Support/HORAI"))
+            });
+    }
     set("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| set("HOME").map(|home| Path::new(&home).join(".local/share")))
         .map(|dir| dir.join("horai"))
+}
+
+fn env_allows_remote() -> bool {
+    if set("HORAI_ALLOW_REMOTE").is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    }) {
+        return true;
+    }
+    set("HORAI_ENV").is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "docker" | "container" | "kubernetes" | "k8s"
+        )
+    })
+}
+
+fn env_allowed_hosts(allow_remote: bool) -> Vec<String> {
+    if let Some(raw) = set("HORAI_ALLOWED_HOSTS") {
+        return raw
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+    }
+    if allow_remote {
+        vec!["*".to_owned()]
+    } else {
+        Vec::new()
+    }
 }
 
 fn token_file() -> Option<PathBuf> {
@@ -53,8 +99,18 @@ impl Config {
 
     /// The arguments win over the environment.
     pub fn load(address: Option<String>, token: Option<String>) -> io::Result<Self> {
+        let allow_remote = env_allows_remote();
+        let allowed_hosts = env_allowed_hosts(allow_remote);
         let address = address.or_else(|| set("HORAI_ADDR"));
-        let address = parse_address(&address.unwrap_or(DEFAULT_ADDRESS.into()))?;
+        let default_addr = if allow_remote {
+            "0.0.0.0:3210"
+        } else {
+            DEFAULT_ADDRESS
+        };
+        let address = parse_address_with(
+            &address.unwrap_or_else(|| default_addr.into()),
+            allow_remote,
+        )?;
         let dir = data_dir();
         let (token, token_note) = if set("HORAI_NO_AUTH").is_some_and(|v| v == "1") {
             (None, "off (HORAI_NO_AUTH=1)".to_owned())
@@ -82,12 +138,20 @@ impl Config {
             address,
             token,
             token_note,
-            scenarios: dir.map(|dir| dir.join("scenarios.json")),
+            scenarios: dir.as_ref().map(|dir| dir.join("scenarios.json")),
+            environment: dir.map(|dir| dir.join("runtime-profile.json")),
+            allow_remote,
+            allowed_hosts,
         })
     }
 }
 
+#[cfg(test)]
 fn parse_address(text: &str) -> io::Result<SocketAddr> {
+    parse_address_with(text, false)
+}
+
+fn parse_address_with(text: &str, allow_remote: bool) -> io::Result<SocketAddr> {
     let invalid = |reason: &str| {
         io::Error::new(
             ErrorKind::InvalidInput,
@@ -99,8 +163,11 @@ fn parse_address(text: &str) -> io::Result<SocketAddr> {
         .parse()
         .map_err(|_| invalid("expected ip:port, such as 127.0.0.1:3210"))?;
     // The browser UI is trusted by its headers, which any remote program could send too.
-    if !address.ip().is_loopback() {
-        return Err(invalid("only loopback addresses are supported"));
+    // Non-loopback binds require explicit opt-in (e.g. Docker / Kubernetes / HORAI_ALLOW_REMOTE=1).
+    if !allow_remote && !address.ip().is_loopback() {
+        return Err(invalid(
+            "only loopback addresses are supported unless HORAI_ALLOW_REMOTE=1 or HORAI_ENV=docker|kubernetes",
+        ));
     }
     Ok(address)
 }
@@ -156,6 +223,13 @@ mod tests {
             "3210",
         ] {
             assert!(parse_address(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn remote_addresses_are_accepted_when_enabled() {
+        for good in ["0.0.0.0:3210", "192.168.0.1:3210", "[::]:3210"] {
+            assert!(parse_address_with(good, true).is_ok(), "{good}");
         }
     }
 

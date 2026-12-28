@@ -177,11 +177,15 @@ fn samples_stay_on_this_computer() {
                     ..
                 } => {
                     let local = interface.is_some_and(|ip| ip.is_loopback());
-                    assert!(target.ip().is_loopback() || local, "{target}");
+                    let is_loopback_target = target
+                        .parse::<std::net::SocketAddr>()
+                        .is_ok_and(|a| a.ip().is_loopback());
+                    assert!(is_loopback_target || local, "{target}");
                     assert!(multicast.is_empty() || local);
                 }
                 Profile::Tcp { bind, target, .. } => {
-                    assert!(bind.or(target).unwrap().ip().is_loopback());
+                    let addr: std::net::SocketAddr = bind.or(target).unwrap().parse().unwrap();
+                    assert!(addr.ip().is_loopback());
                 }
                 Profile::Dds { .. } => unreachable!(),
             }

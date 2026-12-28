@@ -255,8 +255,8 @@ fn a_live_session_can_be_filtered_and_dissected() {
     let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
     let session = manager
         .open(Profile::Udp {
-            bind: "127.0.0.1:0".parse().unwrap(),
-            target: peer.local_addr().unwrap(),
+            bind: "127.0.0.1:0".into(),
+            target: peer.local_addr().unwrap().to_string(),
             multicast: vec![],
             interface: None,
             broadcast: false,

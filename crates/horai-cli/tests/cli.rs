@@ -586,3 +586,28 @@ fn samples_and_dds_documents_on_the_command_line() {
     server.ok(&["send", &id, "--json", order, "--to", "RobotOrder"]);
     assert!(server.ok(&["session", "list"]).contains("RobotOrder"));
 }
+
+#[test]
+fn env_get_and_set_cli_subcommands_work() {
+    let server = Server::start("env-cli");
+    let initial = server.json(&["env", "get"]);
+    assert!(initial["profile"].is_object());
+    assert!(initial["locked_fields"].is_array());
+
+    let updated = server.json(&[
+        "env",
+        "set",
+        "--preset",
+        "docker-bridge",
+        "--dds-data-port",
+        "7401",
+    ]);
+    assert_eq!(updated["configured"], true);
+    assert_eq!(updated["profile"]["mode"], "docker");
+    assert_eq!(updated["profile"]["environment"], "docker");
+    assert_eq!(updated["profile"]["network"]["dds_data_port"], 7401);
+
+    let line = server.ok(&["env", "get"]);
+    assert!(line.contains("mode=docker"), "{line}");
+    assert!(line.contains("env=docker"), "{line}");
+}

@@ -2,14 +2,18 @@
 
 // HORAI Connection Mode & Multi-Environment Network Profile controller.
 // - Loads and persists /api/v1/environment (Linux, Windows, macOS, Docker, Kubernetes)
-// - Renders the always-visible top-bar badge (#env-badge) with click-to-configure
-// - Opens the setup modal automatically on first visit when unconfigured
-// - Applies environment defaults to TCP/UDP/DDS workbench controls and DDS network config
+// - Renders a compact top-bar chip (#env-badge) synced with active transport (no duplication)
+// - Non-blocking first visit on desktop (local loopback ready out of the box)
+// - 2-tier modal: 4 connection mode cards + collapsed-by-default Advanced Network Settings
+// - Respects HORAI_* locked_fields by disabling locked inputs with a clear badge
+// - Keeps environment profile separate from per-session protocol, target, and UDP multicast group
 
 window.HORAI_ENV = (function () {
     const byId = id => document.getElementById(id);
     const t = (k, p) => window.HORAI_I18N.t(k, p);
     const H = () => window.HORAI;
+
+    const DISMISS_KEY = "horai-env-dismissed-v1";
 
     const ENV_LABELS = {
         linux: "Linux",
@@ -36,7 +40,8 @@ window.HORAI_ENV = (function () {
 
     let state = null;
     let modalOpen = false;
-    let dismissedThisLoad = false;
+    let previouslyFocused = null;
+    let toastTimer = 0;
 
     function modeLabel(mode) {
         return t(MODE_KEYS[mode] || "envModeLocal");
@@ -50,20 +55,59 @@ window.HORAI_ENV = (function () {
         return t(DISC_KEYS[disc] || "envDdsDiscAuto");
     }
 
-    function networkSummary(profile) {
+    function dockerNetShort(mode) {
+        return mode === "host" ? t("envDockerHostShort") : t("envDockerBridgeShort");
+    }
+
+    function isDesktopEnv(env) {
+        return env === "linux" || env === "windows" || env === "macos";
+    }
+
+    function loadDismissed() {
+        try { return localStorage.getItem(DISMISS_KEY) === "1"; } catch { return false; }
+    }
+
+    function saveDismissed() {
+        try { localStorage.setItem(DISMISS_KEY, "1"); } catch {}
+    }
+
+    /** Compact single-chip text for #env-badge (no Docker·Docker duplication, fits 1280px single row). */
+    function compactBadgeLabel(profile) {
+        if (!profile) return t("envBadgeUnconfigured");
+        const mode = profile.mode || "local";
+        const net = profile.network || {};
+        if (mode === "docker" || profile.environment === "docker") {
+            return net.docker_network_mode === "host"
+                ? t("envBadgeDockerHost")
+                : t("envBadgeDockerBridge");
+        }
+        if (mode === "kubernetes" || profile.environment === "kubernetes") {
+            return t("envBadgeK8s");
+        }
+        if (mode === "lan") return t("envBadgeLan");
+        if (mode === "custom") return t("envBadgeCustom");
+        return t("envBadgeLocal");
+    }
+
+    /** Context-aware summary reflecting the currently active workbench protocol. */
+    function activeProtocolSummary(profile) {
         const net = profile?.network || {};
+        const proto = H()?.getTransport?.() || profile?.transport || "tcp";
         if (profile?.environment === "kubernetes" || profile?.mode === "kubernetes") {
             return net.k8s_service_dns || net.unicast_peers?.[0] || `${net.bind_host}:${net.bind_port}`;
         }
         if (profile?.environment === "docker" || profile?.mode === "docker") {
-            const kind = net.docker_network_mode === "host" ? "Host" : "Bridge";
+            const kind = dockerNetShort(net.docker_network_mode);
             const addr = net.advertised_address || `${net.bind_host}:${net.bind_port}`;
             return `${kind} · ${addr}`;
         }
-        if (profile?.transport === "dds") {
-            return `DDS D${net.dds_domain ?? 0} · ${discLabel(net.dds_discovery)}`;
+        if (proto === "dds") {
+            const dom = window.HORAI_DDS?.state?.domainId ?? net.dds_domain ?? 0;
+            const localOnly = window.HORAI_DDS?.state?.localOnly;
+            const disc = localOnly ? t("envDdsDiscLocal") : discLabel(net.dds_discovery);
+            return `DDS D${dom} · ${disc}`;
         }
-        return `${net.target_host || "127.0.0.1"}:${net.target_port || 9000}`;
+        return `${net.bind_host || "127.0.0.1"}:${net.bind_port ?? 0}`;
     }
 
     function renderBadge() {
@@ -82,40 +126,38 @@ window.HORAI_ENV = (function () {
 
         const p = state.profile;
         const net = p.network || {};
-        badge.dataset.configured = String(!!state.configured);
+        const effectiveConfigured = !!state.configured || isDesktopEnv(state.detected_env);
+        badge.dataset.configured = String(effectiveConfigured);
         if (dot) dot.dataset.state = state.configured ? "configured" : "unconfigured";
 
-        const summary = networkSummary(p);
-        if (state.configured) {
-            text.textContent = `${modeLabel(p.mode)} · ${envLabel(p.environment)} · ${summary}`;
-        } else {
-            text.textContent = `${t("envBadgeUnconfigured")} (${envLabel(state.detected_env)})`;
-        }
+        text.textContent = compactBadgeLabel(p);
+
+        const summary = activeProtocolSummary(p);
+        const mcast = net.multicast_enabled ? t("envMulticastOn") : t("envMulticastOff");
+        const envPart = (p.mode === "docker" && p.environment === "docker")
+            || (p.mode === "kubernetes" && p.environment === "kubernetes")
+            ? modeLabel(p.mode)
+            : `${modeLabel(p.mode)} (${envLabel(p.environment)})`;
 
         badge.title = [
             t("envBadgeTitle"),
-            `${t("envModeLabel")}: ${modeLabel(p.mode)}`,
-            `${t("envTargetLabel")}: ${envLabel(p.environment)}`,
+            `${t("envModeLabel")}: ${envPart}`,
             `${t("envBindHost")}: ${net.bind_host}:${net.bind_port}`,
-            `${t("envTargetHost")}: ${net.target_host}:${net.target_port}`,
             `${t("envDdsDiscovery")}: ${discLabel(net.dds_discovery)}`,
+            mcast,
         ].join("\n");
 
         if (drawerSummary) {
-            const mcast = net.multicast_enabled ? "Multicast ON" : "Multicast OFF";
-            drawerSummary.textContent = `${modeLabel(p.mode)} · ${envLabel(p.environment)} · ${summary} · ${mcast}`;
+            drawerSummary.textContent = `${envPart} · ${summary} · ${mcast}`;
         }
-    }
 
-    function populatePresets() {
-        const sel = byId("env-preset-select");
-        if (!sel || !state?.presets) return;
-        const prev = sel.value;
-        sel.replaceChildren();
-        for (const preset of state.presets) {
-            sel.append(new Option(preset.label, preset.id));
+        const tutSummary = byId("tut-env-summary");
+        if (tutSummary) {
+            tutSummary.textContent = t("tutEnvSummary", {
+                mode: modeLabel(p.mode),
+                env: envLabel(p.environment),
+            });
         }
-        if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
     }
 
     function populateInterfaceList(interfaces) {
@@ -138,6 +180,63 @@ window.HORAI_ENV = (function () {
         const k8sSec = byId("env-k8s-sec");
         if (dockerSec) dockerSec.hidden = !(env === "docker" || mode === "docker");
         if (k8sSec) k8sSec.hidden = !(env === "kubernetes" || mode === "kubernetes");
+        updateAdvSummary();
+    }
+
+    function updateModeCards(activeMode) {
+        const modeVal = byId("env-mode-select");
+        if (modeVal) modeVal.value = activeMode || "local";
+        for (const card of document.querySelectorAll(".env-mode-card[data-env-mode]")) {
+            const isActive = card.dataset.envMode === activeMode;
+            card.classList.toggle("active", isActive);
+            card.setAttribute("aria-checked", String(isActive));
+        }
+    }
+
+    function updateAdvSummary() {
+        const el = byId("env-adv-summary");
+        if (!el) return;
+        const bindHost = byId("env-bind-host")?.value?.trim() || "127.0.0.1";
+        const disc = byId("env-dds-discovery")?.value || "local_only";
+        el.textContent = `${bindHost} · ${discLabel(disc)}`;
+    }
+
+    function presetForMode(mode) {
+        const presets = state?.presets || [];
+        const os = state?.detected_os || "linux";
+        let targetId = `${os}-local`;
+        if (mode === "lan") targetId = `${os}-lan`;
+        else if (mode === "docker") targetId = "docker-bridge";
+        else if (mode === "kubernetes") targetId = "kubernetes-headless";
+        return presets.find(p => p.id === targetId)?.profile || null;
+    }
+
+    function applyLockedFields() {
+        const locked = new Set(state?.locked_fields || []);
+        const lockMode = locked.has("mode") || locked.has("environment");
+        for (const card of document.querySelectorAll(".env-mode-card[data-env-mode]")) {
+            card.disabled = lockMode;
+        }
+        for (const wrapper of document.querySelectorAll("#env-modal [data-env-field]")) {
+            const field = wrapper.dataset.envField;
+            const isLocked = locked.has(field);
+            for (const ctrl of wrapper.querySelectorAll("input, select")) {
+                ctrl.disabled = isLocked;
+            }
+            const lbl = wrapper.querySelector(".env-field-lbl");
+            if (!lbl) continue;
+            let badge = lbl.querySelector(".env-lock-badge");
+            if (isLocked) {
+                if (!badge) {
+                    badge = document.createElement("span");
+                    badge.className = "env-lock-badge";
+                    lbl.append(badge);
+                }
+                badge.textContent = t("envFieldLocked");
+            } else if (badge) {
+                badge.remove();
+            }
+        }
     }
 
     function writeFormFromProfile(profile) {
@@ -147,26 +246,24 @@ window.HORAI_ENV = (function () {
             const el = byId(id);
             if (el) el.value = v ?? "";
         };
-        setVal("env-mode-select", p.mode || "local");
-        setVal("env-target-select", p.environment || "linux");
-        setVal("env-transport-select", p.transport || "tcp");
+        updateModeCards(p.mode || "local");
+        setVal("env-target-select", p.environment || state?.detected_os || "linux");
         setVal("env-bind-host", n.bind_host || "127.0.0.1");
         setVal("env-bind-port", String(n.bind_port ?? 0));
-        setVal("env-target-host", n.target_host || "127.0.0.1");
-        setVal("env-target-port", String(n.target_port ?? 9000));
         setVal("env-interface", n.interface || "");
         setVal("env-advertised-addr", n.advertised_address || "");
         const mcastChk = byId("env-multicast-enabled");
         if (mcastChk) mcastChk.checked = n.multicast_enabled !== false;
         setVal("env-multicast-group", n.multicast_group || "");
-        setVal("env-dds-domain", String(n.dds_domain ?? 0));
-        setVal("env-dds-discovery", n.dds_discovery || "auto");
+        setVal("env-dds-discovery", n.dds_discovery || "local_only");
+        setVal("env-dds-data-port", n.dds_data_port ? String(n.dds_data_port) : "");
         setVal("env-unicast-peers", Array.isArray(n.unicast_peers) ? n.unicast_peers.join(", ") : "");
         setVal("env-docker-network", n.docker_network_mode || "bridge");
         setVal("env-k8s-namespace", n.k8s_namespace || "");
         setVal("env-k8s-service-dns", n.k8s_service_dns || "");
         setVal("env-k8s-pod-ip", n.k8s_pod_ip || "");
         updateConditionalSections();
+        applyLockedFields();
     }
 
     function readProfileFromForm() {
@@ -176,9 +273,22 @@ window.HORAI_ENV = (function () {
             return v ? v : null;
         };
         const num = (id, fallback) => {
-            const n = Number(val(id));
+            const raw = val(id);
+            if (!raw) return fallback;
+            const n = Number(raw);
             return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : fallback;
         };
+        const optPort = id => {
+            const raw = val(id);
+            if (!raw) return null;
+            const n = Number(raw);
+            return Number.isFinite(n) && n > 0 && n <= 65535 ? Math.trunc(n) : null;
+        };
+
+        // Preserve session-scoped defaults (transport, target_host/port, dds_domain) from server state
+        // so editing the environment profile never clobbers the user's active protocol or target address.
+        const prev = state?.profile || {};
+        const prevNet = prev.network || {};
         const env = val("env-target-select") || "linux";
         const mode = val("env-mode-select") || "local";
         const peers = val("env-unicast-peers")
@@ -188,25 +298,41 @@ window.HORAI_ENV = (function () {
         return {
             mode,
             environment: env,
-            transport: val("env-transport-select") || "tcp",
+            transport: prev.transport || "tcp",
             network: {
                 bind_host: val("env-bind-host") || "127.0.0.1",
                 bind_port: num("env-bind-port", 0),
-                target_host: val("env-target-host") || "127.0.0.1",
-                target_port: num("env-target-port", 9000),
+                target_host: prevNet.target_host || "127.0.0.1",
+                target_port: prevNet.target_port || 9000,
                 interface: opt("env-interface"),
                 advertised_address: opt("env-advertised-addr"),
                 multicast_enabled: !!byId("env-multicast-enabled")?.checked,
                 multicast_group: opt("env-multicast-group"),
                 unicast_peers: peers,
-                dds_domain: num("env-dds-domain", 0),
-                dds_discovery: val("env-dds-discovery") || "auto",
+                dds_domain: Number.isFinite(prevNet.dds_domain) ? prevNet.dds_domain : 0,
+                dds_discovery: val("env-dds-discovery") || "local_only",
+                dds_data_port: optPort("env-dds-data-port"),
                 docker_network_mode: (env === "docker" || mode === "docker") ? (val("env-docker-network") || "bridge") : null,
                 k8s_namespace: (env === "kubernetes" || mode === "kubernetes") ? opt("env-k8s-namespace") : null,
                 k8s_service_dns: (env === "kubernetes" || mode === "kubernetes") ? opt("env-k8s-service-dns") : null,
                 k8s_pod_ip: (env === "kubernetes" || mode === "kubernetes") ? opt("env-k8s-pod-ip") : null,
             },
         };
+    }
+
+    function localizeError(err) {
+        const field = err?.field || "";
+        const msg = err?.message || String(err || "");
+        if (field === "network.bind_host" || msg.includes("bind_host")) return t("envErrBindHost");
+        if (field === "network.target_host" || msg.includes("target_host")) return t("envErrTargetHost");
+        if (field === "network.target_port" || msg.includes("target_port")) return t("envErrTargetPort");
+        if (field === "network.dds_domain" || msg.includes("dds_domain")) return t("envErrDdsDomain");
+        if (field === "network.multicast_group" || msg.includes("multicast address")) return t("envErrMulticastGroup");
+        if (field === "network.advertised_address" || msg.includes("advertised_address")) return t("envErrAdvertised");
+        if (field === "network.unicast_peers" || msg.includes("unicast peer")) return t("envErrUnicastPeer");
+        if (field === "network.dds_discovery" || msg.includes("multicast_enabled = true")) return t("envErrDdsMulticast");
+        if (field === "network.k8s_pod_ip" || msg.includes("not a valid IP address")) return t("envErrK8sPodIp");
+        return msg;
     }
 
     function showModalError(msg) {
@@ -216,15 +342,45 @@ window.HORAI_ENV = (function () {
         el.hidden = !msg;
     }
 
+    function showToast(msg) {
+        const el = byId("env-toast");
+        if (!el) return;
+        clearTimeout(toastTimer);
+        el.textContent = msg;
+        el.hidden = false;
+        toastTimer = setTimeout(() => { el.hidden = true; }, 2800);
+    }
+
+    function trapModalFocus(e) {
+        if (!modalOpen || e.key !== "Tab") return;
+        const modal = byId("env-modal");
+        if (!modal) return;
+        const focusables = [...modal.querySelectorAll(
+            'button:not([disabled]):not([hidden]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
+        )].filter(el => el.offsetParent !== null);
+        if (!focusables.length) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+            e.preventDefault();
+            last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+            e.preventDefault();
+            first.focus();
+        }
+    }
+
     function openModal() {
         const modal = byId("env-modal");
         if (!modal) return;
+        previouslyFocused = document.activeElement;
         H()?.closeSettings?.();
-        populatePresets();
+        const adv = byId("env-adv-fold");
+        if (adv) adv.open = false;
         if (state) {
             writeFormFromProfile(state.profile);
             const det = byId("env-detected-pill");
-            if (det) det.textContent = t("envDetected", { env: envLabel(state.detected_env) });
+            if (det) det.textContent = t("envDetected", { env: envLabel(state.detected_os || state.detected_env) });
             const ov = byId("env-overrides-banner");
             if (ov) {
                 const vars = state.env_overrides || [];
@@ -235,56 +391,66 @@ window.HORAI_ENV = (function () {
         showModalError("");
         modal.hidden = false;
         modalOpen = true;
-        byId("env-mode-select")?.focus();
+        const activeCard = modal.querySelector(".env-mode-card.active:not([disabled])")
+            || modal.querySelector(".env-mode-card:not([disabled])")
+            || byId("env-save-btn");
+        activeCard?.focus();
     }
 
     function closeModal(markDismissed = true) {
         const modal = byId("env-modal");
         if (modal) modal.hidden = true;
         modalOpen = false;
-        if (markDismissed) dismissedThisLoad = true;
+        if (markDismissed) saveDismissed();
+        const restore = previouslyFocused && document.contains(previouslyFocused)
+            ? previouslyFocused
+            : byId("env-badge");
+        previouslyFocused = null;
+        restore?.focus?.();
     }
 
-    function applyToWorkbench(profile, switchTransport = false) {
+    function syncDdsLocalOnly(profile) {
+        const net = profile?.network || {};
+        const localChk = byId("dds-local-only");
+        const hint = byId("dds-local-only-hint");
+        const isLocalMode = (profile?.mode || "local") === "local" || net.dds_discovery === "local_only";
+        if (localChk) {
+            localChk.checked = isLocalMode;
+            if (window.HORAI_DDS?.state) window.HORAI_DDS.state.localOnly = isLocalMode;
+        }
+        if (hint) {
+            hint.hidden = !isLocalMode;
+            if (isLocalMode) hint.textContent = t("ddsLocalOnlyByEnv");
+        }
+    }
+
+    function onDdsLocalOnlyChanged(checked) {
+        if (state?.profile?.network) {
+            state.profile.network.dds_discovery = checked
+                ? "local_only"
+                : (state.profile.network.multicast_enabled ? "multicast" : "unicast");
+        }
+        const hint = byId("dds-local-only-hint");
+        if (hint) hint.hidden = !checked;
+        renderBadge();
+    }
+
+    /**
+     * Applies only environment-level defaults (adapter, DDS local-only) to the workbench.
+     * Deliberately does NOT overwrite active protocol, manual #target-input, or UDP #udp-mcast-group.
+     */
+    function applyToWorkbench(profile) {
         if (!profile) return;
         const net = profile.network || {};
         const session = H()?.getSession?.();
-        if (switchTransport && !session?.live && profile.transport) {
-            H()?.setTransport?.(profile.transport);
-        }
-
-        const targetInput = byId("target-input");
-        if (targetInput && !session?.live && net.target_host && net.target_port) {
-            targetInput.value = `${net.target_host}:${net.target_port}`;
-        }
-
-        const bindInput = document.querySelector("input[name=bind]");
-        if (bindInput && !session?.live && net.bind_host) {
-            bindInput.value = `${net.bind_host}:${net.bind_port ?? 0}`;
-        }
 
         const adapterSel = byId("adapter-select");
-        if (adapterSel && net.interface && [...adapterSel.options].some(o => o.value === net.interface)) {
+        if (adapterSel && !session?.live && net.interface
+            && [...adapterSel.options].some(o => o.value === net.interface)) {
             adapterSel.value = net.interface;
         }
 
-        const mcastInput = byId("udp-mcast-group");
-        if (mcastInput && net.multicast_group) {
-            mcastInput.value = net.multicast_group;
-        }
-
-        const domainInput = byId("dds-domain-input");
-        if (domainInput && Number.isFinite(net.dds_domain)) {
-            domainInput.value = String(net.dds_domain);
-            if (window.HORAI_DDS?.state) window.HORAI_DDS.state.domainId = net.dds_domain;
-        }
-
-        const localChk = byId("dds-local-only");
-        const isLocalOnly = net.dds_discovery === "local_only";
-        if (localChk) {
-            localChk.checked = isLocalOnly;
-            if (window.HORAI_DDS?.state) window.HORAI_DDS.state.localOnly = isLocalOnly;
-        }
+        syncDdsLocalOnly(profile);
     }
 
     /** Returns optional `network` object for DDS sessions when non-loopback discovery is active. */
@@ -305,6 +471,9 @@ window.HORAI_ENV = (function () {
         if (Array.isArray(net.unicast_peers) && net.unicast_peers.length > 0) {
             out.unicast_peers = net.unicast_peers;
         }
+        if (Number.isFinite(net.dds_data_port) && net.dds_data_port > 0) {
+            out.data_port = net.dds_data_port;
+        }
         return Object.keys(out).length > 0 ? out : null;
     }
 
@@ -317,10 +486,11 @@ window.HORAI_ENV = (function () {
         try {
             state = await H().api("PUT", "/environment", profile);
             renderBadge();
-            applyToWorkbench(state.profile, true);
+            applyToWorkbench(state.profile);
             closeModal(true);
+            showToast(t("envSavedToast"));
         } catch (err) {
-            showModalError(err?.message || String(err));
+            showModalError(localizeError(err));
         } finally {
             if (saveBtn) saveBtn.disabled = false;
         }
@@ -342,51 +512,78 @@ window.HORAI_ENV = (function () {
         const form = byId("env-form");
         if (form) form.onsubmit = saveFromModal;
 
-        const modeSel = byId("env-mode-select");
-        const targetSel = byId("env-target-select");
-        const onModeOrTargetChange = () => {
-            const mode = modeSel?.value;
-            const env = targetSel?.value;
-            if (mode === "docker" && targetSel) targetSel.value = "docker";
-            else if (mode === "kubernetes" && targetSel) targetSel.value = "kubernetes";
-            else if (env === "docker" && modeSel && mode !== "custom") modeSel.value = "docker";
-            else if (env === "kubernetes" && modeSel && mode !== "custom") modeSel.value = "kubernetes";
-            updateConditionalSections();
-        };
-        if (modeSel) modeSel.onchange = onModeOrTargetChange;
-        if (targetSel) targetSel.onchange = onModeOrTargetChange;
+        // 4 Connection Mode Cards: one click applies recommended defaults immediately
+        for (const card of document.querySelectorAll(".env-mode-card[data-env-mode]")) {
+            card.onclick = () => {
+                const mode = card.dataset.envMode;
+                const preset = presetForMode(mode);
+                if (preset) {
+                    writeFormFromProfile(preset);
+                } else {
+                    updateModeCards(mode);
+                    updateConditionalSections();
+                }
+            };
+        }
 
-        const presetApply = byId("env-preset-apply");
-        if (presetApply) {
-            presetApply.onclick = () => {
-                const id = byId("env-preset-select")?.value;
-                const found = state?.presets?.find(p => p.id === id);
-                if (found) writeFormFromProfile(found.profile);
+        const targetSel = byId("env-target-select");
+        if (targetSel) {
+            targetSel.onchange = () => {
+                const env = targetSel.value;
+                if (env === "docker") updateModeCards("docker");
+                else if (env === "kubernetes") updateModeCards("kubernetes");
+                updateConditionalSections();
+            };
+        }
+
+        const dockerNetSel = byId("env-docker-network");
+        if (dockerNetSel) {
+            dockerNetSel.onchange = () => {
+                const isHost = dockerNetSel.value === "host";
+                const mcastChk = byId("env-multicast-enabled");
+                const discSel = byId("env-dds-discovery");
+                if (mcastChk && !mcastChk.disabled) mcastChk.checked = isHost;
+                if (discSel && !discSel.disabled) discSel.value = isHost ? "multicast" : "unicast";
+                updateAdvSummary();
             };
         }
 
         const mcastChk = byId("env-multicast-enabled");
+        const discSel = byId("env-dds-discovery");
         if (mcastChk) {
             mcastChk.onchange = () => {
-                const disc = byId("env-dds-discovery");
-                if (!mcastChk.checked && disc && disc.value === "multicast") {
-                    disc.value = "unicast";
+                if (!mcastChk.checked && discSel && discSel.value === "multicast" && !discSel.disabled) {
+                    discSel.value = "unicast";
                 }
+                updateAdvSummary();
             };
         }
+        if (discSel) {
+            discSel.onchange = () => {
+                if (discSel.value === "multicast" && mcastChk && !mcastChk.checked && !mcastChk.disabled) {
+                    mcastChk.checked = true;
+                }
+                updateAdvSummary();
+            };
+        }
+
+        byId("env-bind-host")?.addEventListener("input", updateAdvSummary);
 
         const modal = byId("env-modal");
         if (modal) {
             modal.onclick = e => {
                 if (e.target === modal) closeModal(true);
             };
+            modal.addEventListener("keydown", trapModalFocus);
         }
 
         window.HORAI_I18N.onLangChange(() => {
             renderBadge();
+            updateAdvSummary();
             if (state && modalOpen) {
                 const det = byId("env-detected-pill");
-                if (det) det.textContent = t("envDetected", { env: envLabel(state.detected_env) });
+                if (det) det.textContent = t("envDetected", { env: envLabel(state.detected_os || state.detected_env) });
+                applyLockedFields();
             }
         });
     }
@@ -397,9 +594,11 @@ window.HORAI_ENV = (function () {
         try {
             state = await H().api("GET", "/environment");
             renderBadge();
-            if (state.configured) {
-                applyToWorkbench(state.profile, false);
-            } else if (!dismissedThisLoad) {
+            applyToWorkbench(state.profile);
+            // Non-blocking desktop entry: only open modal automatically in unconfigured container runtimes
+            // when the user hasn't dismissed it yet.
+            const isContainer = !isDesktopEnv(state.detected_env);
+            if (!state.configured && isContainer && !loadDismissed()) {
                 openModal();
             }
         } catch {
@@ -416,6 +615,8 @@ window.HORAI_ENV = (function () {
         populateInterfaceList,
         ddsNetworkSettings,
         applyToWorkbench,
+        onDdsLocalOnlyChanged,
         renderBadge,
+        localizeError,
     };
 })();

@@ -72,6 +72,10 @@ impl Client {
         self.request("POST", path, Some(body.to_string()))
     }
 
+    pub fn put(&self, path: &str, body: &Value) -> Result<Value> {
+        self.request("PUT", path, Some(body.to_string()))
+    }
+
     /// JSON answers are parsed, others returned as a string and empty ones as null.
     pub fn request(&self, method: &str, path: &str, body: Option<String>) -> Result<Value> {
         self.finish(self.start(method, path, body)?)

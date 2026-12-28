@@ -1528,7 +1528,11 @@ window.HORAI_DDS = (function () {
         if (!typeInfo) {
             if (!hasAnyDocs) {
                 if (noPubText) noPubText.textContent = t("ddsNoTopicsGuide");
-                if (noPubActs) noPubActs.hidden = false;
+                if (noPubActs) {
+                    const setupCard = byId("dds-setup-card");
+                    const setupExpanded = setupCard && !setupCard.hidden && !setupCard.classList.contains("collapsed");
+                    noPubActs.hidden = !!setupExpanded;
+                }
             } else if (state.sessionTopics && !pubs.length) {
                 if (noPubText) noPubText.textContent = t("ddsSessionNoPublishTopics");
                 if (noPubActs) noPubActs.hidden = true;
@@ -1816,6 +1820,7 @@ window.HORAI_DDS = (function () {
         };
         byId("dds-local-only").onchange = e => {
             state.localOnly = e.target.checked;
+            window.HORAI_ENV?.onDdsLocalOnlyChanged?.(state.localOnly);
         };
 
         // Quick-load sample document buttons

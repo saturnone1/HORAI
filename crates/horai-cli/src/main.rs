@@ -55,6 +55,9 @@ enum Cmd {
     Status,
     /// List network interfaces
     Interfaces,
+    /// Show or update the connection mode and environment network profile
+    #[command(subcommand)]
+    Env(EnvCmd),
     /// Run the built-in samples for TCP, UDP and DDS
     #[command(subcommand)]
     Sample(SampleCmd),
@@ -136,6 +139,60 @@ enum Cmd {
         /// File to write instead of standard output
         #[arg(long, short)]
         output: Option<PathBuf>,
+    },
+}
+
+#[allow(clippy::large_enum_variant)]
+#[derive(Subcommand)]
+enum EnvCmd {
+    /// Show the active connection mode, environment profile, and locked override fields
+    Get,
+    /// Update the connection mode and environment network profile
+    Set {
+        /// Start from a built-in preset ID (e.g. docker-bridge, kubernetes-headless)
+        #[arg(long)]
+        preset: Option<String>,
+        /// Connection mode
+        #[arg(long, value_parser = ["local", "lan", "docker", "kubernetes", "custom"])]
+        mode: Option<String>,
+        /// Target runtime environment
+        #[arg(long = "env", value_parser = ["linux", "windows", "macos", "docker", "kubernetes"])]
+        environment: Option<String>,
+        /// Default transport
+        #[arg(long, value_parser = ["tcp", "udp", "dds"])]
+        transport: Option<String>,
+        #[arg(long)]
+        bind_host: Option<String>,
+        #[arg(long)]
+        bind_port: Option<u16>,
+        #[arg(long)]
+        target_host: Option<String>,
+        #[arg(long)]
+        target_port: Option<u16>,
+        #[arg(long)]
+        interface: Option<String>,
+        #[arg(long = "advertised")]
+        advertised_address: Option<String>,
+        #[arg(long)]
+        multicast: Option<bool>,
+        #[arg(long)]
+        multicast_group: Option<String>,
+        #[arg(long, value_delimiter = ',')]
+        unicast_peers: Option<Vec<String>>,
+        #[arg(long)]
+        dds_domain: Option<u16>,
+        #[arg(long, value_parser = ["auto", "local_only", "multicast", "unicast"])]
+        dds_discovery: Option<String>,
+        #[arg(long)]
+        dds_data_port: Option<u16>,
+        #[arg(long, value_parser = ["bridge", "host"])]
+        docker_network: Option<String>,
+        #[arg(long)]
+        k8s_namespace: Option<String>,
+        #[arg(long)]
+        k8s_service_dns: Option<String>,
+        #[arg(long)]
+        k8s_pod_ip: Option<String>,
     },
 }
 
@@ -460,6 +517,53 @@ fn request(command: Cmd) -> Result<(&'static str, Value)> {
         Cmd::Serve { .. } | Cmd::Mcp | Cmd::Watch { .. } => unreachable!("not requests"),
         Cmd::Status => ("get_status", json!({})),
         Cmd::Interfaces => ("list_interfaces", json!({})),
+        Cmd::Env(EnvCmd::Get) => ("get_environment", json!({})),
+        Cmd::Env(EnvCmd::Set {
+            preset,
+            mode,
+            environment,
+            transport,
+            bind_host,
+            bind_port,
+            target_host,
+            target_port,
+            interface,
+            advertised_address,
+            multicast,
+            multicast_group,
+            unicast_peers,
+            dds_domain,
+            dds_discovery,
+            dds_data_port,
+            docker_network,
+            k8s_namespace,
+            k8s_service_dns,
+            k8s_pod_ip,
+        }) => (
+            "set_environment",
+            json!({
+                "preset": preset,
+                "mode": mode,
+                "environment": environment,
+                "transport": transport,
+                "bind_host": bind_host,
+                "bind_port": bind_port,
+                "target_host": target_host,
+                "target_port": target_port,
+                "interface": interface,
+                "advertised_address": advertised_address,
+                "multicast_enabled": multicast,
+                "multicast_group": multicast_group,
+                "unicast_peers": unicast_peers,
+                "dds_domain": dds_domain,
+                "dds_discovery": dds_discovery,
+                "dds_data_port": dds_data_port,
+                "docker_network_mode": docker_network,
+                "k8s_namespace": k8s_namespace,
+                "k8s_service_dns": k8s_service_dns,
+                "k8s_pod_ip": k8s_pod_ip,
+            }),
+        ),
         Cmd::Session(SessionCmd::Create {
             transport,
             role,
@@ -860,6 +964,21 @@ fn describe(tool: &str, answer: &Value) -> String {
     };
     match tool {
         "list_interfaces" => lines(answer, &|i| columns(i, &["ip", "name"])),
+        "get_environment" | "set_environment" => {
+            let p = &answer["profile"];
+            let n = &p["network"];
+            format!(
+                "mode={}\tenv={}\tbind={}:{}\ttarget={}:{}\tdds_discovery={}\tmulticast={}",
+                show(&p["mode"]),
+                show(&p["environment"]),
+                show(&n["bind_host"]),
+                show(&n["bind_port"]),
+                show(&n["target_host"]),
+                show(&n["target_port"]),
+                show(&n["dds_discovery"]),
+                show(&n["multicast_enabled"]),
+            )
+        }
         "list_samples" => lines(&answer["samples"], &|s| {
             let state = if s["running"].is_null() {
                 "stopped"

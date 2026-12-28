@@ -83,18 +83,20 @@ pub enum Profile {
     Tcp {
         #[serde(default)]
         role: TcpRole,
-        /// Required for a client, refused for a server.
+        /// Required for a client, refused for a server. Accepts `ip:port` or `hostname:port`.
         #[serde(default)]
-        target: Option<SocketAddr>,
+        target: Option<String>,
         #[serde(default)]
         framing: TcpFraming,
-        /// Required for a server; port 0 picks a free one.
+        /// Required for a server; port 0 picks a free one. Accepts `ip:port` or `hostname:port`.
         #[serde(default)]
-        bind: Option<SocketAddr>,
+        bind: Option<String>,
     },
     Udp {
-        bind: SocketAddr,
-        target: SocketAddr,
+        /// Local `ip:port` or `hostname:port`.
+        bind: String,
+        /// Remote `ip:port` or `hostname:port`.
+        target: String,
         /// Groups to join.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         multicast: Vec<Ipv4Addr>,
@@ -164,6 +166,27 @@ pub fn dds_backend() -> &'static str {
     }
 }
 
+/// Validates `ip:port` (IPv4 or `[IPv6]:port`) or `hostname:port` syntax.
+pub fn is_valid_endpoint(value: &str, allow_port_zero: bool) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.contains(char::is_whitespace) {
+        return false;
+    }
+    if let Ok(addr) = trimmed.parse::<SocketAddr>() {
+        return allow_port_zero || addr.port() > 0;
+    }
+    let Some((host, port)) = trimmed.rsplit_once(':') else {
+        return false;
+    };
+    let port_ok = port.parse::<u16>().is_ok_and(|p| allow_port_zero || p > 0);
+    !host.is_empty()
+        && !host.contains(':')
+        && port_ok
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
 impl Profile {
     /// Finds what the types alone cannot rule out. [`open`](Self::open) does this too.
     pub fn check(&self) -> std::result::Result<(), ProfileError> {
@@ -171,9 +194,30 @@ impl Profile {
         match self {
             Self::Tcp {
                 role: TcpRole::Client,
-                target: None,
+                target,
+                bind,
                 ..
-            } => error("target", "a tcp client needs a target".into()),
+            } => {
+                let Some(target) = target.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                else {
+                    return error("target", "a tcp client needs a target".into());
+                };
+                if !is_valid_endpoint(target, false) {
+                    return error(
+                        "target",
+                        format!("invalid socket address syntax '{target}': expected host:port"),
+                    );
+                }
+                if let Some(bind) = bind.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    if !is_valid_endpoint(bind, true) {
+                        return error(
+                            "bind",
+                            format!("invalid socket address syntax '{bind}': expected host:port"),
+                        );
+                    }
+                }
+                Ok(())
+            }
             Self::Tcp {
                 role: TcpRole::Server,
                 target,
@@ -184,8 +228,14 @@ impl Profile {
                     let message = "a tcp server has no target; send with 'to' to reach one client";
                     return error("target", message.into());
                 }
-                if bind.is_none() {
+                let Some(bind) = bind.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
                     return error("bind", "a tcp server needs an address to bind to".into());
+                };
+                if !is_valid_endpoint(bind, true) {
+                    return error(
+                        "bind",
+                        format!("invalid socket address syntax '{bind}': expected host:port"),
+                    );
                 }
                 Ok(())
             }
@@ -196,21 +246,43 @@ impl Profile {
                 interface,
                 broadcast,
             } => {
-                let limited = SocketAddr::from((Ipv4Addr::BROADCAST, target.port()));
-                if *target == limited && !broadcast {
-                    let message = "255.255.255.255 is a broadcast address; set broadcast to true";
-                    return error("broadcast", message.into());
+                let bind = bind.trim();
+                let target = target.trim();
+                if !is_valid_endpoint(bind, true) {
+                    return error(
+                        "bind",
+                        format!("invalid socket address syntax '{bind}': expected host:port"),
+                    );
                 }
-                if *broadcast && !(bind.is_ipv4() && target.is_ipv4()) {
+                if !is_valid_endpoint(target, true) {
+                    return error(
+                        "target",
+                        format!("invalid socket address syntax '{target}': expected host:port"),
+                    );
+                }
+                let bind_addr = bind.parse::<SocketAddr>().ok();
+                let target_addr = target.parse::<SocketAddr>().ok();
+                if let Some(t_addr) = target_addr {
+                    let limited = SocketAddr::from((Ipv4Addr::BROADCAST, t_addr.port()));
+                    if t_addr == limited && !broadcast {
+                        let message =
+                            "255.255.255.255 is a broadcast address; set broadcast to true";
+                        return error("broadcast", message.into());
+                    }
+                }
+                if *broadcast
+                    && (bind_addr.is_some_and(|a| !a.is_ipv4())
+                        || target_addr.is_some_and(|a| !a.is_ipv4()))
+                {
                     return error("broadcast", "broadcast needs IPv4 addresses".into());
                 }
-                if interface.is_some() && !bind.is_ipv4() {
+                if interface.is_some() && bind_addr.is_some_and(|a| !a.is_ipv4()) {
                     return error("interface", "an adapter can only be chosen for IPv4".into());
                 }
                 if let Some(group) = multicast.iter().find(|group| !group.is_multicast()) {
                     return error("multicast", format!("{group} is not a multicast address"));
                 }
-                if !multicast.is_empty() && !bind.is_ipv4() {
+                if !multicast.is_empty() && bind_addr.is_some_and(|a| !a.is_ipv4()) {
                     return error("bind", "multicast needs an IPv4 address to bind to".into());
                 }
                 Ok(())
@@ -230,7 +302,6 @@ impl Profile {
                 Ok(())
             }
             Self::DdsTopics(profile) => profile.check(),
-            _ => Ok(()),
         }
     }
 
@@ -251,14 +322,18 @@ impl Profile {
                 bind,
             } => {
                 outlives_peers = role == TcpRole::Server;
-                let text = |address: Option<SocketAddr>| address.map(|a| a.to_string());
+                let clean = |address: Option<String>| {
+                    address
+                        .map(|a| a.trim().to_owned())
+                        .filter(|a| !a.is_empty())
+                };
                 let mode = match role {
                     TcpRole::Client => TcpMode::Client {
-                        addr: text(target).unwrap_or_default(),
-                        bind: text(bind),
+                        addr: clean(target).unwrap_or_default(),
+                        bind: clean(bind),
                     },
                     TcpRole::Server => TcpMode::Server {
-                        bind: text(bind).unwrap_or_default(),
+                        bind: clean(bind).unwrap_or_default(),
                     },
                 };
                 let tcp = TcpTransport::open(TcpConfig {
@@ -280,8 +355,8 @@ impl Profile {
             } => {
                 let socket = UdpTransport::open(UdpConfig {
                     endpoint: endpoint.clone(),
-                    bind: bind.to_string(),
-                    target: Some(target.to_string()),
+                    bind: bind.trim().to_owned(),
+                    target: Some(target.trim().to_owned()),
                     multicast_groups: multicast,
                     multicast_loopback: true,
                     interface,

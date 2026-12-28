@@ -391,7 +391,7 @@ fn tcp(cast: &mut Cast<'_>, partner_only: bool, talk: Talk) -> Result<()> {
             role: TcpRole::Server,
             target: None,
             framing,
-            bind: Some(any_port()),
+            bind: Some(any_port().to_string()),
         },
     )?;
     if talk == Talk::Heartbeat {
@@ -402,7 +402,7 @@ fn tcp(cast: &mut Cast<'_>, partner_only: bool, talk: Talk) -> Result<()> {
     cast.answer(server.clone(), answer_to("server"))?;
     let client = Profile::Tcp {
         role: TcpRole::Client,
-        target: server.local_addr(),
+        target: server.local_addr().map(|a| a.to_string()),
         framing,
         bind: None,
     };
@@ -438,9 +438,9 @@ fn udp(cast: &mut Cast<'_>, partner_only: bool, reach: Reach) -> Result<()> {
         _ => UdpSocket::bind((LOCAL, 0))?.local_addr()?.port(),
     };
     let nobody = SocketAddr::from((LOCAL, 9));
-    let profile = |bind, target| Profile::Udp {
-        bind,
-        target,
+    let profile = |bind: SocketAddr, target: SocketAddr| Profile::Udp {
+        bind: bind.to_string(),
+        target: target.to_string(),
         multicast: vec![],
         interface: (reach == Reach::Group).then_some(LOCAL),
         broadcast: reach == Reach::Everyone,

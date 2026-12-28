@@ -190,6 +190,43 @@ pub fn all() -> Vec<Tool> {
             run: |client, _| client.get("/interfaces"),
         },
         Tool {
+            name: "get_environment",
+            description: "Shows the active connection mode, target environment, network profile, locked environment override fields, and built-in presets.",
+            properties: json!({}),
+            required: &[],
+            waits: |_| false,
+            run: |client, _| client.get("/environment"),
+        },
+        Tool {
+            name: "set_environment",
+            description: "Updates the connection mode and environment network profile, merging provided fields onto the active profile or a named preset.",
+            properties: json!({
+                "preset": {"type": "string", "description": "Optional built-in preset ID to start from (e.g. linux-local, windows-lan, docker-bridge, docker-host, kubernetes-headless)"},
+                "mode": {"type": "string", "enum": ["local", "lan", "docker", "kubernetes", "custom"]},
+                "environment": {"type": "string", "enum": ["linux", "windows", "macos", "docker", "kubernetes"]},
+                "transport": {"type": "string", "enum": ["tcp", "udp", "dds"]},
+                "bind_host": {"type": "string"},
+                "bind_port": {"type": "integer", "minimum": 0, "maximum": 65535},
+                "target_host": {"type": "string"},
+                "target_port": {"type": "integer", "minimum": 1, "maximum": 65535},
+                "interface": {"type": "string"},
+                "advertised_address": {"type": "string"},
+                "multicast_enabled": {"type": "boolean"},
+                "multicast_group": {"type": "string"},
+                "unicast_peers": {"type": "array", "items": {"type": "string"}},
+                "dds_domain": {"type": "integer", "minimum": 0, "maximum": 232},
+                "dds_discovery": {"type": "string", "enum": ["auto", "local_only", "multicast", "unicast"]},
+                "dds_data_port": {"type": "integer", "minimum": 0, "maximum": 65535},
+                "docker_network_mode": {"type": "string", "enum": ["bridge", "host"]},
+                "k8s_namespace": {"type": "string"},
+                "k8s_service_dns": {"type": "string"},
+                "k8s_pod_ip": {"type": "string"},
+            }),
+            required: &[],
+            waits: |_| false,
+            run: set_environment,
+        },
+        Tool {
             name: "create_session",
             description: "Opens a TCP client or server, UDP or DDS session and returns it with its id. It runs on the server until it is closed; the browser UI and other clients see it too.",
             properties: json!({
@@ -605,6 +642,58 @@ fn get_frames(client: &Client, args: &Args) -> Result<Value> {
         page = client.get(&args.session(&format!("/frames?after={cursor}{rest}")))?;
         missed += page["missed"].as_u64().unwrap_or(0);
     }
+}
+
+fn set_environment(client: &Client, args: &Args) -> Result<Value> {
+    let current = client.get("/environment")?;
+    let mut profile = if let Some(preset_id) = args.0.get("preset").and_then(Value::as_str) {
+        current["presets"]
+            .as_array()
+            .and_then(|presets| {
+                presets
+                    .iter()
+                    .find(|p| p["id"].as_str() == Some(preset_id))
+                    .map(|p| p["profile"].clone())
+            })
+            .ok_or_else(|| {
+                Error::argument(
+                    "preset",
+                    format!("unknown environment preset '{preset_id}'"),
+                )
+            })?
+    } else {
+        current["profile"].clone()
+    };
+
+    for top in ["mode", "environment", "transport"] {
+        if let Some(v) = args.0.get(top) {
+            profile[top] = v.clone();
+        }
+    }
+    let net_fields = [
+        "bind_host",
+        "bind_port",
+        "target_host",
+        "target_port",
+        "interface",
+        "advertised_address",
+        "multicast_enabled",
+        "multicast_group",
+        "unicast_peers",
+        "dds_domain",
+        "dds_discovery",
+        "dds_data_port",
+        "docker_network_mode",
+        "k8s_namespace",
+        "k8s_service_dns",
+        "k8s_pod_ip",
+    ];
+    for field in net_fields {
+        if let Some(v) = args.0.get(field) {
+            profile["network"][field] = v.clone();
+        }
+    }
+    client.put("/environment", &profile)
 }
 
 /// Waits in pieces, because the server answers after 30 seconds at the latest.

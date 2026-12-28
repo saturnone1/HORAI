@@ -34,9 +34,10 @@ ENV HORAI_ENV=docker \
     HORAI_BIND_PORT=9000 \
     HORAI_DOCKER_NETWORK=bridge \
     HORAI_MULTICAST_ENABLED=false \
-    HORAI_DDS_DISCOVERY=unicast
+    HORAI_DDS_DISCOVERY=unicast \
+    HORAI_DDS_DATA_PORT=7401
 
-EXPOSE 3210/tcp 9000/tcp 9000/udp 7400/udp
+EXPOSE 3210/tcp 9000/tcp 9000/udp 7400/udp 7401/udp
 
 HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
     CMD curl -fsS http://127.0.0.1:3210/healthz || exit 1

@@ -154,7 +154,14 @@ function renderAdapterSelect() {
         let tag;
         if (iface.ip === "0.0.0.0") tag = t("adapterAny");
         else if (iface.is_loopback) tag = t("adapterLoopback");
-        else tag = iface.broadcast ? `${iface.ip} (${iface.name} · BC ${iface.broadcast})` : `${iface.ip} (${iface.name})`;
+        else {
+            const extras = [];
+            if (iface.broadcast) extras.push(`BC ${iface.broadcast}`);
+            if (iface.mtu && iface.mtu <= 9000) extras.push(`MTU ${iface.mtu}`);
+            tag = extras.length
+                ? `${iface.ip} (${iface.name} · ${extras.join(" · ")})`
+                : `${iface.ip} (${iface.name})`;
+        }
         sel.append(new Option(tag, iface.ip));
     }
     if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
@@ -254,6 +261,7 @@ byId("adapter-select").onchange = () => {
         byId("target-input").value = `${ip}:${portOf(byId("target-input").value) || 9000}`;
     }
     updateUdpBroadcastWarning();
+    updateByteAndMtu();
 };
 
 byId("udp-bc-loopback").onclick = () => {
@@ -262,6 +270,7 @@ byId("udp-bc-loopback").onclick = () => {
     byId("target-input").value = `127.255.255.255:${port}`;
     setup.elements.bind.value = `127.0.0.1:${portOf(setup.elements.bind.value)}`;
     updateUdpBroadcastWarning();
+    updateByteAndMtu();
 };
 
 function syncUdpMulticastGroup(grp, sourceId) {
@@ -703,10 +712,23 @@ function updateByteAndMtu() {
     }
     const mtu = byId("mtu-pill");
     if (mtu && proto === "udp") {
+        const info = window.HORAI_ENV?.effectiveMtu?.(selectedAdapterIp())
+            || { mtu: 1500, safeUdp: 1472, isOverlay: false };
         mtu.classList.remove("warn", "err");
-        if (len > 65507) { mtu.textContent = t("udpMtuErr", { len: group(len) }); mtu.classList.add("err"); }
-        else if (len > 1472) { mtu.textContent = t("udpMtuWarn", { len: group(len) }); mtu.classList.add("warn"); }
-        else { mtu.textContent = t("udpMtuSafe", { len: group(len) }); }
+        const params = {
+            len: group(len),
+            limit: group(info.safeUdp),
+            mtu: group(info.mtu),
+        };
+        if (len > 65507) {
+            mtu.textContent = t("udpMtuErr", params);
+            mtu.classList.add("err");
+        } else if (len > info.safeUdp) {
+            mtu.textContent = t("udpMtuWarn", params);
+            mtu.classList.add("warn");
+        } else {
+            mtu.textContent = t(info.isOverlay ? "udpMtuOverlaySafe" : "udpMtuSafe", params);
+        }
     }
 }
 
@@ -2156,6 +2178,7 @@ document.addEventListener("change", e => {
 
 window.HORAI = {
     api,
+    updateByteAndMtu,
     getTransport: transportName,
     setTransport(proto) {
         const r = document.querySelector(`input[name=transport][value=${proto}]`);

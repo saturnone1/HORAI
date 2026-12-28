@@ -128,6 +128,15 @@ impl DdsDiscoveryMode {
     }
 }
 
+/// Minimum supported IPv4 path/overlay MTU in bytes (RFC 791).
+pub const MIN_MTU: u16 = 576;
+/// Maximum configurable network MTU in bytes (jumbo frames).
+pub const MAX_MTU: u16 = 9000;
+/// Standard Ethernet MTU in bytes.
+pub const DEFAULT_MTU: u16 = 1500;
+/// IPv4 (20 B) + UDP (8 B) header overhead.
+pub const IPV4_UDP_OVERHEAD: u16 = 28;
+
 /// Docker container networking mode.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -135,6 +144,10 @@ pub enum DockerNetworkMode {
     #[default]
     Bridge,
     Host,
+    /// Open vSwitch / private L2 bridge (supports multicast & overlay MTU).
+    Ovs,
+    /// Docker Macvlan L2 bridge (direct L2 / multicast on secondary NIC).
+    Macvlan,
 }
 
 impl DockerNetworkMode {
@@ -142,8 +155,15 @@ impl DockerNetworkMode {
         match value.trim().to_ascii_lowercase().as_str() {
             "bridge" => Some(Self::Bridge),
             "host" => Some(Self::Host),
+            "ovs" | "ovs-bridge" | "open-vswitch" | "private-bridge" => Some(Self::Ovs),
+            "macvlan" | "ipvlan" => Some(Self::Macvlan),
             _ => None,
         }
+    }
+
+    /// Returns true when the Docker network mode provides L2 multicast connectivity.
+    pub fn supports_l2_multicast(self) -> bool {
+        matches!(self, Self::Host | Self::Ovs | Self::Macvlan)
     }
 }
 
@@ -155,7 +175,7 @@ pub struct NetworkProfile {
     pub bind_port: u16,
     pub target_host: String,
     pub target_port: u16,
-    /// Network interface name (e.g. `eth0`, `en0`) or IPv4 address.
+    /// Network interface name (e.g. `eth0`, `net1`, `en0`) or IPv4 address for data traffic.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interface: Option<String>,
     /// External IP or hostname advertised to peers (Docker bridge/NAT, K8s Pod IP).
@@ -183,6 +203,12 @@ pub struct NetworkProfile {
     pub k8s_service_dns: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub k8s_pod_ip: Option<String>,
+    /// Kubernetes Multus NetworkAttachmentDefinition name (e.g. `horai-ovs-data` or `ns/ovs-net`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub k8s_multus_network: Option<String>,
+    /// Optional path/overlay MTU in bytes (576..=9000, e.g. `1450` for VXLAN/Geneve/OVS).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mtu: Option<u16>,
 }
 
 impl Default for NetworkProfile {
@@ -204,7 +230,124 @@ impl Default for NetworkProfile {
             k8s_namespace: None,
             k8s_service_dns: None,
             k8s_pod_ip: None,
+            k8s_multus_network: None,
+            mtu: None,
         }
+    }
+}
+
+impl NetworkProfile {
+    /// Resolves the data-plane IPv4 address from `interface` (e.g. `net1` / `eth1` / IPv4),
+    /// separated from the management/Web UI bind address.
+    pub fn resolve_data_ipv4_from(&self, interfaces: &[packet::NetInterface]) -> Option<Ipv4Addr> {
+        if let Some(iface) = self
+            .interface
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if let Some(ip) = resolve_interface_ipv4_from(iface, interfaces) {
+                if !ip.is_unspecified() {
+                    return Some(ip);
+                }
+            }
+        }
+        if let Ok(ip) = self.bind_host.trim().parse::<Ipv4Addr>() {
+            if !ip.is_unspecified() {
+                return Some(ip);
+            }
+        }
+        None
+    }
+
+    /// Resolves the data-plane IPv4 address against the live host interfaces.
+    pub fn resolve_data_ipv4(&self) -> Option<Ipv4Addr> {
+        self.resolve_data_ipv4_from(&packet::list_interfaces())
+    }
+
+    /// Computes the data-plane `ip:port` bind string for TCP/UDP traffic, preferring the
+    /// selected data interface IPv4 over wildcard/management bind hosts.
+    pub fn resolve_data_bind_addr_from(
+        &self,
+        port: u16,
+        interfaces: &[packet::NetInterface],
+    ) -> String {
+        if let Some(ip) = self.resolve_data_ipv4_from(interfaces) {
+            format!("{ip}:{port}")
+        } else {
+            format!("{}:{port}", self.bind_host.trim())
+        }
+    }
+
+    /// Resolves the DDS RTPS advertised IPv4 address in priority order:
+    /// 1) Explicit `advertised_address` (if IPv4)
+    /// 2) Selected data interface IPv4 (e.g. `net1` on OVS/Multus)
+    /// 3) First non-loopback IPv4 adapter fallback
+    pub fn resolve_advertised_ipv4_from(
+        &self,
+        interfaces: &[packet::NetInterface],
+    ) -> Option<Ipv4Addr> {
+        if let Some(adv) = self
+            .advertised_address
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if let Ok(ip) = adv.parse::<Ipv4Addr>() {
+                if !ip.is_unspecified() {
+                    return Some(ip);
+                }
+            }
+        }
+        if let Some(iface) = self
+            .interface
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if let Some(ip) = resolve_interface_ipv4_from(iface, interfaces) {
+                if !ip.is_unspecified() {
+                    return Some(ip);
+                }
+            }
+        }
+        interfaces
+            .iter()
+            .filter(|i| !i.is_ipv6 && !i.is_loopback)
+            .find_map(|i| i.ip.parse::<Ipv4Addr>().ok())
+            .filter(|ip| !ip.is_unspecified() && !ip.is_loopback())
+    }
+
+    /// Resolves the OS-reported MTU of the selected interface, if available.
+    pub fn detected_mtu_from(&self, interfaces: &[packet::NetInterface]) -> Option<u32> {
+        let iface = self
+            .interface
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        resolve_interface_mtu_from(iface, interfaces)
+    }
+
+    /// Returns the effective MTU in bytes: explicit `mtu` -> detected interface MTU (clamped to
+    /// `MIN_MTU..=MAX_MTU`) -> standard `1500`.
+    pub fn effective_mtu_from(&self, interfaces: &[packet::NetInterface]) -> u16 {
+        if let Some(mtu) = self.mtu {
+            return mtu;
+        }
+        if let Some(detected) = self.detected_mtu_from(interfaces) {
+            if let Ok(mtu) = u16::try_from(detected) {
+                if (MIN_MTU..=MAX_MTU).contains(&mtu) {
+                    return mtu;
+                }
+            }
+        }
+        DEFAULT_MTU
+    }
+
+    /// Maximum UDP payload size in bytes that avoids IPv4 fragmentation at the effective MTU.
+    pub fn safe_udp_payload_from(&self, interfaces: &[packet::NetInterface]) -> u16 {
+        self.effective_mtu_from(interfaces)
+            .saturating_sub(IPV4_UDP_OVERHEAD)
     }
 }
 
@@ -252,7 +395,27 @@ pub struct EnvironmentState {
     /// Canonical profile field paths locked by active `HORAI_*` / `POD_*` environment overrides.
     #[serde(default)]
     pub locked_fields: Vec<String>,
+    /// IPv4 address resolved from `profile.network.interface` (when bound to a specific data NIC).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_interface_ip: Option<String>,
+    /// OS-reported MTU of the selected interface, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detected_mtu: Option<u32>,
+    /// Effective MTU in bytes (explicit `mtu` -> detected interface MTU -> 1500).
+    #[serde(default = "default_mtu")]
+    pub effective_mtu: u16,
+    /// Safe IPv4 UDP payload limit in bytes (`effective_mtu - 28`) to avoid fragmentation.
+    #[serde(default = "default_safe_udp_payload")]
+    pub safe_udp_payload: u16,
     pub presets: Vec<EnvironmentPreset>,
+}
+
+fn default_mtu() -> u16 {
+    DEFAULT_MTU
+}
+
+fn default_safe_udp_payload() -> u16 {
+    DEFAULT_MTU - IPV4_UDP_OVERHEAD
 }
 
 /// Compact summary embedded in `/api/v1/status` and `/healthz`.
@@ -301,20 +464,30 @@ impl EnvironmentProfile {
                 let svc_dns = env_nonempty("HORAI_K8S_SERVICE_DNS")
                     .unwrap_or_else(|| format!("horai-headless.{ns}.svc.cluster.local"));
                 let pod_ip = env_nonempty("HORAI_K8S_POD_IP").or_else(|| env_nonempty("POD_IP"));
+                let multus = env_nonempty("HORAI_K8S_MULTUS_NETWORK");
                 network.bind_host = "0.0.0.0".into();
                 network.bind_port = 9000;
                 network.target_host = svc_dns.clone();
                 network.target_port = 9000;
-                network.interface = pod_ip.clone().or_else(|| Some("0.0.0.0".into()));
-                network.advertised_address = pod_ip.clone();
-                network.multicast_enabled = false;
-                network.multicast_group = None;
+                if multus.is_some() {
+                    network.interface = Some("net1".into());
+                    network.advertised_address = None;
+                    network.multicast_enabled = true;
+                    network.multicast_group = Some("239.255.0.1".into());
+                    network.dds_discovery = DdsDiscoveryMode::Multicast;
+                } else {
+                    network.interface = pod_ip.clone().or_else(|| Some("0.0.0.0".into()));
+                    network.advertised_address = pod_ip.clone();
+                    network.multicast_enabled = false;
+                    network.multicast_group = None;
+                    network.dds_discovery = DdsDiscoveryMode::Unicast;
+                }
                 network.unicast_peers = vec![format!("{svc_dns}:7400")];
-                network.dds_discovery = DdsDiscoveryMode::Unicast;
                 network.dds_data_port = Some(7401);
                 network.k8s_namespace = Some(ns);
                 network.k8s_service_dns = Some(svc_dns);
                 network.k8s_pod_ip = pod_ip;
+                network.k8s_multus_network = multus;
                 Self {
                     mode: ConnectionMode::Kubernetes,
                     environment: TargetEnvironment::Kubernetes,
@@ -458,6 +631,30 @@ impl EnvironmentProfile {
             }
         }
 
+        if let Some(multus) = self
+            .network
+            .k8s_multus_network
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if multus.contains(char::is_whitespace) {
+                return err(
+                    "network.k8s_multus_network",
+                    "k8s_multus_network cannot contain whitespace".into(),
+                );
+            }
+        }
+
+        if let Some(mtu) = self.network.mtu {
+            if !(MIN_MTU..=MAX_MTU).contains(&mtu) {
+                return err(
+                    "network.mtu",
+                    format!("mtu must be between {MIN_MTU} and {MAX_MTU}"),
+                );
+            }
+        }
+
         Ok(())
     }
 
@@ -478,6 +675,7 @@ impl EnvironmentProfile {
         clean_opt(&mut self.network.k8s_namespace);
         clean_opt(&mut self.network.k8s_service_dns);
         clean_opt(&mut self.network.k8s_pod_ip);
+        clean_opt(&mut self.network.k8s_multus_network);
         self.network.unicast_peers = self
             .network
             .unicast_peers
@@ -573,10 +771,12 @@ impl EnvironmentProfile {
         }
         if let Some(v) = get("HORAI_DOCKER_NETWORK").and_then(|v| DockerNetworkMode::parse(&v)) {
             self.network.docker_network_mode = Some(v);
-            if v == DockerNetworkMode::Host
-                && !applied.iter().any(|k| k == "HORAI_MULTICAST_ENABLED")
+            if v.supports_l2_multicast() && !applied.iter().any(|k| k == "HORAI_MULTICAST_ENABLED")
             {
                 self.network.multicast_enabled = true;
+                if !applied.iter().any(|k| k == "HORAI_DDS_DISCOVERY") {
+                    self.network.dds_discovery = DdsDiscoveryMode::Multicast;
+                }
             }
             applied.push("HORAI_DOCKER_NETWORK".into());
         }
@@ -593,6 +793,27 @@ impl EnvironmentProfile {
             self.network.k8s_service_dns = Some(v);
             applied.push("HORAI_K8S_SERVICE_DNS".into());
         }
+        if let Some(v) = get("HORAI_K8S_MULTUS_NETWORK") {
+            self.network.k8s_multus_network = Some(v);
+            if !applied.iter().any(|k| k == "HORAI_INTERFACE") {
+                let current_is_default = self
+                    .network
+                    .interface
+                    .as_deref()
+                    .map_or(true, |i| i.is_empty() || i == "0.0.0.0" || i == "127.0.0.1");
+                if current_is_default {
+                    self.network.interface = Some("net1".into());
+                }
+            }
+            if !applied.iter().any(|k| k == "HORAI_MULTICAST_ENABLED") {
+                self.network.multicast_enabled = true;
+            }
+            if !applied.iter().any(|k| k == "HORAI_DDS_DISCOVERY") && self.network.multicast_enabled
+            {
+                self.network.dds_discovery = DdsDiscoveryMode::Multicast;
+            }
+            applied.push("HORAI_K8S_MULTUS_NETWORK".into());
+        }
         if let Some(v) = get("HORAI_K8S_POD_IP").or_else(|| get("POD_IP")) {
             let key = if vars.contains_key("HORAI_K8S_POD_IP") {
                 "HORAI_K8S_POD_IP"
@@ -600,10 +821,26 @@ impl EnvironmentProfile {
                 "POD_IP"
             };
             self.network.k8s_pod_ip = Some(v.clone());
-            if self.network.advertised_address.is_none() {
+            // Do not force management POD_IP as advertised_address when a dedicated data-plane
+            // interface (e.g. Multus/OVS net1) is configured; let DDS auto-track the data NIC IP.
+            let separated_data_nic = self.network.k8s_multus_network.is_some()
+                || applied.iter().any(|k| k == "HORAI_INTERFACE")
+                    && self
+                        .network
+                        .interface
+                        .as_deref()
+                        .is_some_and(|i| i != "0.0.0.0" && i != v);
+            if self.network.advertised_address.is_none() && !separated_data_nic {
                 self.network.advertised_address = Some(v);
             }
             applied.push(key.into());
+        }
+        if let Some(v) = get("HORAI_MTU")
+            .and_then(|v| v.parse::<u16>().ok())
+            .filter(|m| (MIN_MTU..=MAX_MTU).contains(m))
+        {
+            self.network.mtu = Some(v);
+            applied.push("HORAI_MTU".into());
         }
 
         // Keep multicast & DDS discovery coherent when overrides disable multicast.
@@ -658,9 +895,16 @@ pub fn locked_fields_for_overrides(env_overrides: &[String]) -> Vec<String> {
             "HORAI_DOCKER_NETWORK" => push("network.docker_network_mode"),
             "HORAI_K8S_NAMESPACE" | "POD_NAMESPACE" => push("network.k8s_namespace"),
             "HORAI_K8S_SERVICE_DNS" => push("network.k8s_service_dns"),
+            "HORAI_K8S_MULTUS_NETWORK" => push("network.k8s_multus_network"),
+            "HORAI_MTU" => push("network.mtu"),
             "HORAI_K8S_POD_IP" | "POD_IP" => {
                 push("network.k8s_pod_ip");
-                if !env_overrides.iter().any(|v| v == "HORAI_ADVERTISED_ADDR") {
+                let separated_data_nic = env_overrides
+                    .iter()
+                    .any(|v| v == "HORAI_K8S_MULTUS_NETWORK" || v == "HORAI_INTERFACE");
+                if !separated_data_nic
+                    && !env_overrides.iter().any(|v| v == "HORAI_ADVERTISED_ADDR")
+                {
                     push("network.advertised_address");
                 }
             }
@@ -668,6 +912,42 @@ pub fn locked_fields_for_overrides(env_overrides: &[String]) -> Vec<String> {
         }
     }
     locked
+}
+
+/// Resolves an interface string (either an IPv4 address or OS interface name such as `eth0`/`net1`)
+/// against a provided interface list.
+pub fn resolve_interface_ipv4_from(
+    interface: &str,
+    interfaces: &[packet::NetInterface],
+) -> Option<Ipv4Addr> {
+    let trimmed = interface.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(ip) = trimmed.parse::<Ipv4Addr>() {
+        return Some(ip);
+    }
+    interfaces
+        .iter()
+        .filter(|iface| !iface.is_ipv6)
+        .find(|iface| iface.name.eq_ignore_ascii_case(trimmed))
+        .and_then(|iface| iface.ip.parse::<Ipv4Addr>().ok())
+}
+
+/// Resolves the OS-reported MTU for an interface name or IPv4 address from a provided list.
+pub fn resolve_interface_mtu_from(
+    interface: &str,
+    interfaces: &[packet::NetInterface],
+) -> Option<u32> {
+    let trimmed = interface.trim();
+    if trimmed.is_empty() || trimmed == "0.0.0.0" {
+        return None;
+    }
+    interfaces
+        .iter()
+        .filter(|iface| !iface.is_ipv6)
+        .find(|iface| iface.ip == trimmed || iface.name.eq_ignore_ascii_case(trimmed))
+        .and_then(|iface| iface.mtu)
 }
 
 /// Resolves an interface string (either an IPv4 address or OS interface name such as `eth0`/`en0`)
@@ -680,11 +960,7 @@ pub fn resolve_interface_ipv4(interface: &str) -> Option<Ipv4Addr> {
     if let Ok(ip) = trimmed.parse::<Ipv4Addr>() {
         return Some(ip);
     }
-    packet::list_interfaces()
-        .into_iter()
-        .filter(|iface| !iface.is_ipv6)
-        .find(|iface| iface.name.eq_ignore_ascii_case(trimmed))
-        .and_then(|iface| iface.ip.parse::<Ipv4Addr>().ok())
+    resolve_interface_ipv4_from(trimmed, &packet::list_interfaces())
 }
 
 /// Detects the underlying host OS.
@@ -722,6 +998,39 @@ pub fn builtin_presets() -> Vec<EnvironmentPreset> {
     docker_host.network.advertised_address = None;
     docker_host.network.unicast_peers.clear();
     docker_host.network.target_host = "127.0.0.1".into();
+
+    let mut docker_ovs =
+        EnvironmentProfile::for_environment(TargetEnvironment::Docker, ConnectionMode::Docker);
+    docker_ovs.network.docker_network_mode = Some(DockerNetworkMode::Ovs);
+    docker_ovs.network.interface = Some("eth1".into());
+    docker_ovs.network.advertised_address = None;
+    docker_ovs.network.multicast_enabled = true;
+    docker_ovs.network.multicast_group = Some("239.255.0.1".into());
+    docker_ovs.network.dds_discovery = DdsDiscoveryMode::Multicast;
+    docker_ovs.network.unicast_peers.clear();
+    docker_ovs.network.mtu = Some(1450);
+
+    let mut docker_macvlan =
+        EnvironmentProfile::for_environment(TargetEnvironment::Docker, ConnectionMode::Docker);
+    docker_macvlan.network.docker_network_mode = Some(DockerNetworkMode::Macvlan);
+    docker_macvlan.network.interface = Some("eth1".into());
+    docker_macvlan.network.advertised_address = None;
+    docker_macvlan.network.multicast_enabled = true;
+    docker_macvlan.network.multicast_group = Some("239.255.0.1".into());
+    docker_macvlan.network.dds_discovery = DdsDiscoveryMode::Multicast;
+    docker_macvlan.network.unicast_peers.clear();
+
+    let mut k8s_multus_ovs = EnvironmentProfile::for_environment(
+        TargetEnvironment::Kubernetes,
+        ConnectionMode::Kubernetes,
+    );
+    k8s_multus_ovs.network.k8s_multus_network = Some("horai-ovs-data".into());
+    k8s_multus_ovs.network.interface = Some("net1".into());
+    k8s_multus_ovs.network.advertised_address = None;
+    k8s_multus_ovs.network.multicast_enabled = true;
+    k8s_multus_ovs.network.multicast_group = Some("239.255.0.1".into());
+    k8s_multus_ovs.network.dds_discovery = DdsDiscoveryMode::Multicast;
+    k8s_multus_ovs.network.mtu = Some(1450);
 
     vec![
         EnvironmentPreset {
@@ -786,12 +1095,27 @@ pub fn builtin_presets() -> Vec<EnvironmentPreset> {
             profile: docker_host,
         },
         EnvironmentPreset {
+            id: "docker-ovs".into(),
+            label: "Docker · OVS / Private L2 Bridge (Multicast)".into(),
+            profile: docker_ovs,
+        },
+        EnvironmentPreset {
+            id: "docker-macvlan".into(),
+            label: "Docker · Macvlan L2 Bridge (Multicast)".into(),
+            profile: docker_macvlan,
+        },
+        EnvironmentPreset {
             id: "kubernetes-headless".into(),
             label: "Kubernetes · Pod / Headless DNS (Unicast)".into(),
             profile: EnvironmentProfile::for_environment(
                 TargetEnvironment::Kubernetes,
                 ConnectionMode::Kubernetes,
             ),
+        },
+        EnvironmentPreset {
+            id: "kubernetes-multus-ovs".into(),
+            label: "Kubernetes · Multus + OVS Secondary NIC (net1)".into(),
+            profile: k8s_multus_ovs,
         },
     ]
 }
@@ -922,6 +1246,15 @@ impl EnvironmentStore {
             configured = true;
         }
 
+        let interfaces = packet::list_interfaces();
+        let resolved_interface_ip = profile
+            .network
+            .resolve_data_ipv4_from(&interfaces)
+            .map(|ip| ip.to_string());
+        let detected_mtu = profile.network.detected_mtu_from(&interfaces);
+        let effective_mtu = profile.network.effective_mtu_from(&interfaces);
+        let safe_udp_payload = profile.network.safe_udp_payload_from(&interfaces);
+
         Ok(EnvironmentState {
             configured,
             detected_os,
@@ -929,6 +1262,10 @@ impl EnvironmentStore {
             profile,
             env_overrides,
             locked_fields,
+            resolved_interface_ip,
+            detected_mtu,
+            effective_mtu,
+            safe_udp_payload,
             presets: builtin_presets(),
         })
     }
@@ -1107,5 +1444,149 @@ mod tests {
                 state.locked_fields
             );
         }
+    }
+
+    #[test]
+    fn multi_nic_separates_management_and_ovs_data_plane_with_mtu() {
+        let nics = vec![
+            packet::NetInterface {
+                name: "lo".into(),
+                ip: "127.0.0.1".into(),
+                is_ipv6: false,
+                is_loopback: true,
+                is_up: true,
+                broadcast: Some(Ipv4Addr::new(127, 255, 255, 255)),
+                mtu: Some(65536),
+            },
+            packet::NetInterface {
+                name: "eth0".into(),
+                ip: "10.244.0.15".into(),
+                is_ipv6: false,
+                is_loopback: false,
+                is_up: true,
+                broadcast: Some(Ipv4Addr::new(10, 244, 0, 255)),
+                mtu: Some(1500),
+            },
+            packet::NetInterface {
+                name: "net1".into(),
+                ip: "192.168.100.11".into(),
+                is_ipv6: false,
+                is_loopback: false,
+                is_up: true,
+                broadcast: Some(Ipv4Addr::new(192, 168, 100, 255)),
+                mtu: Some(1450),
+            },
+        ];
+
+        // K8s Multus + OVS: eth0 is management (POD_IP), net1 is OVS data plane.
+        let mut profile = EnvironmentProfile::for_environment(
+            TargetEnvironment::Kubernetes,
+            ConnectionMode::Kubernetes,
+        );
+        let mut vars = BTreeMap::new();
+        vars.insert("HORAI_ENV".into(), "kubernetes".into());
+        vars.insert("HORAI_CONNECTION_MODE".into(), "kubernetes".into());
+        vars.insert("HORAI_K8S_MULTUS_NETWORK".into(), "horai-ovs-data".into());
+        vars.insert("HORAI_INTERFACE".into(), "net1".into());
+        vars.insert("POD_IP".into(), "10.244.0.15".into());
+        let applied = profile.apply_overrides_from(&vars);
+        let locked = locked_fields_for_overrides(&applied);
+
+        assert_eq!(
+            profile.network.k8s_multus_network.as_deref(),
+            Some("horai-ovs-data")
+        );
+        assert_eq!(profile.network.interface.as_deref(), Some("net1"));
+        assert!(profile.network.multicast_enabled);
+        assert_eq!(profile.network.dds_discovery, DdsDiscoveryMode::Multicast);
+        // POD_IP (management eth0) must NOT override advertised_address when net1 data NIC is active.
+        assert_eq!(profile.network.advertised_address, None);
+        assert!(locked.iter().any(|f| f == "network.k8s_multus_network"));
+        assert!(!locked.iter().any(|f| f == "network.advertised_address"));
+
+        // Data bind & DDS advertised IP both auto-track net1 (192.168.100.11), not eth0 (10.244.0.15).
+        assert_eq!(
+            profile.network.resolve_data_ipv4_from(&nics),
+            Some(Ipv4Addr::new(192, 168, 100, 11))
+        );
+        assert_eq!(
+            profile.network.resolve_data_bind_addr_from(9000, &nics),
+            "192.168.100.11:9000"
+        );
+        assert_eq!(
+            profile.network.resolve_advertised_ipv4_from(&nics),
+            Some(Ipv4Addr::new(192, 168, 100, 11))
+        );
+
+        // Explicit advertised_address takes highest priority over net1.
+        profile.network.advertised_address = Some("203.0.113.5".into());
+        assert_eq!(
+            profile.network.resolve_advertised_ipv4_from(&nics),
+            Some(Ipv4Addr::new(203, 0, 113, 5))
+        );
+
+        // Wildcard interface with no advertised_address falls back to non-loopback IPv4.
+        profile.network.advertised_address = None;
+        profile.network.interface = Some("0.0.0.0".into());
+        assert_eq!(
+            profile.network.resolve_advertised_ipv4_from(&nics),
+            Some(Ipv4Addr::new(10, 244, 0, 15))
+        );
+
+        // Overlay MTU detection from net1 (1450) -> safe UDP payload 1422 B.
+        profile.network.interface = Some("net1".into());
+        assert_eq!(profile.network.detected_mtu_from(&nics), Some(1450));
+        assert_eq!(profile.network.effective_mtu_from(&nics), 1450);
+        assert_eq!(profile.network.safe_udp_payload_from(&nics), 1422);
+
+        // Explicit HORAI_MTU overrides detected MTU.
+        profile.network.mtu = Some(1400);
+        assert_eq!(profile.network.effective_mtu_from(&nics), 1400);
+        assert_eq!(profile.network.safe_udp_payload_from(&nics), 1372);
+        assert!(profile.validate().is_ok());
+
+        // Invalid MTU is rejected.
+        profile.network.mtu = Some(400);
+        assert_eq!(profile.validate().unwrap_err().field, "network.mtu");
+        profile.network.mtu = Some(9500);
+        assert_eq!(profile.validate().unwrap_err().field, "network.mtu");
+    }
+
+    #[test]
+    fn docker_ovs_and_macvlan_modes_enable_l2_multicast_and_mtu_lock() {
+        let store = EnvironmentStore::new(None);
+        let mut vars = BTreeMap::new();
+        vars.insert("HORAI_ENV".into(), "docker".into());
+        vars.insert("HORAI_CONNECTION_MODE".into(), "docker".into());
+        vars.insert("HORAI_DOCKER_NETWORK".into(), "ovs".into());
+        vars.insert("HORAI_INTERFACE".into(), "eth1".into());
+        vars.insert("HORAI_MTU".into(), "1450".into());
+
+        let state = store.load_with_vars(&vars).unwrap();
+        assert_eq!(
+            state.profile.network.docker_network_mode,
+            Some(DockerNetworkMode::Ovs)
+        );
+        assert!(state.profile.network.multicast_enabled);
+        assert_eq!(
+            state.profile.network.dds_discovery,
+            DdsDiscoveryMode::Multicast
+        );
+        assert_eq!(state.profile.network.mtu, Some(1450));
+        assert_eq!(state.effective_mtu, 1450);
+        assert_eq!(state.safe_udp_payload, 1422);
+        assert!(state.locked_fields.iter().any(|f| f == "network.mtu"));
+        assert!(state
+            .locked_fields
+            .iter()
+            .any(|f| f == "network.docker_network_mode"));
+
+        // Macvlan mode also parses and supports L2 multicast.
+        assert_eq!(
+            DockerNetworkMode::parse("macvlan"),
+            Some(DockerNetworkMode::Macvlan)
+        );
+        assert!(DockerNetworkMode::Macvlan.supports_l2_multicast());
+        assert!(!DockerNetworkMode::Bridge.supports_l2_multicast());
     }
 }

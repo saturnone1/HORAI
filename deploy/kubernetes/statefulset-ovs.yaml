@@ -1,0 +1,122 @@
+# HORAI StatefulSet with Multus + OVS CNI secondary data network (`net1`).
+#
+# - Management plane (`eth0`): Web UI / REST API (:3210) & K8s readiness/liveness probes.
+# - Data plane (`net1`): TCP / UDP / DDS RTPS traffic over OVS private L2 bridge (`horai-ovs-data`).
+# - Because `HORAI_INTERFACE=net1` and `HORAI_K8S_MULTUS_NETWORK=horai-ovs-data` are set without
+#   forcing `HORAI_ADVERTISED_ADDR` to `POD_IP`, HORAI automatically tracks `net1`'s IPv4 address
+#   for DDS RTPS locators and data binds.
+# - L2 multicast is enabled by default on OVS; to use unicast instead, set:
+#     HORAI_MULTICAST_ENABLED: "false"
+#     HORAI_DDS_DISCOVERY: "unicast"
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: horai-ovs
+  labels:
+    app.kubernetes.io/name: horai
+    horai.io/network-plane: ovs-multus
+spec:
+  serviceName: horai-headless
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: horai
+      horai.io/network-plane: ovs-multus
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: horai
+        horai.io/network-plane: ovs-multus
+      annotations:
+        k8s.v1.cni.cncf.io/networks: horai-ovs-data@net1
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+      containers:
+        - name: horai
+          image: horai:local
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: HORAI_ENV
+              value: "kubernetes"
+            - name: HORAI_CONNECTION_MODE
+              value: "kubernetes"
+            - name: HORAI_TRANSPORT
+              value: "dds"
+            # Management Web UI / API listens on eth0 (:3210)
+            - name: HORAI_ADDR
+              value: "0.0.0.0:3210"
+            - name: HORAI_ALLOW_REMOTE
+              value: "1"
+            - name: HORAI_ALLOWED_HOSTS
+              value: "*"
+            # Data plane binds & auto-advertises Multus OVS NIC (net1)
+            - name: HORAI_K8S_MULTUS_NETWORK
+              value: "horai-ovs-data"
+            - name: HORAI_INTERFACE
+              value: "net1"
+            - name: HORAI_BIND_HOST
+              value: "0.0.0.0"
+            - name: HORAI_BIND_PORT
+              value: "9000"
+            - name: HORAI_MULTICAST_ENABLED
+              value: "true"
+            - name: HORAI_MULTICAST_GROUP
+              value: "239.255.0.1"
+            - name: HORAI_DDS_DOMAIN
+              value: "0"
+            - name: HORAI_DDS_DISCOVERY
+              value: "multicast"
+            - name: HORAI_DDS_DATA_PORT
+              value: "7401"
+            # Overlay MTU (VXLAN/Geneve/OVS = 1450 -> safe UDP 1422 B / RTPS frag 1294 B)
+            - name: HORAI_MTU
+              value: "1450"
+            - name: HORAI_K8S_SERVICE_DNS
+              value: "horai-headless.default.svc.cluster.local"
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: HORAI_DATA_DIR
+              value: "/data"
+          ports:
+            - name: http
+              containerPort: 3210
+              protocol: TCP
+            - name: tcp-bench
+              containerPort: 9000
+              protocol: TCP
+            - name: udp-bench
+              containerPort: 9000
+              protocol: UDP
+            - name: dds-spdp
+              containerPort: 7400
+              protocol: UDP
+            - name: dds-data
+              containerPort: 7401
+              protocol: UDP
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          emptyDir: {}

@@ -2,7 +2,7 @@
 
 use crate::{parse_hex, Data};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct NetInterface {
@@ -14,6 +14,111 @@ pub struct NetInterface {
     /// Address that reaches every computer in the network of this adapter; only IPv4.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub broadcast: Option<std::net::Ipv4Addr>,
+    /// OS-reported interface MTU in bytes, when available (e.g. 1500 standard, 1450 OVS/VXLAN).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mtu: Option<u32>,
+}
+
+/// Parses `netsh interface ipv4 show subinterfaces` output into a map of interface name -> MTU.
+#[cfg(any(target_os = "windows", test))]
+fn parse_windows_netsh_mtus(output: &str) -> HashMap<String, u32> {
+    let mut map = HashMap::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('-') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(mtu_str) = parts.next() else {
+            continue;
+        };
+        let Ok(mtu) = mtu_str.parse::<u32>() else {
+            continue;
+        };
+        // Skip header or sentinel values (Windows reports u32::MAX on loopback pseudo-interface).
+        if !(576..=65536).contains(&mtu) {
+            continue;
+        }
+        // Format: <MTU> <MediaSenseState> <Bytes In> <Bytes Out> <Interface Name...>
+        let Some(_media) = parts.next() else { continue };
+        let Some(_in_b) = parts.next() else { continue };
+        let Some(_out_b) = parts.next() else { continue };
+        let name: String = parts.collect::<Vec<_>>().join(" ");
+        if !name.is_empty() {
+            map.insert(name.to_ascii_lowercase(), mtu);
+        }
+    }
+    map
+}
+
+#[cfg(target_os = "windows")]
+fn platform_interface_mtus() -> HashMap<String, u32> {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    type MtuCache = Mutex<Option<(Instant, HashMap<String, u32>)>>;
+    static CACHE: OnceLock<MtuCache> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((at, map)) = guard.as_ref() {
+            if at.elapsed() < Duration::from_secs(5) {
+                return map.clone();
+            }
+        }
+    }
+    let map = std::process::Command::new("netsh")
+        .args(["interface", "ipv4", "show", "subinterfaces"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| parse_windows_netsh_mtus(&String::from_utf8_lossy(&out.stdout)))
+        .unwrap_or_default();
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((Instant::now(), map.clone()));
+    }
+    map
+}
+
+#[cfg(target_os = "linux")]
+fn lookup_interface_mtu(name: &str, _cache: &HashMap<String, u32>) -> Option<u32> {
+    if name.contains('/') || name.contains("..") {
+        return None;
+    }
+    let raw = std::fs::read_to_string(format!("/sys/class/net/{name}/mtu")).ok()?;
+    let mtu = raw.trim().parse::<u32>().ok()?;
+    (576..=65536).contains(&mtu).then_some(mtu)
+}
+
+#[cfg(target_os = "windows")]
+fn lookup_interface_mtu(name: &str, cache: &HashMap<String, u32>) -> Option<u32> {
+    cache.get(&name.to_ascii_lowercase()).copied()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+fn platform_interface_mtus() -> HashMap<String, u32> {
+    HashMap::new()
+}
+
+#[cfg(target_os = "linux")]
+fn platform_interface_mtus() -> HashMap<String, u32> {
+    HashMap::new()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+fn lookup_interface_mtu(name: &str, _cache: &HashMap<String, u32>) -> Option<u32> {
+    let out = std::process::Command::new("ifconfig")
+        .arg(name)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let idx = text.find("mtu ")?;
+    let mtu = text[idx + 4..]
+        .split_whitespace()
+        .next()?
+        .parse::<u32>()
+        .ok()?;
+    (576..=65536).contains(&mtu).then_some(mtu)
 }
 
 /// The last address of the network.
@@ -34,9 +139,11 @@ pub fn list_interfaces() -> Vec<NetInterface> {
         is_loopback: false,
         is_up: true,
         broadcast: None,
+        mtu: None,
     }];
     let mut seen = HashSet::new();
     seen.insert("0.0.0.0".to_owned());
+    let mtu_cache = platform_interface_mtus();
 
     if let Ok(ifaces) = if_addrs::get_if_addrs() {
         let mut items: Vec<NetInterface> = ifaces
@@ -49,6 +156,7 @@ pub fn list_interfaces() -> Vec<NetInterface> {
                 }
                 let is_loopback = iface.is_loopback();
                 let broadcast = broadcast_of(&iface.addr);
+                let mtu = lookup_interface_mtu(&iface.name, &mtu_cache);
                 Some(NetInterface {
                     name: iface.name,
                     ip: ip_str,
@@ -56,6 +164,7 @@ pub fn list_interfaces() -> Vec<NetInterface> {
                     is_loopback,
                     is_up: true,
                     broadcast,
+                    mtu,
                 })
             })
             .collect();
@@ -74,6 +183,7 @@ pub fn list_interfaces() -> Vec<NetInterface> {
                 is_loopback: true,
                 is_up: true,
                 broadcast: Some(std::net::Ipv4Addr::new(127, 255, 255, 255)),
+                mtu: None,
             },
         );
     }
@@ -382,6 +492,21 @@ mod tests {
         let ifaces = list_interfaces();
         assert!(ifaces.iter().any(|i| i.ip == "0.0.0.0"));
         assert!(ifaces.iter().any(|i| i.ip == "127.0.0.1" && i.is_loopback));
+    }
+
+    #[test]
+    fn parses_windows_netsh_mtu_table() {
+        let sample = r#"
+       MTU  MediaSenseState      Bytes In     Bytes Out  Interface
+----------  ---------------  ------------  ------------  -------------
+4294967295                1             0       1260320  Loopback Pseudo-Interface 1
+      1450                1         12345         67890  OVS Data Bridge
+      1500                1     908976026     614324991  Wi-Fi
+"#;
+        let map = parse_windows_netsh_mtus(sample);
+        assert_eq!(map.get("ovs data bridge"), Some(&1450));
+        assert_eq!(map.get("wi-fi"), Some(&1500));
+        assert_eq!(map.get("loopback pseudo-interface 1"), None);
     }
 }
 

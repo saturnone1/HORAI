@@ -766,6 +766,10 @@ pub fn page() -> String {
                             <span class="env-field-lbl"><span data-i18n="envDdsDataPort">{t("envDdsDataPort")}</span></span>
                             <input id="env-dds-data-port" type="number" min="0" max="65535" data-i18n-placeholder="envDdsDataPortPlaceholder" placeholder=t("envDdsDataPortPlaceholder")/>
                         </label>
+                        <label class="env-field" data-env-field="network.mtu">
+                            <span class="env-field-lbl"><span data-i18n="envMtu">{t("envMtu")}</span></span>
+                            <input id="env-mtu" type="number" min="576" max="9000" data-i18n-placeholder="envMtuPlaceholder" placeholder=t("envMtuPlaceholder")/>
+                        </label>
                         <label class="env-field env-span-2" data-env-field="network.unicast_peers">
                             <span class="env-field-lbl"><span data-i18n="envUnicastPeers">{t("envUnicastPeers")}</span></span>
                             <input id="env-unicast-peers" data-i18n-placeholder="envUnicastPeersPlaceholder" placeholder=t("envUnicastPeersPlaceholder") autocomplete="off" spellcheck="false"/>
@@ -782,6 +786,8 @@ pub fn page() -> String {
                             <select id="env-docker-network" class="sel">
                                 <option value="bridge" data-i18n="envDockerBridge">{t("envDockerBridge")}</option>
                                 <option value="host" data-i18n="envDockerHost">{t("envDockerHost")}</option>
+                                <option value="ovs" data-i18n="envDockerOvs">{t("envDockerOvs")}</option>
+                                <option value="macvlan" data-i18n="envDockerMacvlan">{t("envDockerMacvlan")}</option>
                             </select>
                         </label>
                     </div>
@@ -795,9 +801,13 @@ pub fn page() -> String {
                             <span class="env-field-lbl"><span data-i18n="envK8sPodIp">{t("envK8sPodIp")}</span></span>
                             <input id="env-k8s-pod-ip" data-i18n-placeholder="envK8sPodIpPlaceholder" placeholder=t("envK8sPodIpPlaceholder") autocomplete="off" spellcheck="false"/>
                         </label>
-                        <label class="env-field env-span-2" data-env-field="network.k8s_service_dns">
+                        <label class="env-field" data-env-field="network.k8s_service_dns">
                             <span class="env-field-lbl"><span data-i18n="envK8sServiceDns">{t("envK8sServiceDns")}</span></span>
                             <input id="env-k8s-service-dns" data-i18n-placeholder="envK8sServiceDnsPlaceholder" placeholder=t("envK8sServiceDnsPlaceholder") autocomplete="off" spellcheck="false"/>
+                        </label>
+                        <label class="env-field" data-env-field="network.k8s_multus_network">
+                            <span class="env-field-lbl"><span data-i18n="envK8sMultusNet">{t("envK8sMultusNet")}</span></span>
+                            <input id="env-k8s-multus-network" data-i18n-placeholder="envK8sMultusNetPlaceholder" placeholder=t("envK8sMultusNetPlaceholder") autocomplete="off" spellcheck="false"/>
                         </label>
                     </div>
                 </details>

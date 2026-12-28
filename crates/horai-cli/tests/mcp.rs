@@ -208,6 +208,23 @@ fn mcp_environment_tools_get_and_set_profile() {
     assert_eq!(saved["profile"]["network"]["k8s_namespace"], "robotics");
     assert_eq!(saved["profile"]["network"]["dds_data_port"], 7401);
 
+    let ovs = agent.ok(
+        "set_environment",
+        json!({
+            "preset": "kubernetes-multus-ovs",
+            "k8s_multus_network": "horai-ovs-data",
+            "interface": "net1",
+            "mtu": 1450
+        }),
+    );
+    assert_eq!(
+        ovs["profile"]["network"]["k8s_multus_network"],
+        "horai-ovs-data"
+    );
+    assert_eq!(ovs["profile"]["network"]["mtu"], 1450);
+    assert_eq!(ovs["effective_mtu"], 1450);
+    assert_eq!(ovs["safe_udp_payload"], 1422);
+
     agent.input = None;
     assert!(agent.process.wait().unwrap().success());
 }

@@ -3,6 +3,12 @@
 #     docker compose up --build horai-bridge
 #   Host network mode (Linux, native UDP/RTPS multicast discovery):
 #     docker compose --profile host up --build horai-host
+#   OVS / Private L2 Bridge mode (Linux, management eth0 + OVS/private data NIC eth1):
+#     docker compose --profile ovs up --build horai-ovs
+#     # Optional: attach container to an existing OVS bridge on the host:
+#     #   ovs-docker add-port br-horai eth1 horai-ovs --ipaddress=192.168.100.11/24 --mtu=1450
+#   Macvlan L2 Bridge mode (Linux, direct L2 multicast on parent host NIC):
+#     HORAI_MACVLAN_PARENT=eth0 docker compose --profile macvlan up --build horai-macvlan
 
 services:
   horai-bridge:
@@ -67,6 +73,88 @@ services:
       HORAI_DATA_DIR: /data
     volumes:
       - horai-data:/data
+
+  horai-ovs:
+    profiles: ["ovs"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: horai:local
+    container_name: horai-ovs
+    ports:
+      - "3210:3210/tcp"
+    networks:
+      horai-mgmt: {}
+      horai-ovs-data:
+        ipv4_address: ${HORAI_OVS_IP:-192.168.100.11}
+    environment:
+      HORAI_ENV: docker
+      HORAI_CONNECTION_MODE: docker
+      HORAI_ADDR: 0.0.0.0:3210
+      HORAI_ALLOW_REMOTE: "1"
+      HORAI_ALLOWED_HOSTS: "*"
+      HORAI_DOCKER_NETWORK: ovs
+      # Data plane separated from management eth0; HORAI auto-tracks eth1 IPv4
+      HORAI_INTERFACE: ${HORAI_INTERFACE:-eth1}
+      HORAI_BIND_HOST: 0.0.0.0
+      HORAI_BIND_PORT: "9000"
+      HORAI_MULTICAST_ENABLED: "true"
+      HORAI_MULTICAST_GROUP: 239.255.0.1
+      HORAI_DDS_DISCOVERY: multicast
+      HORAI_DDS_DATA_PORT: "7401"
+      HORAI_MTU: ${HORAI_MTU:-1450}
+      HORAI_DATA_DIR: /data
+    volumes:
+      - horai-data:/data
+
+  horai-macvlan:
+    profiles: ["macvlan"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: horai:local
+    container_name: horai-macvlan
+    ports:
+      - "3210:3210/tcp"
+    networks:
+      horai-mgmt: {}
+      horai-macvlan-data:
+        ipv4_address: ${HORAI_MACVLAN_IP:-192.168.110.11}
+    environment:
+      HORAI_ENV: docker
+      HORAI_CONNECTION_MODE: docker
+      HORAI_ADDR: 0.0.0.0:3210
+      HORAI_ALLOW_REMOTE: "1"
+      HORAI_ALLOWED_HOSTS: "*"
+      HORAI_DOCKER_NETWORK: macvlan
+      HORAI_INTERFACE: ${HORAI_INTERFACE:-eth1}
+      HORAI_BIND_HOST: 0.0.0.0
+      HORAI_BIND_PORT: "9000"
+      HORAI_MULTICAST_ENABLED: "true"
+      HORAI_MULTICAST_GROUP: 239.255.0.1
+      HORAI_DDS_DISCOVERY: multicast
+      HORAI_DDS_DATA_PORT: "7401"
+      HORAI_DATA_DIR: /data
+    volumes:
+      - horai-data:/data
+
+networks:
+  horai-mgmt:
+    driver: bridge
+  horai-ovs-data:
+    driver: bridge
+    driver_opts:
+      com.docker.network.driver.mtu: "${HORAI_MTU:-1450}"
+    ipam:
+      config:
+        - subnet: 192.168.100.0/24
+  horai-macvlan-data:
+    driver: macvlan
+    driver_opts:
+      parent: "${HORAI_MACVLAN_PARENT:-eth0}"
+    ipam:
+      config:
+        - subnet: 192.168.110.0/24
 
 volumes:
   horai-data:

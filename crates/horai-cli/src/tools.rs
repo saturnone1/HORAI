@@ -201,7 +201,7 @@ pub fn all() -> Vec<Tool> {
             name: "set_environment",
             description: "Updates the connection mode and environment network profile, merging provided fields onto the active profile or a named preset.",
             properties: json!({
-                "preset": {"type": "string", "description": "Optional built-in preset ID to start from (e.g. linux-local, windows-lan, docker-bridge, docker-host, kubernetes-headless)"},
+                "preset": {"type": "string", "description": "Optional built-in preset ID to start from (e.g. linux-local, windows-lan, docker-bridge, docker-host, docker-ovs, docker-macvlan, kubernetes-headless, kubernetes-multus-ovs)"},
                 "mode": {"type": "string", "enum": ["local", "lan", "docker", "kubernetes", "custom"]},
                 "environment": {"type": "string", "enum": ["linux", "windows", "macos", "docker", "kubernetes"]},
                 "transport": {"type": "string", "enum": ["tcp", "udp", "dds"]},
@@ -217,10 +217,12 @@ pub fn all() -> Vec<Tool> {
                 "dds_domain": {"type": "integer", "minimum": 0, "maximum": 232},
                 "dds_discovery": {"type": "string", "enum": ["auto", "local_only", "multicast", "unicast"]},
                 "dds_data_port": {"type": "integer", "minimum": 0, "maximum": 65535},
-                "docker_network_mode": {"type": "string", "enum": ["bridge", "host"]},
+                "docker_network_mode": {"type": "string", "enum": ["bridge", "host", "ovs", "macvlan"]},
                 "k8s_namespace": {"type": "string"},
                 "k8s_service_dns": {"type": "string"},
                 "k8s_pod_ip": {"type": "string"},
+                "k8s_multus_network": {"type": "string", "description": "Kubernetes Multus NetworkAttachmentDefinition name (e.g. horai-ovs-data or ns/horai-ovs-data)"},
+                "mtu": {"type": "integer", "minimum": 576, "maximum": 9000, "description": "Optional path/overlay MTU in bytes (e.g. 1450 for VXLAN/Geneve/OVS, 1500 standard, 9000 jumbo)"},
             }),
             required: &[],
             waits: |_| false,
@@ -687,6 +689,8 @@ fn set_environment(client: &Client, args: &Args) -> Result<Value> {
         "k8s_namespace",
         "k8s_service_dns",
         "k8s_pod_ip",
+        "k8s_multus_network",
+        "mtu",
     ];
     for field in net_fields {
         if let Some(v) = args.0.get(field) {

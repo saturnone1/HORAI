@@ -39,6 +39,9 @@ pub struct DdsNetworkSettings {
     /// Optional explicit user data UDP port (0 or None = ephemeral).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data_port: Option<u16>,
+    /// Optional path/overlay MTU in bytes (576..=9000, e.g. `1450` for VXLAN/Geneve/OVS).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mtu: Option<u16>,
 }
 
 impl DdsNetworkSettings {
@@ -48,6 +51,18 @@ impl DdsNetworkSettings {
                 return Err(ProfileError {
                     field: "network.multicast_group",
                     message: format!("{group} is not an IPv4 multicast address"),
+                });
+            }
+        }
+        if let Some(mtu) = self.mtu {
+            if !(env_profile::MIN_MTU..=env_profile::MAX_MTU).contains(&mtu) {
+                return Err(ProfileError {
+                    field: "network.mtu",
+                    message: format!(
+                        "mtu must be between {} and {}",
+                        env_profile::MIN_MTU,
+                        env_profile::MAX_MTU
+                    ),
                 });
             }
         }
@@ -89,6 +104,7 @@ impl DdsNetworkSettings {
             local_only: false,
             discovery_port: self.discovery_port,
             data_port: self.data_port,
+            mtu: self.mtu,
         })
     }
 }

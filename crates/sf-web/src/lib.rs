@@ -99,7 +99,10 @@ pub fn app_with_hosts(
         )
         .route(
             "/brand/horai-mark-color.svg",
-            file("image/svg+xml", include_str!("../brand/horai-mark-color.svg")),
+            file(
+                "image/svg+xml",
+                include_str!("../brand/horai-mark-color.svg"),
+            ),
         )
         .route(
             "/brand/horai-mark-inverse.svg",
@@ -110,7 +113,10 @@ pub fn app_with_hosts(
         )
         .route(
             "/brand/horai-mark-mono.svg",
-            file("image/svg+xml", include_str!("../brand/horai-mark-mono.svg")),
+            file(
+                "image/svg+xml",
+                include_str!("../brand/horai-mark-mono.svg"),
+            ),
         )
         .route(
             "/brand/horai-lockup-light.svg",

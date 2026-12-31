@@ -2106,10 +2106,7 @@ fn brand_assets_and_local_fonts_are_served() {
         let split = buf.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
         let head = String::from_utf8_lossy(&buf[..split]);
         assert!(head.starts_with("HTTP/1.1 200"), "{path}: {head}");
-        assert!(
-            head.to_ascii_lowercase().contains(mime),
-            "{path}: {head}"
-        );
+        assert!(head.to_ascii_lowercase().contains(mime), "{path}: {head}");
         assert!(buf.len() > split + 4, "{path} body should be non-empty");
     }
 }

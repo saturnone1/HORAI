@@ -2045,3 +2045,71 @@ fn a_udp_adapter_can_be_named_and_samples_bring_their_steps() {
     let js = server.with_headers("GET", "/samples.js", &server.headers(), "");
     assert!(!js.body.contains("kind:"), "steps belong to the server");
 }
+
+#[test]
+fn brand_assets_and_local_fonts_are_served() {
+    let server = Server::start();
+    let headers = server.headers();
+
+    let html = server.with_headers("GET", "/", &headers, "");
+    assert_eq!(html.status, 200);
+    assert!(html.body.contains("/favicon.ico"));
+    assert!(html.body.contains("/manifest.webmanifest"));
+    assert!(html.body.contains("/brand/apple-touch-icon.png"));
+
+    let css = server.with_headers("GET", "/style.css", &headers, "");
+    assert_eq!(css.status, 200);
+    assert!(css.body.contains("/brand/fonts/Pretendard-Regular.woff2"));
+    assert!(css.body.contains("/brand/fonts/Montserrat-Bold.woff2"));
+    assert!(css.body.contains("#F5F7FA"));
+    assert!(css.body.contains("#101926"));
+    assert!(css.body.contains("#002F6D"));
+
+    let text_assets = [
+        ("/favicon.svg", "image/svg+xml"),
+        ("/manifest.webmanifest", "application/manifest+json"),
+        ("/brand/horai-mark-color.svg", "image/svg+xml"),
+        ("/brand/horai-mark-inverse.svg", "image/svg+xml"),
+        ("/brand/horai-mark-mono.svg", "image/svg+xml"),
+        ("/brand/horai-lockup-light.svg", "image/svg+xml"),
+        ("/brand/horai-lockup-dark.svg", "image/svg+xml"),
+    ];
+    for (path, mime) in text_assets {
+        let reply = server.with_headers("GET", path, &headers, "");
+        assert_eq!(reply.status, 200, "{path}");
+        assert!(
+            reply.head.to_ascii_lowercase().contains(mime),
+            "{path}: {}",
+            reply.head
+        );
+    }
+
+    let binary_assets = [
+        ("/favicon.ico", "image/x-icon"),
+        ("/brand/horai-icon-48.png", "image/png"),
+        ("/brand/horai-icon-96.png", "image/png"),
+        ("/brand/horai-icon-192.png", "image/png"),
+        ("/brand/horai-icon-512.png", "image/png"),
+        ("/brand/apple-touch-icon.png", "image/png"),
+        ("/brand/fonts/Pretendard-Regular.woff2", "font/woff2"),
+        ("/brand/fonts/Pretendard-Medium.woff2", "font/woff2"),
+        ("/brand/fonts/Pretendard-SemiBold.woff2", "font/woff2"),
+        ("/brand/fonts/Pretendard-Bold.woff2", "font/woff2"),
+        ("/brand/fonts/Montserrat-Regular.woff2", "font/woff2"),
+        ("/brand/fonts/Montserrat-SemiBold.woff2", "font/woff2"),
+        ("/brand/fonts/Montserrat-Bold.woff2", "font/woff2"),
+    ];
+    for (path, mime) in binary_assets {
+        let mut reader = server.raw("GET", path, &headers, "");
+        let mut buf = Vec::new();
+        reader.read_to_end(&mut buf).unwrap();
+        let split = buf.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let head = String::from_utf8_lossy(&buf[..split]);
+        assert!(head.starts_with("HTTP/1.1 200"), "{path}: {head}");
+        assert!(
+            head.to_ascii_lowercase().contains(mime),
+            "{path}: {head}"
+        );
+        assert!(buf.len() > split + 4, "{path} body should be non-empty");
+    }
+}

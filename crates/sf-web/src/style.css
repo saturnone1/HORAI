@@ -57,7 +57,7 @@
     --side: 500px;
     --gen-h: 47%;
 
-    /* HORAI Dark Theme — Navy/Slate Engineering Surface System */
+    /* Horai Dark Theme — Navy/Slate Engineering Surface System */
     --bg-0: #101926;
     --bg-1: #192536;
     --bg-2: #203046;
@@ -104,7 +104,7 @@
     color-scheme: dark;
 }
 :root[data-theme=light] {
-    /* HORAI Light Theme — Crisp Navy/Slate Engineering Surface System */
+    /* Horai Light Theme — Crisp Navy/Slate Engineering Surface System */
     --bg-0: #F5F7FA;
     --bg-1: #FFFFFF;
     --bg-2: #EEF2F7;
@@ -197,8 +197,8 @@ svg { width: 1.05em; height: 1.05em; fill: none; stroke: currentColor; stroke-wi
 }
 .brand-mark svg { width: 26px; height: 26px; display: block }
 .brand strong {
-    font-family: var(--display); font-size: 14px; font-weight: 700;
-    letter-spacing: 0.08em; color: var(--ink);
+    font-family: var(--display); font-size: 15px; font-weight: 700;
+    letter-spacing: 0.02em; color: var(--ink);
 }
 :root[data-theme=light] .brand strong { color: var(--primary) }
 

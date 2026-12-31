@@ -24,7 +24,7 @@
 
     function applyI18n(root = document) {
         document.documentElement.lang = current;
-        document.title = `HORAI — ${t("workspace")}`;
+        document.title = `Horai — ${t("workspace")}`;
         for (const el of root.querySelectorAll("[data-i18n]")) {
             el.textContent = t(el.dataset.i18n);
         }

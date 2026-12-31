@@ -939,7 +939,7 @@ fn only_local_pages_and_token_holders_get_in() {
     let (code, page) = status("/", &host);
     assert_eq!(code, 200);
     assert!(page.head.contains("content-security-policy"));
-    for part in ["HORAI", "/favicon.svg", "scenario-pane"] {
+    for part in ["Horai", "/favicon.svg", "scenario-pane"] {
         assert!(page.body.contains(part));
     }
     // The interfaces the API replaced

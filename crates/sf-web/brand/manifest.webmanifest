@@ -1,6 +1,6 @@
 {
-  "name": "HORAI Signal Console",
-  "short_name": "HORAI",
+  "name": "Horai Signal Console",
+  "short_name": "Horai",
   "description": "Engineering protocol workspace for TCP, UDP, and DDS traffic inspection and scenario automation.",
   "start_url": "/",
   "display": "standalone",

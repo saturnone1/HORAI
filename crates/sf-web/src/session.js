@@ -2153,7 +2153,10 @@ document.addEventListener("keydown", e => {
 });
 byId("theme").onclick = () => {
     const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-    document.documentElement.dataset.theme = next; localStorage.setItem("horai-theme", next);
+    document.documentElement.dataset.theme = next;
+    localStorage.setItem("horai-theme", next);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", next === "light" ? "#F5F7FA" : "#101926");
 };
 byId("lang-toggle").onclick = () => {
     window.HORAI_I18N.toggle();

@@ -65,6 +65,17 @@ pub fn app_with_hosts(
     let file = |kind: &'static str, content: &'static str| {
         get(move || async move { ([(header::CONTENT_TYPE, kind)], content) })
     };
+    let bin = |kind: &'static str, content: &'static [u8]| {
+        get(move || async move {
+            (
+                [
+                    (header::CONTENT_TYPE, kind),
+                    (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+                ],
+                content,
+            )
+        })
+    };
     let protected = Router::new()
         .route(
             "/",
@@ -74,6 +85,121 @@ pub fn app_with_hosts(
         .route(
             "/favicon.svg",
             file("image/svg+xml", include_str!("favicon.svg")),
+        )
+        .route(
+            "/favicon.ico",
+            bin("image/x-icon", include_bytes!("../brand/favicon.ico")),
+        )
+        .route(
+            "/manifest.webmanifest",
+            file(
+                "application/manifest+json",
+                include_str!("../brand/manifest.webmanifest"),
+            ),
+        )
+        .route(
+            "/brand/horai-mark-color.svg",
+            file(
+                "image/svg+xml",
+                include_str!("../brand/horai-mark-color.svg"),
+            ),
+        )
+        .route(
+            "/brand/horai-mark-inverse.svg",
+            file(
+                "image/svg+xml",
+                include_str!("../brand/horai-mark-inverse.svg"),
+            ),
+        )
+        .route(
+            "/brand/horai-mark-mono.svg",
+            file(
+                "image/svg+xml",
+                include_str!("../brand/horai-mark-mono.svg"),
+            ),
+        )
+        .route(
+            "/brand/horai-lockup-light.svg",
+            file(
+                "image/svg+xml",
+                include_str!("../brand/horai-lockup-light.svg"),
+            ),
+        )
+        .route(
+            "/brand/horai-lockup-dark.svg",
+            file(
+                "image/svg+xml",
+                include_str!("../brand/horai-lockup-dark.svg"),
+            ),
+        )
+        .route(
+            "/brand/horai-icon-48.png",
+            bin("image/png", include_bytes!("../brand/horai-icon-48.png")),
+        )
+        .route(
+            "/brand/horai-icon-96.png",
+            bin("image/png", include_bytes!("../brand/horai-icon-96.png")),
+        )
+        .route(
+            "/brand/horai-icon-192.png",
+            bin("image/png", include_bytes!("../brand/horai-icon-192.png")),
+        )
+        .route(
+            "/brand/horai-icon-512.png",
+            bin("image/png", include_bytes!("../brand/horai-icon-512.png")),
+        )
+        .route(
+            "/brand/apple-touch-icon.png",
+            bin("image/png", include_bytes!("../brand/apple-touch-icon.png")),
+        )
+        .route(
+            "/brand/fonts/Pretendard-Regular.woff2",
+            bin(
+                "font/woff2",
+                include_bytes!("../brand/fonts/Pretendard-Regular.woff2"),
+            ),
+        )
+        .route(
+            "/brand/fonts/Pretendard-Medium.woff2",
+            bin(
+                "font/woff2",
+                include_bytes!("../brand/fonts/Pretendard-Medium.woff2"),
+            ),
+        )
+        .route(
+            "/brand/fonts/Pretendard-SemiBold.woff2",
+            bin(
+                "font/woff2",
+                include_bytes!("../brand/fonts/Pretendard-SemiBold.woff2"),
+            ),
+        )
+        .route(
+            "/brand/fonts/Pretendard-Bold.woff2",
+            bin(
+                "font/woff2",
+                include_bytes!("../brand/fonts/Pretendard-Bold.woff2"),
+            ),
+        )
+        .route(
+            "/brand/fonts/Montserrat-Regular.woff2",
+            bin(
+                "font/woff2",
+                include_bytes!("../brand/fonts/Montserrat-Regular.woff2"),
+            ),
+        )
+        .route(
+            "/brand/fonts/Montserrat-SemiBold.woff2",
+            bin(
+                "font/woff2",
+                include_bytes!("../brand/fonts/Montserrat-SemiBold.woff2"),
+            ),
+        )
+        .route(
+            "/brand/fonts/Montserrat-Bold.woff2",
+            bin(
+                "font/woff2",
+                include_bytes!("../brand/fonts/Montserrat-Bold.woff2"),
+            ),
         )
         .route(
             "/theme.js",

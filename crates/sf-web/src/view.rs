@@ -2,8 +2,8 @@ use leptos::prelude::*;
 
 const KO: &str = include_str!("ko.json");
 
-const LOGO: &str = r#"<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 5.5 A10.5 10.5 0 0 1 25.1 10.75" stroke="currentColor" stroke-width="2.5"/><path d="M25.1 21.25 A10.5 10.5 0 0 1 16 26.5" stroke="currentColor" stroke-width="2.5"/><path d="M6.9 21.25 A10.5 10.5 0 0 1 6.9 10.75" stroke="var(--rx)" stroke-width="2.5"/><path d="M9.5 16 H13 L15 11.5 L17.5 20.5 L19.5 16 H22.5" stroke="var(--ink)" stroke-width="2.2"/></svg>"#;
-const SUN: &str = r#"<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4"/></svg>"#;
+const LOGO: &str = r##"<svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#002F6D" stroke="none"/><path d="M8.64 7.83 A11 11 0 0 1 23.36 7.83" stroke="#A9C9F1" stroke-width="2.1"/><path d="M23.36 24.17 A11 11 0 0 1 8.64 24.17" stroke="#A9C9F1" stroke-width="2.1"/><path d="M10.2 10.2 V21.8 M21.8 10.2 V21.8" stroke="#FFFFFF" stroke-width="2.8"/><path d="M10.2 16 H13.2 M18.8 16 H21.8" stroke="#FFFFFF" stroke-width="2.4"/><rect x="14.1" y="14.1" width="3.8" height="3.8" rx="0.6" transform="rotate(45 16 16)" fill="#A9C9F1" stroke="none"/></svg>"##;
+const THEME_ICON: &str = r#"<svg class="ico-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4"/></svg><svg class="ico-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 15.2A8 8 0 0 1 8.8 4a8.2 8.2 0 1 0 11.2 11.2z"/></svg>"#;
 const CLOSE: &str =
     r#"<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>"#;
 const PAUSE: &str =
@@ -43,10 +43,13 @@ pub fn page() -> String {
         <head>
             <meta charset="utf-8"/>
             <meta name="viewport" content="width=device-width, initial-scale=1"/>
-            <title>{format!("HORAI — {}", t("workspace"))}</title>
+            <title>{format!("Horai — {}", t("workspace"))}</title>
             <link rel="icon" type="image/svg+xml" href="/favicon.svg"/>
+            <link rel="icon" href="/favicon.ico" sizes="32x32"/>
+            <link rel="apple-touch-icon" href="/brand/apple-touch-icon.png"/>
+            <link rel="manifest" href="/manifest.webmanifest"/>
             <meta name="color-scheme" content="dark light"/>
-            <meta name="theme-color" content="#0d0f12"/>
+            <meta name="theme-color" content="#101926"/>
             <script src="/theme.js"></script>
             <link rel="stylesheet" href="/style.css"/>
             <script defer src="/i18n-data.js"></script>
@@ -65,7 +68,7 @@ pub fn page() -> String {
                 <header class="bezel">
                     <div class="brand">
                         <span class="brand-mark" inner_html=LOGO></span>
-                        <strong translate="no">"HORAI"</strong>
+                        <strong translate="no">"Horai"</strong>
                     </div>
 
                     <button type="button" id="env-badge" class="env-badge" data-configured="false" data-i18n-title="envBadgeTitle" title=t("envBadgeTitle")>
@@ -137,7 +140,7 @@ pub fn page() -> String {
                             <span class="ico" inner_html=HELP></span>
                         </button>
                         <button type="button" id="lang-toggle" class="btn-soft compact lang-btn" data-i18n="langToggle" data-i18n-title="langToggleTitle" title=t("langToggleTitle")>{t("langToggle")}</button>
-                        <button type="button" id="theme" class="btn-icon" data-i18n-title="theme" data-i18n-aria="theme" title=t("theme") aria-label=t("theme") inner_html=SUN></button>
+                        <button type="button" id="theme" class="btn-icon theme-btn" data-i18n-title="theme" data-i18n-aria="theme" title=t("theme") aria-label=t("theme") inner_html=THEME_ICON></button>
                     </div>
                 </header>
 
